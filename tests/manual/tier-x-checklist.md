@@ -85,7 +85,9 @@ browser or `pw-cat`-style player and send it to a virtual strip, or any strip
 that is audible), check `pw-dump` shows `cachyq.` nodes, then end it:
 
 1. **Tray.** Tray icon → Quit.
-2. **`kill -TERM`.** `kill -TERM $(pgrep -x cachyq-audio-mixer)`.
+2. **`kill -TERM`.** `kill -TERM $(pidof cachyq-audio-mixer)`.
+   (Not `pgrep -x`: it only sees the first 15 characters of a process name,
+   so it never finds `cachyq-audio-mixer`.)
 3. **Ctrl-C.** Run the binary from a terminal and press Ctrl-C there.
 4. **Logout.** Log out of the session with the app running, log back in. (This
    one has never been tried. If autostart is not on, nothing is running after
@@ -99,7 +101,7 @@ Evidence: `tests/manual/evidence.sh x01-tray` (and `-term`, `-ctrlc`,
 `-logout`), run after the quit. For the logout case also keep
 `journalctl --user -b -g cachyq-audio-mixer --no-pager | tail -50`.
 Fails if: any `cachyq.` node remains, the process lingers
-(`pgrep -x cachyq-audio-mixer`), or the backup is older than the quit.
+(`pidof cachyq-audio-mixer` prints a number), or the backup is older than the quit.
 
 ## X-02 Second launch: menu and autostart
 
@@ -209,7 +211,7 @@ Includes the item B3 left: CPU use while hidden, and fresh meters on return.
 
 1. Start the app, play audio through a strip, close the window to the tray.
 2. Measure for 60 s of the 10 minutes:
-   `top -b -n 6 -d 10 -p $(pgrep -x cachyq-audio-mixer)` and the webview's
+   `top -b -n 6 -d 10 -p $(pidof -s cachyq-audio-mixer)` and the webview's
    process: `ps -C WebKitWebProcess -o pid,pcpu,etimes,args`
    (Flatpak: run these on the host; the sandbox processes are visible there).
 3. After 10 minutes click "Show mixer" in the tray menu.
