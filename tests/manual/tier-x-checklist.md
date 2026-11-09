@@ -120,7 +120,7 @@ Why: a second process must never create a second set of devices (chapter 30
    `Exec=` line of the autostart entry (D-01 writes it) from a terminal.
    Expect the same as step 3.
 
-Look for: one process (`pgrep -c -x cachyq-audio-mixer` prints `1`), and each
+Look for: one process (`pidof cachyq-audio-mixer | wc -w` prints `1`), and each
 device name appears once in `pw-dump`.
 
 Evidence: after steps 2 and 3, `tests/manual/evidence.sh x02-menu` and
