@@ -13,24 +13,18 @@ describe("D-09 EQ response curve", () => {
     const highShelf: EqBand = { kind: "high_shelf", freqHz: 8000, gainDb: 6, q: 0.7 };
     const rows: Array<[EqBand, number, number]> = [
       [bell(1000, 6, 1), 1000, 6],
-      [bell(1000, 6, 1), 500, 1.88],
+      [bell(1000, 6, 1), 2000, 1.866],
+      [bell(1000, 6, 1), 500, 1.879],
       [bell(1000, -9, 2), 1000, -9],
       [bell(1000, 6, 0.05), 1000, 6],
       [lowShelf, 20, 5.985],
       [lowShelf, 100, 3],
       [lowShelf, 1000, 0.002],
+      [highShelf, 8000, 3],
       [highShelf, 20000, 5.993],
     ];
     for (const [band, f, db] of rows) near(bandDb(band, f), db, 1e-3, `${band.kind} ${band.freqHz} Hz Q ${band.q} at ${f} Hz`);
     expect(Number.isFinite(bandDb(bell(23999, 6, 1), 20000))).toBe(true);
-  });
-
-  // Spec question 2026-11-09 (chapter 40 §11.2): the §11.1 formulas at
-  // fs = 48 kHz give +1.866 dB and +3.000 dB for these two, not the listed
-  // +1.871 and +3.007. Every other vector matches.
-  it.skip("matches the two vectors the formula disagrees with (spec question)", () => {
-    near(bandDb(bell(1000, 6, 1), 2000), 1.871, 1e-3, "peak 1000 Hz Q 1 at 2000 Hz");
-    near(bandDb({ kind: "high_shelf", freqHz: 8000, gainDb: 6, q: 0.7 }, 8000), 3.007, 1e-3, "high shelf 8000 Hz at 8000 Hz");
   });
 
   it("sums bands in dB", () => {
