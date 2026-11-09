@@ -9,12 +9,11 @@ use cachyq_engine::engine::EngineHandle;
 use cachyq_protocol::{AppState, EngineCommand, EngineEvent};
 
 /// Guard against running these against the user's live audio session.
-
-
-
-
-
-
+pub fn require_private_daemon() {
+    assert!(
+        std::env::var("CACHYQ_TEST_DAEMON").as_deref() == Ok("1"),
+        "CACHYQ_TEST_DAEMON is not 1: these tests create PipeWire devices and must run \
+         inside the private-daemon harness (make test-audio), not as plain ignored tests"
     );
 }
 
@@ -53,8 +52,8 @@ pub fn eventually<T>(what: &str, f: impl Fn() -> Option<T>) -> T {
         if let Some(v) = f() {
             return v;
         }
-
-
+        assert!(Instant::now() < deadline, "gave up after 3 s waiting for {what}");
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -65,6 +64,6 @@ pub fn send(engine: &EngineHandle, cmd: EngineCommand) {
 /// Stop an engine and give its modules time to unload before the next starts
 /// (node names repeat between runs).
 pub fn stop(engine: EngineHandle) {
-
-
+    let _ = engine.cmd_tx.send(EngineCommand::Shutdown); // already gone is fine
+    std::thread::sleep(Duration::from_millis(800));
 }

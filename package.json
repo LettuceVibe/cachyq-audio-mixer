@@ -1,0 +1,27 @@
+{
+  "name": "cachyq-audio-mixer",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "SEE LICENSE IN LICENSE",
+  "scripts": {
+    "dev": "vite --port 1420 --strictPort",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings=false",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.12.4",
+    "svelte": "^5.57.3"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.1",
+    "@tsconfig/svelte": "^5.0.8",
+    "jsdom": "^31.0.0",
+    "svelte-check": "^4.7.8",
+    "typescript": "^5.9.3",
+    "vite": "~8.3.1",
+    "vitest": "^5.1.0"
+  }
+}

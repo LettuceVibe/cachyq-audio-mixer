@@ -1,14 +1,14 @@
-
+<script lang="ts">
   import { tick } from "svelte";
-
+  import { mixer } from "../lib/state/mixer.svelte";
   import { logicalWindowSize, setUiZoom } from "../lib/window";
   import { MIN_ZOOM, fitZoom, rackMinWidth, shouldCompact } from "../lib/utils/fit";
   import { busAddItems } from "../lib/utils/buses";
   import { reorder } from "../lib/utils/reorder";
   import { openMenu, type MenuItem } from "../lib/state/ui.svelte";
   import type { BusState, RackGroup, StripState } from "../lib/types";
-
-
+  import InputStrip from "./InputStrip.svelte";
+  import BusStrip from "./BusStrip.svelte";
 
   const GROUPS: Record<RackGroup, { title: string; aria: string }> = {
     hardware: { title: "Hardware", aria: "Hardware inputs" },
@@ -41,7 +41,7 @@
   /** Columns run left to right in the full layout, top to bottom in Mini mode. */
   const axis = (): "x" | "y" => (mixer.miniMode ? "y" : "x");
 
-
+  let rack = $state(undefined as unknown as HTMLElement);
 
   // Right-click on a group's heading or empty space: the same "add" options
   // as a strip's name menu. Parts of a strip with their own menu (name,
@@ -99,8 +99,8 @@
 
   function measure() {
     if (mixer.miniMode) return measureMini();
-
-
+    const groups = Array.from(rack.querySelectorAll<HTMLElement>(".group"));
+    if (groups.length === 0) return;
     const px = (v: string) => parseFloat(v) || 0;
     const rs = getComputedStyle(rack);
     const stripGap = px(getComputedStyle(groups[0]!.querySelector(".striprow")!).columnGap);
@@ -193,18 +193,18 @@
     refit();
   }
 
-
-
-
+  $effect(() => {
+    void mixer.strips.length;
+    void mixer.buses.length;
     void mixer.miniMode;
     void folds;
     void tick().then(remeasure);
-
+  });
   // Web fonts change label widths and strip heights once they load.
   $effect(() => {
     void document.fonts?.ready.then(remeasure);
-
-
+  });
+</script>
 
 <svelte:window onresize={refit} />
 
@@ -237,40 +237,40 @@
       >
         {#if g === "buses"}
           {#each buses as bus (bus.id)}
-
-
+            <BusStrip {bus} />
+          {/each}
         {:else}
           {#each inputs[g] as strip (strip.id)}
-
-
+            <InputStrip {strip} />
+          {/each}
         {/if}
+      </div>
+    </section>
+  {/each}
+</main>
 
-
-
-
-
-
-
-
-
-
+<style>
+  .rack {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
     /* Tight by design, and even: the same small gap between every column,
        between groups and at the bezel. */
     gap: var(--col-gap);
     padding: var(--col-gap);
-
+    align-items: stretch;
     /* Never scrolls: below the natural size the UI zooms to fit instead. */
-
-
+    overflow: hidden;
+  }
   /* Short windows: faders give up a little travel before the whole UI has
      to zoom out. */
   .rack.compact {
     --fader-h: 140px;
   }
-
-
-
-
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
     /* flex-grow (inline) = strip count, so extra width is shared evenly per
        strip; min-width (inline) = the computed minimum the fit zoom uses.
        Basis 0: never start from max-content (long device names). */
@@ -278,7 +278,7 @@
     flex-basis: 0;
     /* No paint containment: it clipped open dropdowns at the group's edge. */
     contain: layout style;
-
+  }
   /* Mini mode: Hardware, Virtual and Buses stacked top to bottom, each
      strip a full-width row (InputStrip/BusStrip .row); extra height is
      shared by the rows. */
@@ -343,13 +343,13 @@
   .rack:not(.minimode) .group {
     position: relative;
   }
-
-
-
-
-
-
-
+  .grouplabel {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-2);
+    padding-left: 2px;
     cursor: grab;
   }
   .grouplabel:hover {
@@ -372,11 +372,11 @@
   :global(body.reordering),
   :global(body.reordering *) {
     cursor: grabbing !important;
-
-
-
-
+  }
+  .striprow {
+    display: flex;
+    align-items: stretch;
     gap: var(--col-gap);
-
-
-
+    flex: 1 1 auto;
+  }
+</style>
