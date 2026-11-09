@@ -1,5 +1,105 @@
 <script lang="ts">
-  /** The top bar (chapter 50 §4.1). Stub until B4. */
+  /** The top bar (chapter 50 §4.1, §5.13): wordmark, profile chip, settings
+   *  and the window buttons. Its bare surface moves the window; a second
+   *  press in a row toggles maximise. */
+  import { APP } from "../lib/product";
+  import { closeWindow, minimizeWindow, startWindowDrag, toggleMaximize, watchMaximized } from "../lib/window";
+  import ProfileMenu from "./ProfileMenu.svelte";
+  import SettingsMenu from "./SettingsMenu.svelte";
+
+  let maximized = $state(false);
+  $effect(() => {
+    let stop: (() => void) | null = null;
+    let gone = false;
+    void watchMaximized((m) => (maximized = m)).then((s) => (gone ? s() : (stop = s)));
+    return () => {
+      gone = true;
+      stop?.();
+    };
+  });
+
+  function onpointerdown(e: PointerEvent) {
+    if (e.button !== 0) return;
+    const t = e.target as Element | null;
+    if (t?.closest("button, input, textarea, select, a, [data-no-drag]")) return;
+    // The compositor owns the pointer after the first press, so the
+    // double-click is the second press, not a dblclick event.
+    if (e.detail === 2) void toggleMaximize();
+    else void startWindowDrag();
+  }
 </script>
 
-<header class="topbar"></header>
+<!-- The bar's bare surface is the window's move handle; its controls are
+     ordinary buttons. -->
+<!-- svelte-ignore a11y_no_static_element_interactions -->
+<header class="topbar" {onpointerdown}>
+  <div class="wordmark"><i></i>{APP.toUpperCase()}</div>
+  <div class="profile"><ProfileMenu /></div>
+  <SettingsMenu />
+  <div class="winbtns">
+    <button class="win" title="Minimize" aria-label="Minimize" onclick={() => void minimizeWindow()}>
+      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2 6h8" stroke="currentColor" stroke-width="1.25" /></svg>
+    </button>
+    <button class="win" title={maximized ? "Restore" : "Maximize"} aria-label={maximized ? "Restore" : "Maximize"} onclick={() => void toggleMaximize()}>
+      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"
+        ><rect x="2.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.25" /></svg
+      >
+    </button>
+    <button class="win close" title="Close to the tray (the mixer keeps running)" aria-label="Close" onclick={() => void closeWindow()}>
+      <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.25" /></svg>
+    </button>
+  </div>
+</header>
+
+<style>
+  .topbar {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: var(--topbar-h);
+    padding-left: 12px;
+    background: var(--bg-1);
+    border-bottom: 1px solid var(--border-0);
+  }
+  .wordmark {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  .wordmark i {
+    width: 8px;
+    height: 8px;
+    border-radius: 1px;
+    background: var(--accent);
+  }
+  .profile {
+    margin: 0 auto;
+    min-width: 0;
+  }
+  .winbtns {
+    display: flex;
+    align-self: stretch;
+  }
+  .win {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 46px;
+    height: 40px;
+    color: var(--text-2);
+  }
+  .win:hover {
+    background: var(--bg-4);
+    color: var(--text-1);
+  }
+  .win.close:hover {
+    background: var(--mute);
+    color: #fff;
+  }
+</style>

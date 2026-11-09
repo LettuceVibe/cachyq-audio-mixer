@@ -219,9 +219,11 @@ describe("P-09 renaming a profile", () => {
 });
 
 describe("P-10 Escape during a knob turn", () => {
+  /** A turn reads mouse events on the document only, never pointer events
+   *  (chapter 50 §5.4). */
   function turn(slider: Element) {
     slider.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 50, clientY: 100, button: 0 }));
-    for (const y of [95, 85, 70, 60]) window.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 50, clientY: y }));
+    for (const y of [95, 85, 70, 60]) document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 50, clientY: y }));
     flushSync();
   }
 
@@ -274,7 +276,8 @@ describe("P-11 GATE knob: double-click versus Reset", () => {
 
     const second = render(InputStrip, { strip: mixer.strip(3)! });
     fire(must(second.querySelector('[role="slider"][aria-label="GATE"]'), "GATE knob"), "contextmenu");
-    const reset = (ui.menu?.items ?? []).find((i) => i.label === "Reset");
+    // The item reads "Reset to -40.0dB" (chapter 10 §5.6).
+    const reset = (ui.menu?.items ?? []).find((i) => i.label.startsWith("Reset"));
     expect(reset).toBeDefined();
     reset!.action();
     expect(spy).toHaveBeenLastCalledWith(3, expect.objectContaining({ thresholdDb: -40, enabled: false }));

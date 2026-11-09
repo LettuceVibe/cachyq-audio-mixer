@@ -1,7 +1,188 @@
 <script lang="ts">
-  /** One bus column (chapter 50 §3–§4). Stub: only the root the rack needs. */
-  import type { BusState } from "../lib/types";
+  /** One bus column (chapter 50 §3.3, §3.4; chapter 10 §6): the card in the
+   *  full layout, a row in Mini mode, or the kept minimised tab. */
+  import { busMenuFor } from "../lib/state/actions";
+  import { mixer } from "../lib/state/mixer.svelte";
+  import { prefs } from "../lib/state/prefs.svelte";
+  import { cssVars } from "../lib/utils/cssVars";
+  import { formatGain } from "../lib/utils/fader";
+  import { KNOBS, formatDb } from "../lib/utils/knob";
+  import { columnKey, columnVars } from "../lib/utils/looks";
+  import type { BusState, LimiterParams } from "../lib/types";
+  import ColumnHeader from "./ColumnHeader.svelte";
+  import Fader from "./Fader.svelte";
+  import FaderStack from "./FaderStack.svelte";
+  import FoldedColumn from "./FoldedColumn.svelte";
+  import Knob from "./Knob.svelte";
+  import Meter from "./Meter.svelte";
+  import Scale from "./Scale.svelte";
+
   let { bus }: { bus: BusState } = $props();
+
+  const target = $derived({ bus: bus.id });
+  const folded = $derived(mixer.isFolded({ bus: bus.id }));
+  const vars = $derived(columnVars(prefs.theme, columnKey("bus", bus.label)));
+  const meterKey = $derived(`b:${bus.id}`);
+
+  const copy = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+  let before: LimiterParams | null = null;
+  const setLimiter = (patch: Partial<LimiterParams>) => mixer.setLimiter(bus.id, { ...copy(bus.limiter), ...patch });
 </script>
 
-<div class="strip"><span class="name">{bus.id} {bus.label}</span><div data-faders></div></div>
+{#snippet limiter()}
+  <Knob
+    label="LIM"
+    min={KNOBS.limiterThreshold.min}
+    max={KNOBS.limiterThreshold.max}
+    defaultValue={KNOBS.limiterThreshold.defaultValue}
+    value={bus.limiter.thresholdDb}
+    fmt={formatDb}
+    bypassed={!bus.limiter.enabled}
+    ontoggle={() => setLimiter({ enabled: !bus.limiter.enabled })}
+    onchange={(v) => setLimiter({ thresholdDb: v, enabled: true })}
+    onreset={(v) => setLimiter({ thresholdDb: v })}
+    onturnstart={() => (before = copy(bus.limiter))}
+    oncancel={() => before && mixer.setLimiter(bus.id, before)}
+  />
+{/snippet}
+
+{#snippet mute(row: boolean)}
+  <button class="mute" class:rowbtn={row} class:lit={bus.mute} aria-pressed={bus.mute} title="Mute" onclick={() => mixer.setMute(target, !bus.mute)}
+    >M</button
+  >
+{/snippet}
+
+{#if folded}
+  <FoldedColumn label={bus.label} badge={bus.id} offline={!bus.online} onrestore={() => mixer.setFolded({ bus: bus.id }, false)} />
+{:else if mixer.miniMode}
+  <div class="strip row bus" class:offline={!bus.online} use:cssVars={vars}>
+    <div class="fadercol">
+      <div class="titleline">
+        <ColumnHeader {target} label={bus.label} badge={bus.id} inline more={() => busMenuFor(bus.id)} />
+        {@render mute(true)}
+      </div>
+      <FaderStack {target} title="GAIN" gainDb={bus.gainDb} {meterKey} />
+    </div>
+    <div class="knobcol">{@render limiter()}</div>
+  </div>
+{:else}
+  <div class="strip card bus" class:offline={!bus.online} use:cssVars={vars}>
+    <ColumnHeader {target} label={bus.label} badge={bus.id} more={() => busMenuFor(bus.id)} />
+    <div class="faderarea" data-faders>
+      <Meter key={meterKey} />
+      <Scale />
+      <Fader value={bus.gainDb} onchange={(db) => mixer.setGain(target, db)} oncommit={() => mixer.endGainDrag(target)} />
+    </div>
+    <div class="readout">{formatGain(bus.gainDb)}</div>
+    <div class="sep"></div>
+    <div class="lim">{@render limiter()}</div>
+    {@render mute(false)}
+  </div>
+{/if}
+
+<style>
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    flex: 1 1 0;
+    min-width: var(--bus-col-w);
+    padding: 8px;
+    background: var(--bg-2);
+    border: 1px solid var(--border-0);
+    border-radius: 4px;
+    box-shadow: inset 0 1px 0 var(--hl-top);
+    container-type: inline-size;
+    contain: layout style;
+    position: relative;
+  }
+  .offline {
+    opacity: 0.45;
+  }
+  .faderarea {
+    display: flex;
+    justify-content: center;
+    gap: 5px;
+    flex: 1 1 auto;
+    padding-top: 8px;
+    min-height: calc(var(--fader-h) + 8px);
+  }
+  .readout {
+    margin-top: -2px;
+    text-align: center;
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 11px;
+    letter-spacing: 0.02em;
+    color: var(--text-1);
+  }
+  .sep {
+    flex: none;
+    height: 1px;
+    margin: 0 -8px;
+    background: var(--border-0);
+  }
+  .lim {
+    display: flex;
+    justify-content: center;
+    gap: 8px;
+  }
+  .mute {
+    height: 22px;
+    min-width: 0;
+    padding: 0;
+    background: var(--bg-3);
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+    box-shadow: inset 0 1px 0 var(--hl-top);
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    color: var(--text-3);
+  }
+  .mute:hover {
+    background: var(--bg-4);
+    color: var(--text-2);
+  }
+  .mute.lit {
+    background: var(--btn-mute, var(--mute));
+    border-color: var(--btn-mute, var(--mute));
+    color: var(--btn-mute-ink, #1a0506);
+  }
+  .mute.rowbtn {
+    flex: none;
+    width: var(--row-btn-w);
+    height: var(--row-btn-h);
+  }
+
+  .row {
+    display: flex;
+    align-items: center;
+    gap: var(--mini-gap);
+    flex: 1 0 auto;
+    padding: var(--btn-gap) 8px;
+    background: var(--bg-2);
+    border: 1px solid var(--border-0);
+    border-radius: 4px;
+    box-shadow: inset 0 1px 0 var(--hl-top);
+  }
+  .fadercol {
+    display: flex;
+    flex-direction: column;
+    gap: var(--btn-gap);
+    flex: 1 0 auto;
+    min-width: var(--mini-fader-min);
+  }
+  .titleline {
+    display: flex;
+    align-items: center;
+    gap: var(--mini-gap);
+  }
+  .knobcol {
+    flex: none;
+    width: var(--mini-knobs-w);
+    display: flex;
+    justify-content: center;
+  }
+</style>
