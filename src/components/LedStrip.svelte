@@ -129,35 +129,41 @@
   </div>
 </div>
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+<style>
+  /* Chapter 50 §6.4. */
+  .wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+    box-sizing: border-box;
+    cursor: crosshair;
+    touch-action: none;
+  }
+  .scale {
+    display: flex;
+    justify-content: space-between;
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 8px;
+    letter-spacing: 0.06em;
+    color: var(--text-3);
+  }
+  .status {
+    min-height: 12px;
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 9px;
+    letter-spacing: 0.04em;
+    color: var(--text-3);
+  }
+  .status b {
+    font-weight: 600;
+    color: var(--text-2);
+  }
+</style>

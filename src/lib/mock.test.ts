@@ -78,11 +78,10 @@ describe("I-10 the mock's meters", () => {
   }
 
   const near = (a: number, b: number, what: string) => expect(Math.abs(a - b), `${what}: ${a} vs ${b}`).toBeLessThanOrEqual(0.05);
-  const silent = (e: Levels, what: string) => {
-    expect(e[0]!, what).toBeLessThanOrEqual(-88.2);
-    expect(e[1]!, what).toBeLessThanOrEqual(-88.2);
-    expect(e[2]!, what).toBeLessThanOrEqual(-90);
-    expect(e[3]!, what).toBeLessThanOrEqual(-90);
+  /** Chapter 30 §9.2: a silent strip, and a muted bus or one with no
+   *  contributing strip, has exactly four −90s (the formula is not applied). */
+  const silent = (e: Levels | undefined, what: string) => {
+    expect(e, what).toEqual([-90, -90, -90, -90]);
   };
 
   it("lays out strip and bus entries", async () => {
@@ -128,11 +127,11 @@ describe("I-10 the mock's meters", () => {
   it("silences a muted bus and a bus with nothing routed", async () => {
     const { m, busIndex, settleFrame } = await setup();
     await m.setMute({ bus: "A1" }, true);
-    expect((await settleFrame()).buses[busIndex]![0]!).toBeLessThanOrEqual(-89.5);
+    silent((await settleFrame()).buses[busIndex], "A1 muted");
     await m.setMute({ bus: "A1" }, false);
     await m.setRoute(1, "A1", false);
     await m.setRoute(2, "A1", false);
-    expect((await settleFrame()).buses[busIndex]![0]!).toBeLessThanOrEqual(-89.5);
+    silent((await settleFrame()).buses[busIndex], "A1 with nothing routed");
   });
 });
 

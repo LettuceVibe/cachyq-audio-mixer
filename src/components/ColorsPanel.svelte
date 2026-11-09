@@ -364,274 +364,301 @@
   </div>
 </div>
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+<style>
+  /* Chapter 50 §6.5; the frame is that of every floating panel (§4.11). */
+  .scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(10, 11, 13, 0.7);
+  }
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 500px;
+    max-width: calc(100% - 16px);
+    padding: 12px;
+    background: var(--bg-2);
+    border: 1px solid var(--border-1);
+    border-radius: 6px;
+    box-shadow:
+      inset 0 1px 0 var(--hl-top),
+      0 8px 24px rgba(0, 0, 0, 0.6);
+  }
+  header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .title {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+  }
+  .enbtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 22px;
+    padding: 0 10px;
+    background: var(--bg-3);
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+    box-shadow: inset 0 1px 0 var(--hl-top);
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  .enbtn:hover {
+    background: var(--bg-4);
+    color: var(--text-2);
+  }
+  .enbtn.active {
+    background: var(--accent-glow);
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+  .colsel {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 170px;
+    color: var(--text-2);
+  }
+  .colsel.own {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+  .colname {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-transform: uppercase;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+  }
+  .closebtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 24px;
+    height: 22px;
+    border-radius: 2px;
+    color: var(--text-2);
+  }
+  .closebtn:hover {
+    background: var(--mute);
+    color: #fff;
+  }
+  section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .sechead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .secname {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.08em;
+    color: var(--text-2);
+  }
+  .patterns .secname {
+    margin-bottom: 2px;
+  }
+  .tools {
+    display: flex;
+    gap: 4px;
+  }
+  .knobrow {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+  }
+  .side {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .swatches {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .swatches.row {
+    flex-direction: row;
+  }
+  .sw {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 26px;
+    padding: 0 6px;
+    background: var(--bg-3);
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+    box-shadow: inset 0 1px 0 var(--hl-top);
+  }
+  .sw:hover {
+    background: var(--bg-4);
+  }
+  .sw.sel {
+    border-color: var(--accent);
+  }
+  .sw.sel .swl {
+    color: var(--accent);
+  }
+  .sw.inh .swh {
+    letter-spacing: 0.08em;
+  }
+  .chip {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    border-radius: 2px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+  }
+  .swl {
+    font-family: var(--mono);
+    font-weight: 600;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    color: var(--text-2);
+  }
+  .swh {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 9px;
+    color: var(--text-3);
+  }
+  .demo {
+    display: flex;
+    justify-content: space-around;
+    padding: 8px 0;
+    background: var(--bg-1);
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+  }
+  .demo.buttons {
+    padding: 10px;
+  }
+  .dgrid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--btn-gap, 4px);
+    width: 120px;
+  }
+  .dbtn {
+    height: 22px;
+    background: var(--bg-3);
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+    box-shadow: inset 0 1px 0 var(--hl-top);
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    color: var(--text-3);
+  }
+  .dbtn:hover {
+    background: var(--bg-4);
+    color: var(--text-2);
+  }
+  .dbtn.route.active {
+    --lit: var(--btn-a, var(--accent));
+    background: color-mix(in srgb, var(--lit) 14%, transparent);
+    border-color: var(--lit);
+    color: var(--lit);
+  }
+  .dbtn.route.b.active {
+    --lit: var(--btn-b, var(--accent));
+  }
+  .dbtn.m.active {
+    background: var(--btn-mute, var(--mute));
+    border-color: var(--btn-mute, var(--mute));
+    color: var(--btn-mute-ink, #1a0506);
+  }
+  .dbtn.s.active {
+    background: var(--btn-solo, var(--solo));
+    border-color: var(--btn-solo, var(--solo));
+    color: var(--btn-solo-ink, #1a1002);
+  }
+  .mgrid {
+    display: grid;
+    grid-template-columns: 168px 1fr auto;
+    gap: 14px;
+    align-items: start;
+  }
+  .pick {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .patterns {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .pat {
+    justify-content: flex-start;
+    padding: 0 8px;
+  }
+  .mtab {
+    flex: none;
+    width: 52px;
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 9px;
+    letter-spacing: 0.06em;
+    color: var(--text-3);
+  }
+  .mlbl {
+    font-family: var(--mono);
+    font-weight: 600;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+  }
+  .mhex {
+    margin-left: auto;
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 9px;
+    color: var(--text-3);
+  }
+  .mname {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-left: auto;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+</style>

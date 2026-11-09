@@ -1,7 +1,7 @@
 /** Chapter 90 D-11: the compressor curve (chapter 40 §12). */
 import { describe, expect, it } from "vitest";
 import { defaultComp } from "../../test/fixtures";
-import { compOut, compX, compY, ratioFromPointer, resetCurve } from "./compCurve";
+import { compOut, compX, compY, ratioFromPointer, resetCurve, slopeDragRatio } from "./compCurve";
 
 describe("D-11 compressor curve", () => {
   it("matches the transfer vectors", () => {
@@ -31,8 +31,7 @@ describe("D-11 compressor curve", () => {
     expect(compX(-60)).toBe(0);
   });
 
-  // The ratio vectors are checked against the unsnapped ratio; see spec
-  // question Q-B1-1 on how they relate to the 4:1 snap.
+  // Chapter 40 §12.3: these vectors are for the ratio formula before the snap.
   it("picks the ratio through the pointer", () => {
     const rows: Array<[number, number, number, number]> = [
       [-6, -12, 0, 2],
@@ -43,6 +42,27 @@ describe("D-11 compressor curve", () => {
       [0, -9, 3, 3],
     ];
     for (const [lx, ly, m, r] of rows) expect(ratioFromPointer(lx, ly, -18, m), `pointer (${lx}, ${ly}) M ${m}`).toBe(r);
+  });
+
+  // Chapter 40 §12.3 snap table: the slope drag, snap applied, at zoom 1
+  // (2.5 screen px per dB). The snap distance is strict: 4 px does not snap.
+  it("snaps the slope drag to 4:1 near the 4:1 curve", () => {
+    const rows: Array<[number, number, number, number]> = [
+      [-17, -17, 0, 4],
+      [0, -9, 3, 4],
+      [-6, -16.2, 0, 4],
+      [-6, -14, 0, 4],
+      [-6, -16.8, 0, 10],
+      [-6, -13.2, 0, 2.5],
+    ];
+    for (const [lx, ly, m, r] of rows) expect(slopeDragRatio(lx, ly, -18, m), `pointer (${lx}, ${ly}) M ${m}`).toBe(r);
+  });
+
+  it("measures the snap distance in screen px", () => {
+    // 1.2 dB off the 4:1 curve is 3 px at zoom 1 (snaps) but 1.5 px at zoom
+    // 0.5 (snaps) and 6 px at zoom 2 (does not: formula gives 6.7).
+    expect(slopeDragRatio(-6, -16.2, -18, 0, 0.5)).toBe(4);
+    expect(slopeDragRatio(-6, -16.2, -18, 0, 2)).toBe(6.7);
   });
 
   it("resets on double-click without switching on or off", () => {
