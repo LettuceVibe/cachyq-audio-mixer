@@ -104,7 +104,11 @@ done
 
 ports='{ mode = dsp monitor = false control = false position = preserve }'
 
-null_node() { # name class channels positions
+# A null-audio-sink only has input ports unless its monitor is on, so the
+# mono "source" needs monitor ports to have anything to link from.
+source_ports='{ mode = dsp monitor = true control = false position = preserve }'
+
+null_node() { # name class channels positions [port config]
   cat <<NODE
   { factory = adapter
     args = {
@@ -115,7 +119,7 @@ null_node() { # name class channels positions
       audio.channels = $3
       audio.position = [ $4 ]
       object.linger = true
-      adapter.auto-port-config = $ports
+      adapter.auto-port-config = ${5:-$ports}
     }
   }
 NODE
@@ -134,7 +138,7 @@ context.properties = {
 context.objects = [
 CONF
   [[ $variant == H3 ]] || null_node "$SINK" Audio/Sink 2 "FL FR"
-  [[ $variant == H2 ]] && null_node "$SOURCE" Audio/Source 1 "MONO"
+  [[ $variant == H2 ]] && null_node "$SOURCE" Audio/Source 1 "MONO" "$source_ports"
   case "$variant" in
     H1|H2|H3) echo "  { factory = metadata args = { metadata.name = default } }" ;;
   esac
@@ -142,6 +146,7 @@ CONF
 } >"$conf/pipewire/pipewire.conf.d/50-cachyq-test.conf"
 
 for d in client.conf.d client-rt.conf.d; do
+  [[ $variant == H4 ]] && continue
   cat >"$conf/pipewire/$d/50-cachyq-test.conf" <<CONF
 # Without a session manager nothing configures ports: every stream and filter
 # configures its own.

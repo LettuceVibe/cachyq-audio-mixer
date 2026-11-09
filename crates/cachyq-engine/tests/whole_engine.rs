@@ -960,6 +960,8 @@ mod h0 {
         let g = graph();
         let tap_links: Vec<_> = g.links_from("cachyq-e44-tone").into_iter().filter(|l| g.node_by_id(l.in_node).is_some_and(|n| is_tap(&n.name))).collect();
         assert_eq!(tap_links.len(), 2, "the program's tap has FL and FR");
+        // Frames queued while the bench was busy predate the tone.
+        drain(&e);
         let f = next_frame(&e);
         let a = f.apps.iter().find(|a| a.strip == mini).expect("an apps entry");
         assert!(a.levels[0] > -60.0 && a.levels[1] > -60.0, "both channels read: {:?}", a.levels);
@@ -1312,6 +1314,9 @@ mod h2 {
         daemon::set_default("default.audio.sink", &daemon::test_sink());
         if with_source_default {
             daemon::set_default("default.audio.source", &daemon::test_source());
+        } else {
+            // The daemon is shared by every test of the run.
+            daemon::clear_default("default.audio.source");
         }
     }
 
@@ -1462,7 +1467,7 @@ mod h3 {
         // E-18: back on Bare, a sink and a default arrive.
         send(&e, EngineCommand::LoadProfile { name: "Bare".into() });
         wait_for(&e, "Bare", |s| s.profile_name == "Bare");
-        daemon::create_null_sink("alsa_output.late");
+        let late = daemon::create_null_sink("alsa_output.late");
         daemon::set_default("default.audio.sink", "alsa_output.late");
         let s = wait_for(&e, "A1 and A2 on the late sink", |s| {
             s.buses.iter().filter(|b| b.id.is_a()).all(|b| b.target_hw_key.as_deref() == Some("alsa_output.late"))
@@ -1473,12 +1478,15 @@ mod h3 {
         eventually("the target in the file", || {
             persist::load_profile("Bare").filter(|p| p.buses[0].target_hw_key.as_deref() == Some("alsa_output.late"))
         });
-        daemon::create_null_sink("alsa_output.later");
+        let later = daemon::create_null_sink("alsa_output.later");
         daemon::set_default("default.audio.sink", "alsa_output.later");
         thread::sleep(Duration::from_secs(2));
         let p = persist::load_profile("Bare").expect("Bare");
         assert!(p.buses.iter().filter(|b| b.id.is_a()).all(|b| b.target_hw_key.as_deref() == Some("alsa_output.late")), "a later default changes nothing");
         stop(e);
+        // H3 has no sink: leave it that way for the tests after this one.
+        daemon::destroy(late);
+        daemon::destroy(later);
     }
 
     #[test]
@@ -1711,9 +1719,16 @@ mod h4 {
         let second = daemon::Player::start(Some(&bin), "cachyq-e56", "cachyq-e56b", Some(&daemon::test_sink()), 0.3);
         poll("the second stream's node", Duration::from_secs(5), |g| g.node(&second.node_name).map(|_| ()));
         wait_on(&second.node_name, &name("strip.3"), ONE_S);
-        eventually("the memory entry", || {
-            persist::load_profile("Default").filter(|p| p.app_routes.get("Output/Audio:bin:cqtestplayer") == Some(&name("strip.3")))
-        });
+        // An assignment is saved at the next 5-second check (chapter 20 §16),
+        // so allow one full period plus a margin.
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while persist::load_profile("Default")
+            .filter(|p| p.app_routes.get("Output/Audio:bin:cqtestplayer") == Some(&name("strip.3")))
+            .is_none()
+        {
+            assert!(Instant::now() < deadline, "the memory entry within one save period");
+            thread::sleep(Duration::from_millis(100));
+        }
         stop(e);
     }
 

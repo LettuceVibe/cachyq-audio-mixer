@@ -1,5 +1,6 @@
 //! Node names of everything the engine creates (chapter 20 §2.2, §6).
 
+use cachyq_protocol::product::NODE_PREFIX;
 use cachyq_protocol::{BusId, StripKind};
 
 /// The nodes of one strip's module.
@@ -24,30 +25,49 @@ pub struct BusNodes {
     pub meter_point: String,
 }
 
-pub fn strip_nodes(_id: u32, _kind: StripKind) -> StripNodes {
-    todo!("B2: chapter 20 §2.2")
+pub fn strip_nodes(id: u32, kind: StripKind) -> StripNodes {
+    let base = format!("{NODE_PREFIX}strip.{id}");
+    let control = match kind {
+        StripKind::Virtual => base.clone(),
+        StripKind::Hardware => format!("{base}.cap"),
+    };
+    StripNodes { output: format!("{base}.out"), control, base }
 }
 
-pub fn bus_nodes(_id: BusId) -> BusNodes {
-    todo!("B2: chapter 20 §2.2")
+/// `a1`, `b3`: a bus id as it appears inside node names.
+fn lower(id: BusId) -> String {
+    id.to_string().to_ascii_lowercase()
+}
+
+pub fn bus_nodes(id: BusId) -> BusNodes {
+    let base = format!("{NODE_PREFIX}bus.{}", lower(id));
+    // The letter alone decides the meter point: an A bus's playback stream,
+    // or a B bus's source.
+    let meter_point = if id.is_a() { format!("{base}.out") } else { base.clone() };
+    BusNodes { input: format!("{base}.in"), meter_point, base }
 }
 
 /// The tap on strip `id`.
-pub fn strip_tap(_id: u32) -> String {
-    todo!("B2: chapter 20 §6")
+pub fn strip_tap(id: u32) -> String {
+    format!("{NODE_PREFIX}meter.s{id}")
 }
 
 /// The tap on a bus.
-pub fn bus_tap(_id: BusId) -> String {
-    todo!("B2: chapter 20 §6")
+pub fn bus_tap(id: BusId) -> String {
+    format!("{NODE_PREFIX}meter.b{}", lower(id))
 }
 
 /// The tap on one program stream on a mini strip.
-pub fn app_tap(_stream_global_id: u32) -> String {
-    todo!("B2: chapter 20 §6")
+pub fn app_tap(stream_global_id: u32) -> String {
+    format!("{NODE_PREFIX}meter.app{stream_global_id}")
 }
 
 /// The placeholder sink used during a whole-mixer change.
 pub fn hold_sink() -> String {
-    todo!("B2: chapter 20 §11.2")
+    format!("{NODE_PREFIX}hold")
+}
+
+/// Whether a node name belongs to the engine.
+pub fn is_ours(node_name: &str) -> bool {
+    node_name.starts_with(NODE_PREFIX)
 }
