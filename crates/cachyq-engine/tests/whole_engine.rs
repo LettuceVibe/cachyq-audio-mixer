@@ -1314,6 +1314,9 @@ mod h2 {
         daemon::set_default("default.audio.sink", &daemon::test_sink());
         if with_source_default {
             daemon::set_default("default.audio.source", &daemon::test_source());
+        } else {
+            // The daemon is shared by every test of the run.
+            daemon::clear_default("default.audio.source");
         }
     }
 
@@ -1464,7 +1467,7 @@ mod h3 {
         // E-18: back on Bare, a sink and a default arrive.
         send(&e, EngineCommand::LoadProfile { name: "Bare".into() });
         wait_for(&e, "Bare", |s| s.profile_name == "Bare");
-        daemon::create_null_sink("alsa_output.late");
+        let late = daemon::create_null_sink("alsa_output.late");
         daemon::set_default("default.audio.sink", "alsa_output.late");
         let s = wait_for(&e, "A1 and A2 on the late sink", |s| {
             s.buses.iter().filter(|b| b.id.is_a()).all(|b| b.target_hw_key.as_deref() == Some("alsa_output.late"))
@@ -1475,12 +1478,15 @@ mod h3 {
         eventually("the target in the file", || {
             persist::load_profile("Bare").filter(|p| p.buses[0].target_hw_key.as_deref() == Some("alsa_output.late"))
         });
-        daemon::create_null_sink("alsa_output.later");
+        let later = daemon::create_null_sink("alsa_output.later");
         daemon::set_default("default.audio.sink", "alsa_output.later");
         thread::sleep(Duration::from_secs(2));
         let p = persist::load_profile("Bare").expect("Bare");
         assert!(p.buses.iter().filter(|b| b.id.is_a()).all(|b| b.target_hw_key.as_deref() == Some("alsa_output.late")), "a later default changes nothing");
         stop(e);
+        // H3 has no sink: leave it that way for the tests after this one.
+        daemon::destroy(late);
+        daemon::destroy(later);
     }
 
     #[test]

@@ -32,8 +32,8 @@ use crate::mixer::{starter_layout, Devices, Mixer, Outcome, Save, Shape, Write};
 use crate::modargs::{bus_args, hold_sink_props, strip_args};
 use crate::names::{app_tap, bus_nodes, bus_tap, hold_sink, is_ours, strip_nodes, strip_tap};
 use crate::params::{
-    comp_controls, control_props, encode_props, eq_controls, gate_controls, limiter_controls, mute_props, volume_gain,
-    volume_props, Props,
+    comp_controls, control_props, decode_props, encode_props, eq_controls, gate_controls, limiter_controls, mute_props,
+    volume_gain, volume_props, DecodedProps, ParamField, Props,
 };
 use crate::persist::{self, name_taken, next_default_name, valid_profile_name, Profile, Store};
 use crate::pw::{Connection, CreatedNode, GraphEvent, ModuleId, NodeRecord, Removed, StreamId};
@@ -126,6 +126,8 @@ const HOLD_WAIT: Duration = Duration::from_millis(1500);
 const HOLD_LINGER: Duration = Duration::from_secs(3);
 const YOUNG: Duration = Duration::from_secs(3);
 const STALE_WAIT: Duration = Duration::from_secs(2);
+const SETTLE: Duration = Duration::from_millis(1500);
+const WRITE_RETRIES: u8 = 3;
 const FILTER_CHAIN: &str = "libpipewire-module-filter-chain";
 
 // ---------------------------------------------------------------------------
@@ -157,6 +159,87 @@ struct StreamRec {
     assigned: bool,
     /// The last per-app volume written to the stream node, if any.
     volume: Option<f32>,
+}
+
+/// What the engine last wrote to a node's `Props`, until it reads it back.
+#[derive(Default)]
+struct Unconfirmed {
+    props: Props,
+    volumes_ok: bool,
+    mute_ok: bool,
+    params_ok: bool,
+    retries: u8,
+}
+
+enum Check {
+    /// Nothing in this read differs, but not every written field was in it.
+    Open,
+    Confirmed,
+    Differs,
+}
+
+impl Unconfirmed {
+    fn merge(&mut self, p: &Props) {
+        if p.channel_volumes.is_some() {
+            self.props.channel_volumes = p.channel_volumes.clone();
+        }
+        if p.mute.is_some() {
+            self.props.mute = p.mute;
+        }
+        if let Some(new) = &p.params {
+            let params = self.props.params.get_or_insert_with(Vec::new);
+            for (k, v) in new {
+                match params.iter_mut().find(|(pk, _)| pk == k) {
+                    Some(slot) => slot.1 = *v,
+                    None => params.push((k.clone(), *v)),
+                }
+            }
+        }
+        self.retries = 0;
+        self.reset();
+    }
+
+    fn reset(&mut self) {
+        self.volumes_ok = self.props.channel_volumes.is_none();
+        self.mute_ok = self.props.mute.is_none();
+        self.params_ok = self.props.params.is_none();
+    }
+
+    /// Compares one `Props` object the node reported (a node may report its
+    /// values spread over more than one object).
+    fn check(&mut self, read: &DecodedProps) -> Check {
+        let close = |a: f32, b: f32| (a - b).abs() <= 1e-3;
+        if let (Some(want), Some(got)) = (&self.props.channel_volumes, &read.channel_volumes) {
+            if want.len() != got.len() || !want.iter().zip(got).all(|(a, b)| close(*a, *b)) {
+                return Check::Differs;
+            }
+            self.volumes_ok = true;
+        }
+        if let (Some(want), Some(got)) = (self.props.mute, read.mute) {
+            if want != got {
+                return Check::Differs;
+            }
+            self.mute_ok = true;
+        }
+        if let (Some(want), Some(got)) = (&self.props.params, &read.params) {
+            for (k, v) in want {
+                let value = got.chunks(2).find_map(|kv| match kv {
+                    [ParamField::Str(key), ParamField::Float(x)] if key == k => Some(*x),
+                    _ => None,
+                });
+                // A control the node does not report cannot be checked.
+                if value.is_some_and(|x| !close(x, *v)) {
+                    return Check::Differs;
+                }
+            }
+            self.params_ok = true;
+        }
+        if self.volumes_ok && self.mute_ok && self.params_ok {
+            Check::Confirmed
+        } else {
+            Check::Open
+        }
+    }
 }
 
 /// The layout a whole-mixer change goes to.
@@ -219,6 +302,8 @@ struct Engine {
     streams: BTreeMap<u32, StreamRec>,
     pending_moves: BTreeMap<u32, String>,
     change: Option<Change>,
+    /// Props written but not yet seen back, per node id.
+    unconfirmed: BTreeMap<u32, Unconfirmed>,
 
     // ---- defaults (chapter 20 §13) ----
     default_sink: Option<String>,
@@ -322,6 +407,7 @@ impl Engine {
             streams: BTreeMap::new(),
             pending_moves: BTreeMap::new(),
             change: None,
+            unconfirmed: BTreeMap::new(),
             default_sink: None,
             default_source: None,
             meters_enabled: true,
@@ -508,7 +594,7 @@ impl Engine {
             GraphEvent::Metadata { subject: 0, key: Some(key), value, .. } => self.default_changed(&key, value.as_deref()),
             GraphEvent::Metadata { .. } => {}
             GraphEvent::Removed(r) => self.removed(r),
-            GraphEvent::Props { .. } => {}
+            GraphEvent::Props { node, bytes } => self.props_read(node, &bytes),
         }
     }
 
@@ -555,6 +641,7 @@ impl Engine {
         }
         match r {
             Removed::Node(n) => {
+                self.unconfirmed.remove(&n.id);
                 self.streams.remove(&n.id);
                 self.pending_moves.remove(&n.id);
                 if let Some(t) = self.app_taps.remove(&n.id) {
@@ -897,8 +984,35 @@ impl Engine {
     }
 
     fn write_node(&mut self, name: &str, props: &Props) {
-        if let Some(id) = self.conn.node_id(name) {
-            self.conn.write_props(id, &encode_props(props));
+        let Some(id) = self.conn.node_id(name) else { return };
+        let pending = self.unconfirmed.entry(id).or_default();
+        pending.merge(props);
+        self.conn.write_props(id, &encode_props(props));
+        self.conn.request_props(id);
+    }
+
+    /// Checks a node's `Props` against what the engine last wrote to it.
+    /// A freshly linked filter-chain node can drop the first write it gets,
+    /// so a write that does not show up is sent again (a few times at most).
+    fn props_read(&mut self, node: u32, bytes: &[u8]) {
+        let Some(pending) = self.unconfirmed.get_mut(&node) else { return };
+        let Some(read) = decode_props(bytes) else { return };
+        match pending.check(&read) {
+            Check::Open => {}
+            Check::Confirmed => {
+                self.unconfirmed.remove(&node);
+            }
+            Check::Differs if pending.retries >= WRITE_RETRIES => {
+                log::warn!("node {node} keeps refusing a Props write");
+                self.unconfirmed.remove(&node);
+            }
+            Check::Differs => {
+                pending.retries += 1;
+                pending.reset();
+                let props = pending.props.clone();
+                self.conn.write_props(node, &encode_props(&props));
+                self.conn.request_props(node);
+            }
         }
     }
 
@@ -1085,8 +1199,38 @@ impl Engine {
             // Nothing could be written: the flag keeps its value.
         }
         self.built = true;
+        self.settle();
         self.save_now();
         self.full_snapshot();
+    }
+
+    /// Lets the new modules and taps come up before the snapshot goes out:
+    /// runs the loop until every route between nodes that should exist is
+    /// linked, for at most `SETTLE` (a module that failed never appears).
+    fn settle(&mut self) {
+        let deadline = Instant::now() + SETTLE;
+        while !self.lost && Instant::now() < deadline && !self.settled() {
+            self.conn.iterate(Duration::from_millis(10));
+            self.handle_graph_events();
+            self.reconcile();
+        }
+    }
+
+    fn settled(&self) -> bool {
+        let model = self.conn.model();
+        let has_ports = |name: &str, dir: Direction| {
+            model.node_ids(name).any(|id| !model.ports_of(id, dir).is_empty())
+        };
+        for (out_name, in_name) in self.routes.iter() {
+            // Another program's device that is absent is not waited for.
+            let out_ok = has_ports(out_name, Direction::Out);
+            let in_ok = has_ports(in_name, Direction::In);
+            if (!out_ok && is_ours(out_name)) || (!in_ok && is_ours(in_name)) {
+                return false;
+            }
+        }
+        let linked: BTreeSet<(u32, u32)> = model.links.iter().map(|l| (l.out_port, l.in_port)).collect();
+        model.wanted(&self.routes).is_subset(&linked)
     }
 
     /// The node names of the app-visible devices (virtual strip sinks and
