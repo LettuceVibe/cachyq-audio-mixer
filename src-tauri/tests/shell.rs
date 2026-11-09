@@ -6,10 +6,10 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cachyq_protocol::{AppState, EngineCommand, EngineEvent, MeterFrame, UiPrefs};
-use cachyq_shell::exit::leave;
+use cachyq_shell::exit::{leave, wait_for_end, EXIT_WAIT_CAP};
 use cachyq_shell::nvidia::dmabuf_override;
 use cachyq_shell::prefs::{self, PrefsFile};
 use cachyq_shell::pump::{run_pump, Emitter};
@@ -206,14 +206,57 @@ fn s06_window_events() {
 }
 
 #[test]
-#[ignore = "UNKNOWN: chapter 30 §7.9 leaves open whether exit waits a fixed 200 ms or for the engine's stream to end"]
-fn s07_exit_sends_shutdown_then_waits() {
+fn s07_exit_sends_shutdown_then_waits_for_the_stream() {
+    // The shutdown command goes first, then one wait capped at 2 s.
     let order = RefCell::new(Vec::new());
-    leave(|| order.borrow_mut().push("shutdown".to_string()), |d| order.borrow_mut().push(format!("wait {}", d.as_millis())));
-    let order = order.into_inner();
-    assert_eq!(order.first().map(String::as_str), Some("shutdown"));
-    let waited: u128 = order.iter().filter_map(|s| s.strip_prefix("wait ")).map(|ms| ms.parse::<u128>().unwrap()).sum();
-    assert!(waited >= 200, "waited {waited} ms");
+    let ended = leave(
+        || order.borrow_mut().push("shutdown".to_string()),
+        |cap| {
+            order.borrow_mut().push(format!("wait {}", cap.as_millis()));
+            true
+        },
+    );
+    assert!(ended);
+    assert_eq!(order.into_inner(), ["shutdown", "wait 2000"]);
+    assert_eq!(EXIT_WAIT_CAP, Duration::from_secs(2));
+}
+
+#[test]
+fn s07_exit_ends_when_the_stream_ends() {
+    // The pump finishes 150 ms after the shutdown: the exit follows at once,
+    // not before and not at the cap.
+    let (tx, rx) = mpsc::channel::<()>();
+    let start = Instant::now();
+    let ended = leave(
+        || {
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(150));
+                let _ = tx.send(());
+            });
+        },
+        |cap| wait_for_end(&rx, cap),
+    );
+    let took = start.elapsed();
+    assert!(ended);
+    assert!(took >= Duration::from_millis(150), "not before the stream ended: {took:?}");
+    assert!(took < Duration::from_millis(1_000), "not held to the cap: {took:?}");
+
+    // A pump that goes away without a word also counts as ended.
+    let (tx, rx) = mpsc::channel::<()>();
+    drop(tx);
+    assert!(wait_for_end(&rx, EXIT_WAIT_CAP));
+}
+
+#[test]
+fn s07_exit_gives_up_at_two_seconds() {
+    // An engine whose stream never ends holds the exit for the cap and no more.
+    let (_tx, rx) = mpsc::channel::<()>();
+    let start = Instant::now();
+    let ended = leave(|| {}, |cap| wait_for_end(&rx, cap));
+    let took = start.elapsed();
+    assert!(!ended);
+    assert!(took >= Duration::from_secs(2), "{took:?}");
+    assert!(took < Duration::from_millis(2_500), "{took:?}");
 }
 
 fn fake_root(name: &str) -> PathBuf {

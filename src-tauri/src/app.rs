@@ -53,6 +53,8 @@ pub struct Shell {
     notes: Mutex<Sender<Note>>,
     clock: Instant,
     leaving: AtomicBool,
+    /// Fires (or disconnects) when the newest engine's event stream has ended.
+    stream_done: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 impl Shell {
@@ -87,11 +89,14 @@ impl Shell {
         let number = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         *lock(&self.engine) = Some(handle.cmd_tx);
         let notes = lock(&self.notes).clone();
+        let (done_tx, done_rx) = mpsc::channel();
+        *lock(&self.stream_done) = Some(done_rx);
         let shell = self.clone();
         let app = app.clone();
         let started = thread::Builder::new().name("cachyq-pump".into()).spawn(move || {
             let out = WindowEmitter { app, notes: notes.clone(), engine: number };
             run_pump(handle.evt_rx, &shell.latest, &out);
+            let _ = done_tx.send(());
             let _ = notes.send(Note::StreamEnd { engine: number, at_ms: shell.now_ms() });
         });
         if let Err(e) = started {
@@ -144,14 +149,20 @@ impl Shell {
 
     fn stop_engine_and_wait(&self) {
         lock(&self.supervisor).on_exit();
-        exit::leave(
+        // The newest engine's stream: the running one, or one already told to
+        // shut down while it was being replaced. No engine ever: no wait.
+        let done = lock(&self.stream_done).take();
+        let ended = exit::leave(
             || {
                 if let Some(e) = lock(&self.engine).take() {
                     let _ = e.send(EngineCommand::Shutdown);
                 }
             },
-            thread::sleep,
+            |cap| done.as_ref().map_or(true, |rx| exit::wait_for_end(rx, cap)),
         );
+        if !ended {
+            log::warn!("the engine did not finish within {} s; quitting anyway", exit::EXIT_WAIT_CAP.as_secs());
+        }
     }
 
     /// The process is ending by another route than `leave`.
@@ -232,6 +243,7 @@ pub fn start(app: &AppHandle, prefs: PrefsFile, hidden: bool) -> Arc<Shell> {
         notes: Mutex::new(tx),
         clock: Instant::now(),
         leaving: AtomicBool::new(false),
+        stream_done: Mutex::new(None),
     });
     shell.spawn_engine(app);
     if hidden {
