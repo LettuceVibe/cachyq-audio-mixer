@@ -217,6 +217,7 @@ name = "cachyq-engine"
 version = "0.1.0"
 dependencies = [
  "cachyq-protocol",
+ "log",
  "serde_json",
  "toml 0.8.23",
 ]
