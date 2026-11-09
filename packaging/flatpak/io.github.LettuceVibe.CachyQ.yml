@@ -27,7 +27,7 @@ finish-args:
   - --filesystem=xdg-run/pipewire-0
   # Realtime scheduling for the in-process audio threads (libpipewire asks rtkit).
   - --system-talk-name=org.freedesktop.RealtimeKit1
-  # Tray icon (StatusNotifierItem): close-to-tray and the "Show mixer" menu.
+  # Tray icon (StatusNotifierItem over D-Bus, no tray libraries): close-to-tray and the "Show mixer" menu.
   - --talk-name=org.kde.StatusNotifierWatcher
   # "Start at login" writes an entry the desktop session reads (see set_autostart).
   - --filesystem=xdg-config/autostart:create
@@ -40,80 +40,6 @@ cleanup:
   - '*.la'
 
 modules:
-  # ---- tray icon: libayatana-appindicator (GTK3), dlopen()ed by tray-icon ----
-  # Recipes follow flathub/shared-modules (libayatana-appindicator-gtk3.json).
-  - name: intltool
-    cleanup:
-      - '*'
-    sources:
-      - type: archive
-        url: https://launchpad.net/intltool/trunk/0.51.0/+download/intltool-0.51.0.tar.gz
-        mirror-urls:
-          - https://gstreamer.freedesktop.org/src/mirror/intltool-0.51.0.tar.gz
-        sha256: 67c74d94196b153b774ab9f89b2fa6c6ba79352407037c8c14d5aeb334e959cd
-      - type: patch
-        path: patches/intltool-perl5.26-regex-fixes.patch
-
-  - name: libdbusmenu
-    buildsystem: autotools
-    build-options:
-      cflags: -Wno-error
-    config-opts:
-      - --with-gtk=3
-      - --disable-dumper
-      - --disable-static
-      - --disable-tests
-      - --disable-gtk-doc
-      - --enable-introspection=no
-      - --disable-vala
-    cleanup:
-      - /libexec
-      - /share/doc
-      - /share/gtk-doc
-    sources:
-      - type: archive
-        url: https://launchpad.net/libdbusmenu/16.04/16.04.0/+download/libdbusmenu-16.04.0.tar.gz
-        mirror-urls:
-          - https://ftp.fr.openbsd.org/pub/OpenBSD/distfiles/libdbusmenu-16.04.0.tar.gz
-        sha256: b9cc4a2acd74509435892823607d966d424bd9ad5d0b00938f27240a1bfa878a
-      - type: patch
-        path: patches/0001-Fix-HAVE_VALGRIND-AM_CONDITIONAL.patch
-
-  - name: ayatana-ido
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DENABLE_INTROSPECTION=OFF
-    sources:
-      - type: git
-        url: https://github.com/AyatanaIndicators/ayatana-ido.git
-        tag: 0.10.4
-        commit: f968079b09e2310fefc3fc307359025f1c74b3eb
-      - type: patch
-        path: patches/0001-Make-introspection-configurable.patch
-
-  - name: libayatana-indicator
-    buildsystem: cmake-ninja
-    cleanup:
-      - /libexec
-      - /share
-    sources:
-      - type: git
-        url: https://github.com/AyatanaIndicators/libayatana-indicator.git
-        tag: 0.9.4
-        commit: 611bb384b73fa6311777ba4c41381a06f5b99dad
-
-  - name: libayatana-appindicator
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DENABLE_BINDINGS_MONO=NO
-      - -DENABLE_BINDINGS_VALA=NO
-      - -DENABLE_GTKDOC=NO
-    sources:
-      - type: git
-        url: https://github.com/AyatanaIndicators/libayatana-appindicator.git
-        tag: 0.5.94
-        commit: 31e8bb083b307e1cc96af4874a94707727bd1e79
-
   # ---- LV2 hosting: lilv and what it needs (PipeWire's lv2 option wants lilv-0) ----
   - name: lv2
     buildsystem: meson
@@ -308,6 +234,7 @@ modules:
         done
       - install -Dm644 src-tauri/icons/icon.png /app/share/icons/hicolor/512x512/apps/io.github.LettuceVibe.CachyQ.png
       - install -Dm644 LICENSE /app/share/licenses/io.github.LettuceVibe.CachyQ/LICENSE
+      - install -Dm644 THIRD-PARTY-NOTICES.md /app/share/licenses/io.github.LettuceVibe.CachyQ/THIRD-PARTY-NOTICES.md
     sources:
       - type: file
         path: ../../Cargo.toml
@@ -315,6 +242,8 @@ modules:
         path: ../../Cargo.lock
       - type: file
         path: ../../LICENSE
+      - type: file
+        path: ../../THIRD-PARTY-NOTICES.md
       - type: dir
         path: ../../crates
         dest: crates
