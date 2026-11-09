@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=CachyQ Virtual Audio Mixer
+GenericName=Virtual Audio Mixer
+Comment=Mix microphones, apps and outputs with virtual strips and buses on PipeWire
+Exec=cachyq-audio-mixer
+Icon=io.github.LettuceVibe.CachyQ
+Terminal=false
+Categories=AudioVideo;Audio;Mixer;
+StartupWMClass=cachyq-audio-mixer

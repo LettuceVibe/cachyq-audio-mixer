@@ -6,3 +6,4 @@
 /src-tauri/target
 /packaging/flatpak/cargo-sources.json
 *.tsbuildinfo
+__pycache__/
