@@ -2,7 +2,7 @@
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
 .PHONY: all build ui check test test-rust test-ui test-audio test-guard \
-        flatpak flatpak-install flatpak-bundle clean
+        release notices check-licences flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
 # Rows that wait on an open spec item carry `open_item` in their name and are
@@ -64,14 +64,33 @@ test-audio:
 test-guard:
 	scripts/check-guard.sh
 
+# The release binary, as the Flatpak builds it: target/release/cachyq-audio-mixer.
+release: ui
+	cargo build --release --locked -p cachyq-audio-mixer --features tauri/custom-protocol
+
+# THIRD-PARTY-NOTICES.md, regenerated from Cargo.lock and the interface's
+# production dependencies. Fails (writing nothing) on a disallowed licence.
+notices: node_modules
+	cargo fetch --locked
+	python3 -I scripts/notices.py generate
+
+# GATE-7: licence allow-list, notices current, no GPL-only library loaded by
+# the release binary (build it first with `make release`). Add
+# `scripts/check-needed.sh --flatpak` after `make flatpak` for the sandbox's libraries.
+check-licences: node_modules
+	cargo fetch --locked
+	python3 -I scripts/test_notices.py
+	python3 -I scripts/notices.py check
+	scripts/check-needed.sh
+
 flatpak:
-	packaging/flatpak/build.sh
+	bash packaging/flatpak/build.sh
 
 flatpak-install:
-	packaging/flatpak/build.sh --install
+	bash packaging/flatpak/build.sh --install
 
 flatpak-bundle:
-	packaging/flatpak/build.sh --bundle
+	bash packaging/flatpak/build.sh --bundle
 
 clean:
 	cargo clean

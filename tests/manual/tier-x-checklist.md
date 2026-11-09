@@ -1,33 +1,422 @@
-# Tier X: manual checks
+# Tier X: the owner's manual pass
 
-These are the rows of chapter 90 §8 that no automated run can cover. A person
-works through them on a real desktop session with WirePlumber, at least one USB
-microphone, two outputs (speakers and a headset), and a Bluetooth device if one
-is available. Build step B5 expands each row into steps and evidence commands.
+This is the checklist for the checks no automated run can cover (chapter 90
+§8), plus the items the earlier build steps could only prove on a real desktop.
+Work through it on a real session with WirePlumber, at least one USB
+microphone, two outputs (speakers and a headset) and, if you have one, a
+Bluetooth device. Nobody has installed or run the app in the desktop's audio
+session yet; you are the first.
 
-Node names start with `cachyq.`; devices other programs see end in ` CachyQ`.
+Names: the app is `cachyq-audio-mixer`; nodes start with `cachyq.`; devices
+other programs see end in ` CachyQ`; configuration is
+`~/.config/cachyq-audio-mixer/` (native) or
+`~/.var/app/io.github.LettuceVibe.CachyQ/config/cachyq-audio-mixer/` (Flatpak).
 
-For each row, record the date, the desktop (KDE/GNOME, Wayland/X11, GPU), the
-build (native or Flatpak), the result (pass/fail) and a note or the evidence.
+## Before you start
 
-| Id | What to do | It passes when | Date | Desktop and build | Result | Notes |
-|---|---|---|---|---|---|---|
-| X-01 | Start the app and play audio through it, then quit from the tray. Repeat, ending it with `kill -TERM`, with Ctrl-C in a terminal, and by logging out. | After each ending, `pw-dump` shows no node whose name starts with `cachyq.`, and both the profile and `profile-backup.toml` were written. | | | | |
-| X-02 | Close the window, then launch the app again from the menu. Then launch it with `--minimized`. | `pw-dump` shows only one set of the mixer's devices. The menu launch shows the window; the `--minimized` launch does nothing. | | | | |
-| X-03 | Put a mono USB microphone on a hardware strip routed to a B bus, and record that bus: `pw-record --target cachyq.bus.b1 out.wav`. | The voice is in both channels of `out.wav`, at the same level. | | | | |
-| X-04 | Play music from a browser into a virtual strip. Switch to a profile that keeps that strip, then to one that does not, then back. | First switch: no pause and no jump to the speakers. Second: a short park (1.5 s at most), then the remembered place or the default. Switching back returns it to the strip. | | | | |
-| X-05 | Rename a virtual strip that a program is playing into. | The program's device list shows the new name with ` CachyQ`, and the program carries on playing into it. | | | | |
-| X-06 | Assign an app (all its streams) to a strip. Quit and restart the app, then start a new stream in it. | Every time, its streams land on the strip, including ones started after the assignment. | | | | |
-| X-07 | Unplug the headset that an A bus plays to, then plug it back in. | The bus goes offline, then returns with sound on its own. | | | | |
-| X-08 | Cut one of the mixer's routes with a patchbay (Helvum or qpwgraph). | The mixer reconnects it straight away. | | | | |
-| X-09 | Turn on the default-output takeover, open the desktop's sound settings, then turn it off. | While on, the System strip is the default device; afterwards the earlier hardware device is the default again. | | | | |
-| X-10 | Leave the app in the tray for 10 minutes with audio playing, then open the window. | While hidden the window costs next to no CPU. On opening, the meters show live levels at once: no stale peak, no blank canvas. | | | | |
-| X-11 | Listen with: the gate on a speaking voice, the compressor at 4:1 and −18 dB, a +6 dB presence lift on the colour pad, the limiter on the speakers. | Parameter changes do not click. The gate closes to a −24 dB floor, not to silence. The limiter holds peaks at its −1 dB threshold and does not raise quiet speech. | | | | |
-| X-12 | In the packaged window, turn a knob with the pointer locked, on Wayland and on X11. | The cursor hides and does not move; the turn follows the mouse and only stops at the knob's end, never at a screen edge; the cursor comes back where it was pressed; Esc cancels. (KDE on Wayland has been seen working; X11 is untried.) | | | | |
-| X-13 | Run the Flatpak build on a desktop with a tray host, on NVIDIA under Wayland, then on GNOME with the AppIndicator extension. | The tray icon shows sharply and both clicks open its menu; the window opens without a protocol error; stream moves, the takeover and app assignment all work inside the sandbox. | | | | |
-| X-14 | Start the app while PipeWire is stopped and start PipeWire 20 s later. Then try again and never start PipeWire. | "connecting…" with a retry count, then the mixer after the next retry. With no PipeWire at all, the app quits at 75 s. | | | | |
-| X-15 | In the packaged WebKitGTK window, drag a column, minimise one, and make the window small and then large. | Layout and text sizes follow chapter 50, and nothing overflows. | | | | |
+**Two builds to try.** Run the native one for most items and the Flatpak for
+X-13, X-02 (menu launch), the autostart items and anything marked *Flatpak*.
+
+| Build | Where | Run |
+|---|---|---|
+| Native release binary | `target/release/cachyq-audio-mixer` (`make release`) | `target/release/cachyq-audio-mixer` |
+| Flatpak bundle | `build/flatpak/cachyq-audio-mixer.flatpak` (`make flatpak-bundle`) | `flatpak install --user build/flatpak/cachyq-audio-mixer.flatpak`, then `flatpak run io.github.LettuceVibe.CachyQ` |
+
+Install only one at a time for the "second launch" items, and remove the
+Flatpak afterwards with `flatpak uninstall --user io.github.LettuceVibe.CachyQ`.
+Back up `~/.config/cachyq-audio-mixer` first if you already have profiles there:
+the app writes into it.
+
+**Evidence helper.** At each step marked "evidence", run
+
+```bash
+tests/manual/evidence.sh <item-id>-<what>
+```
+
+It writes `evidence/<label>-<time>/` with the mixer's nodes from `pw-dump`
+(`cachyq-nodes.txt` is empty when the session is clean), `pw-link -l`, one
+`pw-top` batch, the mixer processes with CPU use, the profile files with their
+times, and the desktop facts (session type, GPU, versions). It changes nothing.
+Attach or note the folder in the Notes column.
+
+**The "no node left" check**, used many times below:
+
+```bash
+pw-dump | python3 -c 'import json,sys; print([o["info"]["props"]["node.name"] for o in json.load(sys.stdin) if o.get("type","").endswith("Node") and o["info"]["props"].get("node.name","").startswith("cachyq.")])'
+```
+
+It must print `[]`. (The evidence helper does the same.)
+
+Record each row in the table: date, desktop and build, pass or fail, note.
+
+| Id | Short | Date | Desktop and build | Result | Notes |
+|---|---|---|---|---|---|
+| X-01 | Quit paths leave nothing behind | | | | |
+| X-02 | Second launch, menu and autostart | | | | |
+| X-03 | Mono mic reaches both channels of a B bus | | | | |
+| X-04 | Profile switches and a playing browser | | | | |
+| X-05 | Rename a strip a program plays into | | | | |
+| X-06 | App assignment survives restarts | | | | |
+| X-07 | Unplug and replug the headset | | | | |
+| X-08 | Patchbay cut is healed | | | | |
+| X-09 | Default-output takeover | | | | |
+| X-10 | Hidden in the tray for 10 minutes | | | | |
+| X-11 | Listening test of the DSP | | | | |
+| X-12 | Knob with the pointer locked | | | | |
+| X-13 | Flatpak tray, NVIDIA/Wayland and GNOME | | | | |
+| X-14 | PipeWire stopped at launch | | | | |
+| X-15 | Layout in the packaged window | | | | |
+| W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
+| W-02 | WebKitGTK: `:empty`, `color-mix()`, `cqi` | | | | |
+| W-03 | Window drag, grips and maximise, packaged | | | | |
+| D-01 | Autostart on, then a real login | | | | |
+| D-02 | Native Wayland look and input | | | | |
+| D-03 | WebKitGTK cache (item 10) | | | | |
+
+---
+
+## X-01 Quit paths leave nothing behind
+
+Why: the engine must unload its modules whichever way the app ends, and write
+the profile and `profile-backup.toml` (chapter 20 §15, chapter 30 §5.11, §7.9).
+
+Do this four times. Each time: start the app, play audio through it (open a
+browser or `pw-cat`-style player and send it to a virtual strip, or any strip
+that is audible), check `pw-dump` shows `cachyq.` nodes, then end it:
+
+1. **Tray.** Tray icon → Quit.
+2. **`kill -TERM`.** `kill -TERM $(pgrep -x cachyq-audio-mixer)`.
+3. **Ctrl-C.** Run the binary from a terminal and press Ctrl-C there.
+4. **Logout.** Log out of the session with the app running, log back in. (This
+   one has never been tried. If autostart is not on, nothing is running after
+   login; the evidence is what the session left, so check straight away.)
+
+Look for: the window and tray icon vanish within about 2 s; the "no node left"
+check prints `[]`; the profile file under `profiles/` and
+`profile-backup.toml` have a modification time from the moment you quit.
+
+Evidence: `tests/manual/evidence.sh x01-tray` (and `-term`, `-ctrlc`,
+`-logout`), run after the quit. For the logout case also keep
+`journalctl --user -b -g cachyq-audio-mixer --no-pager | tail -50`.
+Fails if: any `cachyq.` node remains, the process lingers
+(`pgrep -x cachyq-audio-mixer`), or the backup is older than the quit.
+
+## X-02 Second launch: menu and autostart
+
+Why: a second process must never create a second set of devices (chapter 30
+§7.8).
+
+1. Start the app, then close the window with its close button (it goes to the
+   tray; the devices stay).
+2. Launch it again from the application menu (desktop entry "CachyQ Virtual
+   Audio Mixer"). Expect: the existing window reappears; no new process.
+3. Close the window again, then in a terminal run
+   `cachyq-audio-mixer --minimized` (Flatpak:
+   `flatpak run io.github.LettuceVibe.CachyQ --minimized`). Expect: nothing
+   visible happens.
+4. **Autostart-style second launch.** With the app running, run the exact
+   `Exec=` line of the autostart entry (D-01 writes it) from a terminal.
+   Expect the same as step 3.
+
+Look for: one process (`pgrep -c -x cachyq-audio-mixer` prints `1`), and each
+device name appears once in `pw-dump`.
+
+Evidence: after steps 2 and 3, `tests/manual/evidence.sh x02-menu` and
+`x02-minimized`; then compare
+`grep -c . evidence/x02-*/cachyq-nodes.txt` (equal counts, no duplicates:
+`sort evidence/x02-menu-*/cachyq-nodes.txt | cut -d' ' -f2 | uniq -d` prints
+nothing).
+
+## X-03 Mono USB microphone on a B bus
+
+1. Put the mono USB microphone on a hardware strip and route the strip to B1.
+2. In a terminal: `pw-record --target cachyq.bus.b1 out.wav`, speak for 10 s,
+   stop with Ctrl-C.
+3. Check the channels:
+   `sox out.wav -n remix 1 stat 2>&1 | grep RMS` and the same with `remix 2`
+   (or open it in Audacity).
+
+Look for: voice in both channels with an equal level (within about 0.5 dB RMS).
+Evidence: `out.wav` and the two RMS lines; `pw-link -l | grep -i bus.b1`.
+
+## X-04 Profile switches with a playing browser
+
+Needs two profiles: A has the virtual strip the browser plays into, B has no
+such strip, and a third C that keeps it (or switch back to A).
+
+1. Play music in a browser into the virtual strip.
+2. Switch to a profile that keeps the strip. Look for: no pause, no jump to
+   the speakers.
+3. Switch to the profile that does not. Look for: the browser is parked for
+   at most 1.5 s, then goes where the profile remembers or to the default
+   device.
+4. Switch back. Look for: the browser returns to the strip.
+
+Evidence: after each step `pw-link -l | grep -i -A2 -B2 <browser name>` and
+`tests/manual/evidence.sh x04-stepN`. Time step 3 with a phone video if in doubt.
+
+## X-05 Rename a strip a program is playing into
+
+1. Play something from a program into a virtual strip.
+2. Rename the strip in the mixer.
+3. Open the program's output-device list (or `pactl list short sinks`).
+
+Look for: the new name followed by ` CachyQ`; the program keeps playing,
+without a restart. Evidence: `pactl list sinks | grep -i "Description.*CachyQ"`
+and `pw-dump | grep -i node.description | grep CachyQ`.
+
+## X-06 App assignment survives restarts
+
+1. Assign an app (all of its streams) to a strip.
+2. Quit the app and restart it; check the streams land on the strip.
+3. Start a new stream in it (a new tab or track). Look for: it arrives on the
+   strip too, including streams started after the assignment.
+
+Evidence: `pw-link -l` before and after each step, and the profile file's
+app-route section (`grep -n -i route ~/.config/cachyq-audio-mixer/profiles/*.toml`).
+
+## X-07 Unplug and replug the headset
+
+1. Route something to an A bus that plays to the headset.
+2. Unplug the headset. Look for: the bus shows offline.
+3. Plug it back in. Look for: the bus comes back with sound, with no click
+   from you.
+
+Evidence: `tests/manual/evidence.sh x07-unplugged` and `x07-replugged`
+(`pw-link -l` shows the bus linked again).
+
+## X-08 Patchbay cut is healed
+
+1. Open Helvum or qpwgraph; find one of the mixer's links.
+2. Delete that link.
+
+Look for: the mixer restores it within a second. Evidence: `pw-link -l`
+before, right after the cut and 2 s after.
+
+## X-09 Default-output takeover
+
+1. Note the default output: `pactl get-default-sink` (or `wpctl status`).
+2. Turn the takeover on. Look for: the System strip is now the default.
+3. Open the desktop's sound settings and look at what it shows; then turn the
+   takeover off.
+
+Look for: the earlier hardware device is the default again.
+Evidence: `pactl get-default-sink` at each step.
+
+## X-10 Hidden in the tray for 10 minutes
+
+Includes the item B3 left: CPU use while hidden, and fresh meters on return.
+
+1. Start the app, play audio through a strip, close the window to the tray.
+2. Measure for 60 s of the 10 minutes:
+   `top -b -n 6 -d 10 -p $(pgrep -x cachyq-audio-mixer)` and the webview's
+   process: `ps -C WebKitWebProcess -o pid,pcpu,etimes,args`
+   (Flatpak: run these on the host; the sandbox processes are visible there).
+3. After 10 minutes click "Show mixer" in the tray menu.
+
+Look for: the app's CPU near zero while hidden (a few tenths of a percent, no
+steady webview activity); on return the meters show live levels immediately,
+with no stale peak and no blank canvas (WebKitGTK may drop canvas contents
+while unmapped; chapter 50 §7 item 8). Also check a steady silent meter
+repaints.
+
+Evidence: the `top` and `ps` output; `tests/manual/evidence.sh x10-hidden`;
+a screenshot right after the window reappears.
+
+## X-11 Listening test of the DSP
+
+Gate on a speaking voice, compressor at 4:1 and −18 dB, a +6 dB presence lift
+on the colour pad, limiter on the speakers. Look for: no clicks when you change
+a parameter; the gate closes to a −24 dB floor rather than to silence; the
+limiter holds peaks at its −1 dB threshold and does not lift quiet speech.
+Evidence: record the strip and bus with `pw-record --target cachyq.bus.a1 a1.wav`
+while speaking loudly then quietly; check peaks with
+`sox a1.wav -n stat 2>&1 | grep -i "maximum amplitude"` (1 dB below full scale
+is 0.891).
+
+## X-12 Knob with the pointer locked
+
+In the packaged window (native, then Flatpak), on Wayland and on X11 (log in to
+each session; KDE on Wayland has been seen working, X11 is untried).
+
+1. Press on a knob and drag. Look for: the cursor hides and does not move; the
+   value follows the mouse and never stops at a screen edge, only at the knob's
+   ends.
+2. Release. Look for: the cursor reappears where you pressed.
+3. Press, move, then press Esc. Look for: the turn is cancelled and the value
+   returns.
+
+Evidence: a screen recording, or the note of which session type and compositor
+(`echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP`).
+
+## X-13 Flatpak tray: NVIDIA/Wayland, then GNOME
+
+The build machine is AMD/KDE, so neither case has been seen.
+
+*On an NVIDIA machine under Wayland* (Flatpak build):
+
+1. `flatpak run io.github.LettuceVibe.CachyQ`.
+2. Look for: the window opens with no "Error 71 (Protocol error)" in the
+   terminal (the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` itself;
+   `flatpak run --command=sh io.github.LettuceVibe.CachyQ -c 'ls /proc/driver/nvidia/version'`
+   shows whether the sandbox sees the NVIDIA driver).
+3. The tray icon is visible and sharp (not blurred or blank); a left click and
+   a right click both open the menu with "Show mixer" and "Quit".
+4. Inside the sandbox: move a stream, turn on the takeover and assign an app
+   (X-04, X-06 and X-09 steps all work).
+
+*On GNOME with the AppIndicator extension* (enable
+"AppIndicator and KStatusNotifierItem Support"): same checks. *On GNOME
+without the extension*: start-up must carry on without an icon, log one line,
+and launching the app again must still show the window.
+
+Evidence: the terminal output of the run;
+`flatpak run io.github.LettuceVibe.CachyQ 2>&1 | grep -i -E "tray|protocol|indicator"`;
+a screenshot of the tray; `busctl --user tree org.kde.StatusNotifierWatcher`
+(a watcher must be present); `tests/manual/evidence.sh x13-flatpak`.
+
+## X-14 PipeWire stopped at launch
+
+Run in a throw-away login session, or accept that sound stops for a while.
+
+1. `systemctl --user stop pipewire.socket pipewire.service wireplumber.service
+   pipewire-pulse.socket pipewire-pulse.service`.
+2. Start the app from a terminal: `RUST_LOG=info target/release/cachyq-audio-mixer`.
+   Look for: "connecting…" with a retry count (retries at 15, 30, 45 and 60 s).
+3. 20 s after launch: `systemctl --user start pipewire.socket pipewire.service
+   wireplumber.service pipewire-pulse.socket pipewire-pulse.service`.
+   Look for: the mixer appears after the next retry.
+4. Quit, stop PipeWire again, start the app and never start PipeWire. Look for:
+   the app exits at 75 s and the tray icon goes with it.
+
+Evidence: the terminal log with timestamps (`... 2>&1 | ts` if `moreutils` is
+installed); `tests/manual/evidence.sh x14-up` after step 3; exit time from
+`time` of step 4.
+
+## X-15 Layout in the packaged window
+
+Drag a column, minimise one, and make the window small (down to 320 × 240) and
+large; check the Mini layout too. Look for: layout and text sizes as in chapter
+50, and nothing overflows or is cut at the bottom edge. Evidence: screenshots
+at three sizes.
+
+---
+
+## W-01 WebKitGTK: chapter 50 §7, every item
+
+The interface has only been checked in an ordinary browser against the mock.
+Run the packaged app and for each row look for the *right* behaviour, then
+resize the window while you look.
+
+| # | Do | Look for |
+|---|---|---|
+| 1 | Shrink the window to its smallest | No label overflows its box; GATE and COMP do not touch; EQ and DYN stay inside their buttons |
+| 2 | Look at the knob row at a normal and a small size | Label text is not about 40 % larger than the rest; GATE and COMP are separate |
+| 3 | Switch a strip to Mini | The name + routing + M/S line does not run into the GATE/COMP column |
+| 4 | Zoom out by shrinking the window | The M/S row stays inside the window's bottom edge |
+| 5 | Turn a knob (X-12) | It moves at the normal speed, not twice as fast and not stuck |
+| 6 | Resize the window ten times, large to small | No column grows taller on every pass |
+| 7 | Look at every meter | Meters fill their box, not stuck 150 px tall |
+| 8 | Hide to the tray, wait, show again | Meters are not blank (X-10) |
+| 9 | Show the window from the tray | The fit is right straight away |
+| 10 | See D-03 | |
+| 11 | NVIDIA/Wayland only (X-13) | No protocol error |
+| 12 | Use the title bar and grips | They work (W-03) |
+| 13 | Open a dropdown near a group's edge | It is not clipped and not under the next column |
+| 14 | Move the pointer to the window's edges | Resize cursors appear and do not fight the title bar |
+| 15 | Double-click the title bar | It maximises, once, and double-clicking again restores it |
+| 16 | Start the app cold | Label widths and heights do not change a moment after the window appears |
+
+Evidence: screenshots; developer-tools-free checks are fine. If anything is
+off, note the item number and window size.
+
+## W-02 `:empty`, `color-mix()` and `cqi` in WebKitGTK
+
+These three CSS features are used and have only been seen in Chromium.
+
+- **`:empty`** (separator lines in the right-click menu, `ContextMenu.svelte`:
+  an inert item without text is drawn as a thin line): right-click a column
+  and look at the menu. Between groups of items there must be a 1 px line with
+  small side margins, not a full-height blank row, a greyed empty button or
+  nothing at all.
+- **`color-mix()`** (a lit routing button, `InputStrip.svelte`, and the
+  colours panel): switch a routing button on. Its background must be a soft
+  tint of the button's colour (14 % of it over the panel), not transparent and
+  not black. If the engine did not understand `color-mix`, the lit button
+  would look the same as the unlit one.
+- **`cqi` units** (the knob row, `KnobRow.svelte`): the knob-row boxes must
+  scale with the column width (resize the window and see them shrink), with
+  the label text staying a fixed size (W-01 item 2).
+
+Check the engine versions, which decide the answer:
+`flatpak run --command=sh io.github.LettuceVibe.CachyQ -c 'ls /usr/lib/x86_64-linux-gnu | grep webkit'`
+(the native version: `pacman -Q webkit2gtk-4.1` or `webkit2gtk`).
+Evidence: three screenshots and the WebKitGTK version.
+
+## W-03 Window drag, resize grips and maximise, packaged
+
+Under both X11 and Wayland, native and Flatpak:
+
+1. Drag the top bar's empty surface: the window moves (the compositor moves it).
+2. Press on a button, an input or a menu inside the bar: the window does not
+   move.
+3. Double-click the bar: maximise; again: restore.
+4. Move the pointer to each of the eight window edges and corners: the right
+   resize cursor appears; drag resizes. The grips are hidden while maximised.
+5. Window buttons (minimise, maximise, close) work; close goes to the tray.
+6. Resize, wait half a second, quit and start again: the size is remembered
+   (not when maximised).
+
+Evidence: a short screen recording, the session type, any error from the
+terminal (a missing capability fails silently: if the bar does nothing, check
+`src-tauri/capabilities/default.json`).
+
+## D-01 Autostart on, then a real login
+
+1. In the Settings menu turn "Autostart" on. Check the file:
+   native `cat ~/.config/autostart/cachyq-audio-mixer.desktop`; Flatpak
+   `cat ~/.config/autostart/io.github.LettuceVibe.CachyQ.desktop`.
+   Expected: `Exec=` is the binary's absolute path (Flatpak:
+   `flatpak run io.github.LettuceVibe.CachyQ`) followed by ` --minimized`; the
+   Flatpak file also has `X-Flatpak=io.github.LettuceVibe.CachyQ`.
+2. Quit the app, log out and log in.
+3. Look for: the app is running, with no window shown and a tray icon;
+   devices in `pw-dump`; opening the window from the tray shows live meters.
+4. Turn the setting off: the file disappears.
+
+Evidence: the `.desktop` file contents, `pgrep -a cachyq`, and
+`tests/manual/evidence.sh d01-login` straight after login.
+
+## D-02 Native Wayland look and input
+
+Everything so far was seen under Xwayland. Run natively under Wayland:
+`GDK_BACKEND=wayland target/release/cachyq-audio-mixer` (Flatpak:
+`flatpak run --socket=wayland --nosocket=x11 --nosocket=fallback-x11
+io.github.LettuceVibe.CachyQ`). Look for: sharp text at your display scale
+(try 100 % and 150 %), correct window size, pointer lock (X-12), keyboard
+focus and shortcuts, menus placed at the pointer, wheel and touchpad scrolling
+over faders and knobs, drag of columns.
+Evidence: `echo $XDG_SESSION_TYPE`; `xlsclients` should not list the app;
+screenshots at both scales.
+
+## D-03 WebKitGTK cache (item 10)
+
+This matters only when a development server is used: WebKitGTK keeps the
+dev server's modules on disk, so after restarting it the interface can
+appear unstyled. The packaged builds serve embedded files and are not affected.
+If it happens, delete only the app's own cache:
+
+```bash
+rm -r ~/.local/share/io.github.LettuceVibe.CachyQ/WebKitCache
+```
+
+(Flatpak: `~/.var/app/io.github.LettuceVibe.CachyQ/data/io.github.LettuceVibe.CachyQ/WebKitCache`.)
+Check the path exists before running; nothing else is touched. Pass when the
+packaged build looks the same before and after, and a stale dev cache never
+shows up in it. No make target was added because nothing in this list needs one.
+
+---
 
 The session-manager scenarios (E-50 to E-57) run automatically under harness
 variant H4 where WirePlumber 0.5 or later is installed; X-04, X-06 and X-09
-remain the check on a real desktop.
+remain the real-desktop check.
