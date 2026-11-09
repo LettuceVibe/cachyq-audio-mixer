@@ -246,6 +246,7 @@ version = "0.1.0"
 dependencies = [
  "cachyq-engine",
  "cachyq-protocol",
+ "log",
  "serde",
  "serde_json",
  "tauri",

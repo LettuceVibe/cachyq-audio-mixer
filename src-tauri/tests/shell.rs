@@ -323,15 +323,19 @@ fn s11_losing_a_running_engine_reconnects_forever() {
         }
     });
     let attempts: Vec<u64> = times_of(&log, Action::SpawnEngine).iter().map(|t| t - loss).collect();
-    assert_eq!(attempts[0], 1_000, "first attempt 1 s after the loss");
-    for w in attempts.windows(2) {
-        let gap_from_failure = w[1] - (w[0] + STEP);
-        if w[0] + STEP < 30_000 {
-            assert_eq!(gap_from_failure, 2_000, "2 s after a failure under 30 s: {attempts:?}");
-        } else {
-            assert_eq!(gap_from_failure, 15_000, "15 s after a failure from 30 s on: {attempts:?}");
-        }
+    // Each attempt fails one tick after its spawn (its stream ends then). The
+    // next spawn is that moment plus the pause: 2 s while the failure is less
+    // than 30 s after the loss, 15 s after that. The stream ended at the
+    // failure, so its end plus 800 ms never decides here.
+    let mut expected = vec![1_000];
+    while expected.len() < attempts.len() {
+        let failed = expected.last().unwrap() + STEP;
+        let pause = if failed < 30_000 { 2_000 } else { 15_000 };
+        expected.push(failed + pause);
     }
+    assert_eq!(attempts, expected);
+    assert!(attempts.len() >= 16, "both pauses were exercised: {attempts:?}");
+    assert!(attempts.iter().any(|&a| a > 60_000), "{attempts:?}");
     assert!(notices(&log).is_empty(), "no start-retry notice");
     assert!(times_of(&log, Action::Exit).is_empty(), "never exits");
     assert_eq!(times_of(&log, Action::ReconnectNotice).len(), 1, "one notice per loss");
@@ -372,20 +376,42 @@ fn s12_a_snapshot_ends_the_reconnect() {
     assert_eq!(times_of(&later, Action::SpawnEngine), [51_000]);
 }
 
-#[test]
-fn s13_a_silent_attempt_is_shut_down() {
+/// The supervisor after a loss at 5 s, run to `to` with every engine's
+/// stream ending `close_after` ms after its shutdown command.
+fn silent_attempts(close_after: u64, to: u64) -> Vec<(u64, Action)> {
     let (mut sup, _) = connected();
     let mut log = Vec::new();
     for a in sup.on_stream_end(5_000) {
         log.push((5_000, a));
     }
-    // The first attempt (6 s) never sends anything; its stream ends 3 s
-    // after it is told to shut down.
-    run(&mut sup, 5_000, 40_000, &mut log, engine_closes(Some(3_000)));
+    run(&mut sup, 5_000, to, &mut log, engine_closes(Some(close_after)));
+    log
+}
+
+#[test]
+fn s13_a_silent_attempt_is_shut_down() {
+    // Attempts never send anything; each stream ends 3 s after its shutdown.
+    let log = silent_attempts(3_000, 60_000);
     let spawned = times_of(&log, Action::SpawnEngine);
-    assert_eq!(spawned[0], 6_000);
-    assert_eq!(times_of(&log, Action::ShutdownEngine)[0], 21_000, "15 s after it was spawned");
-    let ended = 21_000 + 3_000;
-    assert!(spawned[1] >= ended + 800, "only after its stream ended plus 800 ms: {spawned:?}");
-    assert!(spawned[1] <= ended + 2_000, "and no later than the 2 s retry pause: {spawned:?}");
+    let shut = times_of(&log, Action::ShutdownEngine);
+    assert_eq!(spawned[0], 6_000, "first attempt 1 s after the loss");
+    assert_eq!(shut[0], 21_000, "judged failed 15 s after it was spawned");
+    // Pause from the failure: 21 s + 2 s = 23 s. Stream end plus 800 ms:
+    // 24 s + 0.8 s. The later one decides.
+    assert_eq!(spawned[1], 24_800);
+    // The second attempt fails at 39.8 s, 34.8 s after the loss: a 15 s
+    // pause, to 54.8 s; its stream ended at 42.8 s (+0.8 s = 43.6 s).
+    assert_eq!(shut[1], 39_800);
+    assert_eq!(spawned[2], 54_800);
+    assert_eq!(spawned.len(), 3);
+}
+
+#[test]
+fn s13_the_pause_decides_when_the_stream_ends_quickly() {
+    // Each stream ends 300 ms after its shutdown: the pause is later.
+    let log = silent_attempts(300, 40_000);
+    let spawned = times_of(&log, Action::SpawnEngine);
+    assert_eq!(times_of(&log, Action::ShutdownEngine)[0], 21_000);
+    assert_eq!(spawned[..2], [6_000, 23_000]);
+    assert_eq!(times_of(&log, Action::ShutdownEngine)[1], 38_000);
 }
