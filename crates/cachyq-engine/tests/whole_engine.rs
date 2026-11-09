@@ -960,6 +960,8 @@ mod h0 {
         let g = graph();
         let tap_links: Vec<_> = g.links_from("cachyq-e44-tone").into_iter().filter(|l| g.node_by_id(l.in_node).is_some_and(|n| is_tap(&n.name))).collect();
         assert_eq!(tap_links.len(), 2, "the program's tap has FL and FR");
+        // Frames queued while the bench was busy predate the tone.
+        drain(&e);
         let f = next_frame(&e);
         let a = f.apps.iter().find(|a| a.strip == mini).expect("an apps entry");
         assert!(a.levels[0] > -60.0 && a.levels[1] > -60.0, "both channels read: {:?}", a.levels);

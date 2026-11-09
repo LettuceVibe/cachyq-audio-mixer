@@ -338,7 +338,7 @@ impl Player {
     /// `application.name`, aimed at `target` (or at nothing).
     pub fn start(binary: Option<&Path>, app_name: &str, node_name: &str, target: Option<&str>, amplitude: f32) -> Player {
         let mut cmd = Command::new(binary.map(Path::as_os_str).unwrap_or("pw-cat".as_ref()));
-        cmd.args(["--playback", "--format", "f32", "--rate", "48000", "--channels", "2"]);
+        cmd.args(["--playback", "--raw", "--format", "f32", "--rate", "48000", "--channels", "2"]);
         if let Some(t) = target {
             cmd.args(["--target", t]);
         }
@@ -378,7 +378,7 @@ impl Recorder {
     pub fn start(app_name: &str, node_name: &str) -> Recorder {
         let props = format!("{{ application.name = \"{app_name}\" node.name = \"{node_name}\" }}");
         let child = Command::new("pw-cat")
-            .args(["--record", "--format", "f32", "--rate", "48000", "--channels", "2", "-P", &props, "-"])
+            .args(["--record", "--raw", "--format", "f32", "--rate", "48000", "--channels", "2", "-P", &props, "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

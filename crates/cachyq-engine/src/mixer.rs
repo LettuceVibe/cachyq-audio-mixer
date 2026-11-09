@@ -319,7 +319,9 @@ impl Mixer {
     pub fn set_strip_device(&mut self, id: u32, device: Option<String>, devices: &Devices) -> Outcome {
         let Some(s) = self.strip_mut(id) else { return Outcome::nothing() };
         if s.kind != StripKind::Hardware {
-            return Outcome::nothing();
+            // Ignored, but still answered: the echo table lists this command
+            // as always echoing (chapter 90 E-21).
+            return Outcome::echoed();
         }
         s.online = device.as_deref().is_some_and(|d| devices.has_source(d));
         s.hw_key = device;

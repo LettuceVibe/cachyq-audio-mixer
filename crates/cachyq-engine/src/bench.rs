@@ -215,7 +215,7 @@ impl Bench {
                 let removal = self.linker.global_removed(id, &self.conn.model());
                 match removal {
                     Removal::RemovedByOther => self.dirty = true,
-                    Removal::Forgotten => self.conn.retain_links(&self.linker),
+                    Removal::Forgotten => self.conn.retain_links(&self.linker.held()),
                     Removal::Unrelated => {}
                 }
             }

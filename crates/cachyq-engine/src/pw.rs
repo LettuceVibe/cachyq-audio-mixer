@@ -98,6 +98,8 @@ pub enum GraphEvent {
     CoreError { id: u32, seq: i32, res: i32, message: String },
     /// A `Props` param of a bound node, as raw pod bytes.
     Props { node: u32, bytes: Vec<u8> },
+    /// A bound node's info arrived; its properties were merged in.
+    NodeInfo(u32),
 }
 
 impl GraphEvent {
@@ -234,6 +236,10 @@ impl LoadedModule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ModuleId(pub u32);
 
+/// Handle to a node the connection created through a factory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct CreatedNode(u32);
+
 /// Handle to a stream the connection owns (a tap or a tone).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct StreamId(pub u32);
@@ -353,6 +359,7 @@ static INIT: Once = Once::new();
 pub struct Connection {
     // Field order is drop order: everything that refers to the core goes first.
     links: HashMap<(u32, u32), pw::link::Link>,
+    created: BTreeMap<u32, pw::node::Node>,
     streams: BTreeMap<StreamId, OwnedStream>,
     growing: BTreeMap<StreamId, GrowingTone>,
     nodes: HashMap<u32, BoundNode>,
@@ -420,6 +427,7 @@ impl Connection {
             .register();
         Ok(Connection {
             links: HashMap::new(),
+            created: BTreeMap::new(),
             streams: BTreeMap::new(),
             growing: BTreeMap::new(),
             nodes: HashMap::new(),
@@ -615,11 +623,34 @@ impl Connection {
         }
     }
 
-    /// Drops the proxies of links the linker no longer holds (their ports
-    /// went away and the server already destroyed them).
-    pub fn retain_links(&mut self, linker: &Linker) {
-        let held = linker.held();
+    /// Drops the proxies of links no longer held (their ports went away and
+    /// the server already destroyed them).
+    pub fn retain_links(&mut self, held: &[(u32, u32)]) {
         self.links.retain(|pair, _| held.contains(pair));
+    }
+
+    /// Creates a node through a factory, owned by this connection (with
+    /// `object.linger = false` it goes when the handle is dropped).
+    pub fn create_node(&mut self, factory: &str, props: &[(String, String)]) -> Option<CreatedNode> {
+        let mut p = PropertiesBox::new();
+        for (k, v) in props {
+            p.insert(k.as_str(), v.as_str());
+        }
+        match self.core.create_object::<pw::node::Node>(factory, &p) {
+            Ok(node) => {
+                let key = self.key();
+                self.created.insert(key, node);
+                Some(CreatedNode(key))
+            }
+            Err(e) => {
+                log::warn!("creating a node through {factory} failed: {e}");
+                None
+            }
+        }
+    }
+
+    pub fn destroy_node(&mut self, node: CreatedNode) {
+        self.created.remove(&node.0);
     }
 
     /// Releases every link (dropping a proxy destroys its link).
@@ -640,8 +671,20 @@ impl Connection {
                 self.registry.bind(g).ok()?
             };
             let shared = self.shared.clone();
+            let info_shared = self.shared.clone();
             let listener = proxy
                 .add_listener_local()
+                .info(move |info| {
+                    let mut s = info_shared.borrow_mut();
+                    let Some(rec) = s.nodes.get_mut(&id) else { return };
+                    // Info values win only when present and not empty.
+                    for (k, v) in dict_map(info.props()) {
+                        if !v.is_empty() {
+                            rec.props.insert(k, v);
+                        }
+                    }
+                    s.events.push_back(GraphEvent::NodeInfo(id));
+                })
                 .param(move |_seq, kind, _index, _next, pod| {
                     if kind == ParamType::Props {
                         if let Some(pod) = pod {
@@ -995,6 +1038,7 @@ impl Connection {
     /// proxies and modules (chapter 20 §15). The connection stays open.
     pub fn release_all(&mut self) {
         self.links.clear();
+        self.created.clear();
         let ids: Vec<StreamId> = self.streams.keys().copied().collect();
         for id in ids {
             self.destroy_stream(id);
