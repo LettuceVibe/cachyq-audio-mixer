@@ -24,8 +24,15 @@ cachyq-protocol.workspace = true
 cachyq-engine.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-# No tray feature: the tray is library-free (chapter 30 §7.4).
-tauri = { version = "2", features = [] }
+toml.workspace = true
+log = "0.4"
+# No tray feature: the tray is library-free (chapter 30 §7.4). `image-png`
+# decodes the icon files for the tray's pixel data.
+tauri = { version = "2", features = ["image-png"] }
+tauri-plugin-single-instance = "2"
+# The tray speaks StatusNotifierItem and DBusMenu itself (Unlicense).
+ksni = { version = "0.3", features = ["blocking"] }
+signal-hook = "0.3"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 
 [dev-dependencies]
-toml.workspace = true
