@@ -24,3 +24,10 @@ export function ratioFromPointer(_lx: number, _ly: number, _thresholdDb: number,
 export function resetCurve(_comp: CompParams): CompParams {
   return todo("resetCurve (chapter 40 §12.3)");
 }
+
+/** The ratio a slope drag stores: the formula, or 4 when the pointer is
+ *  within the snap distance of the 4:1 curve. `scale` is screen px per
+ *  layout px (the UI zoom). */
+export function slopeDragRatio(_lx: number, _ly: number, _thresholdDb: number, _makeupDb: number, _scale = 1): number {
+  return todo("slopeDragRatio (chapter 40 §12.3)");
+}

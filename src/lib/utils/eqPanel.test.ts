@@ -59,8 +59,11 @@ describe("D-10 EQ panel numbers", () => {
     expect(bandChip(bell(400, -2.26, 1.26)).detail).toBe("400Hz -2.3dB Q1.3");
   });
 
-  it.skip("writes the band chip's frequency from 1 kHz up (spec question Q-B1-2: `<freq>` format)", () => {
+  it("writes the band chip's frequency as the frequency text plus Hz", () => {
     expect(bandChip(bell(2500, 0, 1)).detail).toBe("2.5kHz 0.0dB Q1.0");
+    expect(bandChip(bell(10000, 0, 1)).detail).toBe("10kHz 0.0dB Q1.0");
+    expect(bandChip(bell(999, 0, 1)).detail).toBe("999Hz 0.0dB Q1.0");
+    expect(bandChip({ kind: "high_shelf", freqHz: 12649, gainDb: 1.5, q: 0.7 }).detail).toBe("13kHz +1.5dB Q0.7");
   });
 
   it("limits a fixed band between its neighbours", () => {
