@@ -1,4 +1,4 @@
-
+/** Interface state that is not mixer state: which panels are open and the shared right-click menu. */
 
 export interface MenuItem {
   label: string;
@@ -19,11 +19,11 @@ interface OpenMenu {
   items: MenuItem[];
 }
 
-
-
-
-
-
+class UiState {
+  /** Strip id whose EQ panel is open, or null. */
+  eqStrip = $state<number | null>(null);
+  /** Strip id whose dynamics panel is open, or null. */
+  dynStrip = $state<number | null>(null);
   /** Strip id whose voice-COLOR pad panel is open, or null. */
   colorStrip = $state<number | null>(null);
   /** The Colors settings panel (knob + meter colours) is open. */
@@ -37,9 +37,9 @@ interface OpenMenu {
   });
   /** The right-click menu (rendered once by ContextMenu.svelte), or null. */
   menu = $state<OpenMenu | null>(null);
+}
 
-
-
+export const ui = new UiState();
 
 /** Open the shared right-click menu at the pointer. Use as an oncontextmenu handler body. */
 export function openMenu(e: MouseEvent, items: MenuItem[], title?: string): void {

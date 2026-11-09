@@ -1,0 +1,61 @@
+/* Design tokens (chapter 50 §1.1, §1.4; chapter 60 §6.2). Loaded before any
+   component, because some kept components read them by script on mount. */
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/fonts/InterVariable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/fonts/JetBrainsMono-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/fonts/JetBrainsMono-Medium.woff2") format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("./assets/fonts/JetBrainsMono-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  --bg-0: #0a0b0d;
+  --bg-1: #121317;
+  --bg-2: #17181d;
+  --bg-3: #1e2026;
+  --bg-4: #262932;
+  --border-0: #26282f;
+  --border-1: #34373f;
+  --hl-top: rgba(255, 255, 255, 0.05);
+  --text-1: #e8eaed;
+  --text-2: #9ba1ab;
+  --text-3: #5c616b;
+  --accent: #ffb020;
+  --accent-glow: rgba(255, 176, 32, 0.14);
+  --mute: #e5484d;
+  --solo: #ffb224;
+  --meter-peak: rgba(255, 255, 255, 0.85);
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --col-gap: 4px;
+  --btn-gap: 4px;
+  --fold-w: 24px;
+  --fold-h: 22px;
+  --row-tab-h: 14px;
+  --fader-h: 200px;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg-0);
+  color: var(--text-1);
+  font-family: "Inter", system-ui, sans-serif;
+}

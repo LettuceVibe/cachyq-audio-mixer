@@ -58,9 +58,9 @@
     gap: 5px;
     padding: 8px 0;
     background: var(--bg-3);
-
-
-
+    border: 1px solid var(--border-0);
+    border-radius: 4px;
+    box-shadow: inset 0 1px 0 var(--hl-top);
     color: var(--text-2);
     cursor: pointer;
     overflow: hidden;
@@ -91,9 +91,9 @@
     font-weight: 600;
     letter-spacing: 0.12em;
     text-transform: uppercase;
-
-
-
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   /* Mini mode: a thin row with the name at its left, like a folder tab. */
