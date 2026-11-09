@@ -40,9 +40,16 @@ LICENCE_FILE = re.compile(
     r"^(licen[cs]e|copying|unlicense|notice|copyright)([-_.].*)?$", re.I
 )
 
+# Bundled fonts: (name, files, licence, licence file as the font project
+# publishes it, note). The copyright lines head each licence file.
 FONTS = [
-    ("Inter (InterVariable.woff2)", "OFL-1.1"),
-    ("JetBrains Mono (Regular, Medium, Bold)", "OFL-1.1"),
+    ("Inter 4.001", "InterVariable.woff2", "OFL-1.1",
+     "licenses/fonts/Inter-OFL.txt", ""),
+    ("JetBrains Mono 2.304", "JetBrainsMono-Regular.woff2, -Medium.woff2, -Bold.woff2",
+     "OFL-1.1", "licenses/fonts/JetBrainsMono-OFL.txt",
+     "A modified version, as the licence allows: the Nerd Fonts patched build "
+     "(\"JetBrainsMono NFM\", Nerd Fonts 3.4.0), reduced to the characters the "
+     "interface uses. No icon glyphs remain, so no icon-set licence applies."),
 ]
 
 
@@ -220,12 +227,17 @@ def build():
         if eco == "npm":
             w(f"| {name} | {ver} | {lic} |")
     w("\n## Fonts\n")
-    w("| Font | Licence |\n|---|---|")
-    for name, lic in FONTS:
-        w(f"| {name} | {lic} |")
-    w("\nThe SIL Open Font License texts for these fonts are not yet part of "
-      "this file (an open question for the owner: where the font licence "
-      "texts go).\n")
+    w("| Font | Files | Licence |\n|---|---|---|")
+    for name, files, lic, _, _ in FONTS:
+        w(f"| {name} | {files} | {lic} |")
+    w("")
+    for name, _, lic, path, note in FONTS:
+        w(f"### {name} ({lic})\n")
+        if note:
+            w(f"{note}\n")
+        w("```text")
+        w(read_text(ROOT / path).rstrip("\n"))
+        w("```\n")
     w("## Libraries and plug-ins the Flatpak adds\n")
     w("The Flatpak build also contains PipeWire's client library and modules "
       "(MIT), lilv, serd, sord, sratom and zix (ISC), the LV2 headers (ISC), "
