@@ -7,3 +7,4 @@
 /packaging/flatpak/cargo-sources.json
 *.tsbuildinfo
 __pycache__/
+/evidence
