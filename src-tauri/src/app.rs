@@ -1,0 +1,270 @@
+//! The running shell: one engine at a time, its event pump, the supervisor
+//! thread that replaces engines, the window rules and the exit path
+//! (chapter 30 §7). The pieces with rules of their own live in the sibling
+//! modules and are unit-tested there; this module only connects them to
+//! Tauri and to the engine.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cachyq_engine::engine::{self, CommandSender};
+use cachyq_protocol::{AppState, EngineCommand, MeterFrame};
+use serde_json::json;
+use tauri::{AppHandle, Emitter as _, Manager};
+
+use crate::prefs::PrefsFile;
+use crate::pump::{run_pump, Emitter};
+use crate::state_cell::LatestState;
+use crate::supervisor::{forward, Action, CommandSink, Supervisor};
+use crate::window_policy::WindowAction;
+use crate::{exit, MAIN_WINDOW};
+
+/// How often the supervisor looks at the clock.
+const TICK: Duration = Duration::from_millis(100);
+
+/// The interface's event names (chapter 30 §1).
+pub const EVENT_STATE: &str = "state";
+pub const EVENT_METERS: &str = "meters";
+pub const EVENT_START_RETRY: &str = "start-retry";
+pub const EVENT_RECONNECT: &str = "reconnect";
+
+/// What a pump tells the supervisor thread, tagged with its engine's number.
+enum Note {
+    Snapshot(u64),
+    StreamEnd { engine: u64, at_ms: u64 },
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Everything the commands, the tray and the threads share.
+pub struct Shell {
+    pub latest: Arc<LatestState>,
+    pub prefs: PrefsFile,
+    /// The engine taking commands; `None` while one is being replaced.
+    engine: Mutex<Option<CommandSender>>,
+    /// Number of the newest engine; notes from older pumps are ignored.
+    generation: AtomicU64,
+    supervisor: Mutex<Supervisor>,
+    notes: Mutex<Sender<Note>>,
+    clock: Instant,
+    leaving: AtomicBool,
+}
+
+impl Shell {
+    fn now_ms(&self) -> u64 {
+        u64::try_from(self.clock.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// Forwards one interface command to the engine.
+    pub fn send(&self, cmd: EngineCommand) -> Result<(), String> {
+        let engine = lock(&self.engine);
+        forward(engine.as_ref().map(|e| e as &dyn CommandSink), cmd)
+    }
+
+    pub fn start_retry(&self) -> u8 {
+        lock(&self.supervisor).start_retry()
+    }
+
+    pub fn reconnecting(&self) -> bool {
+        lock(&self.supervisor).reconnecting()
+    }
+
+    fn set_meters(&self, on: bool) {
+        lock(&self.supervisor).set_window_hidden(!on);
+        // An engine that is gone or being replaced is told by the supervisor
+        // when its successor starts.
+        let _ = self.send(EngineCommand::SetMetersEnabled { on });
+    }
+
+    /// Spawns an engine and the pump that forwards its events.
+    fn spawn_engine(self: &Arc<Self>, app: &AppHandle) {
+        let handle = engine::spawn();
+        let number = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        *lock(&self.engine) = Some(handle.cmd_tx);
+        let notes = lock(&self.notes).clone();
+        let shell = self.clone();
+        let app = app.clone();
+        let started = thread::Builder::new().name("cachyq-pump".into()).spawn(move || {
+            let out = WindowEmitter { app, notes: notes.clone(), engine: number };
+            run_pump(handle.evt_rx, &shell.latest, &out);
+            let _ = notes.send(Note::StreamEnd { engine: number, at_ms: shell.now_ms() });
+        });
+        if let Err(e) = started {
+            log::error!("cannot start the event pump: {e}");
+        }
+    }
+
+    /// Carries out the supervisor's actions, in order.
+    fn carry_out(self: &Arc<Self>, app: &AppHandle, actions: Vec<Action>) {
+        for action in actions {
+            log::debug!("supervisor: {action:?}");
+            match action {
+                Action::StartRetryNotice { retry, of } => {
+                    log::warn!("no state from the engine yet: start retry {retry} of {of}");
+                    let _ = app.emit(EVENT_START_RETRY, json!({ "retry": retry, "of": of }));
+                }
+                Action::ReconnectNotice => {
+                    log::warn!("the engine was lost; reconnecting");
+                    let _ = app.emit(EVENT_RECONNECT, json!({}));
+                }
+                Action::ForgetState => self.latest.clear(),
+                Action::ShutdownEngine => {
+                    if let Some(old) = lock(&self.engine).take() {
+                        let _ = old.send(EngineCommand::Shutdown);
+                    }
+                }
+                Action::SpawnEngine => self.spawn_engine(app),
+                Action::MetersEnabled(on) => {
+                    let _ = self.send(EngineCommand::SetMetersEnabled { on });
+                }
+                Action::Exit => {
+                    log::error!("the engine never became ready; quitting");
+                    let (shell, app) = (self.clone(), app.clone());
+                    thread::spawn(move || shell.leave(&app));
+                }
+            }
+        }
+    }
+
+    /// The normal exit path (chapter 30 §7.9). Runs once, off the interface
+    /// thread: tray Quit, a signal, or giving up on start-up.
+    pub fn leave(&self, app: &AppHandle) {
+        if self.leaving.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        log::info!("quitting");
+        self.stop_engine_and_wait();
+        app.exit(0);
+    }
+
+    fn stop_engine_and_wait(&self) {
+        lock(&self.supervisor).on_exit();
+        exit::leave(
+            || {
+                if let Some(e) = lock(&self.engine).take() {
+                    let _ = e.send(EngineCommand::Shutdown);
+                }
+            },
+            thread::sleep,
+        );
+    }
+
+    /// The process is ending by another route than `leave`.
+    pub fn on_process_exit(&self) {
+        if !self.leaving.swap(true, Ordering::SeqCst) {
+            self.stop_engine_and_wait();
+        }
+    }
+
+    /// Applies the window rules' steps (chapter 30 §7.4–§7.6). Window calls
+    /// are queued to the interface thread, never waited for.
+    pub fn apply(&self, app: &AppHandle, actions: Vec<WindowAction>) {
+        let mut window_steps = Vec::new();
+        for a in actions {
+            match a {
+                WindowAction::MetersEnabled(on) => self.set_meters(on),
+                // The close request is cancelled by the caller, which holds it.
+                WindowAction::PreventClose => {}
+                step => window_steps.push(step),
+            }
+        }
+        if window_steps.is_empty() {
+            return;
+        }
+        let handle = app.clone();
+        let queued = app.run_on_main_thread(move || {
+            let Some(w) = handle.get_webview_window(MAIN_WINDOW) else { return };
+            for step in window_steps {
+                let r = match step {
+                    WindowAction::Hide => w.hide(),
+                    WindowAction::Show => w.show(),
+                    WindowAction::Unminimize => w.unminimize(),
+                    WindowAction::Focus => w.set_focus(),
+                    WindowAction::MetersEnabled(_) | WindowAction::PreventClose => Ok(()),
+                };
+                if let Err(e) = r {
+                    log::warn!("window {step:?}: {e}");
+                }
+            }
+        });
+        if let Err(e) = queued {
+            log::warn!("cannot reach the window: {e}");
+        }
+    }
+}
+
+/// Sends a pump's events to the window and tells the supervisor about
+/// snapshots.
+struct WindowEmitter {
+    app: AppHandle,
+    notes: Sender<Note>,
+    engine: u64,
+}
+
+impl Emitter for WindowEmitter {
+    fn state(&self, state: &AppState) {
+        let _ = self.notes.send(Note::Snapshot(self.engine));
+        if let Err(e) = self.app.emit(EVENT_STATE, state) {
+            log::warn!("cannot forward a snapshot: {e}");
+        }
+    }
+
+    fn meters(&self, frame: &MeterFrame) {
+        let _ = self.app.emit(EVENT_METERS, frame);
+    }
+}
+
+/// Spawns the first engine and starts the supervisor thread. Returns the
+/// shared shell for the commands, the tray and the signal handler.
+pub fn start(app: &AppHandle, prefs: PrefsFile, hidden: bool) -> Arc<Shell> {
+    let (tx, rx) = mpsc::channel();
+    let shell = Arc::new(Shell {
+        latest: Arc::new(LatestState::new()),
+        prefs,
+        engine: Mutex::new(None),
+        generation: AtomicU64::new(0),
+        supervisor: Mutex::new(Supervisor::new(0, hidden)),
+        notes: Mutex::new(tx),
+        clock: Instant::now(),
+        leaving: AtomicBool::new(false),
+    });
+    shell.spawn_engine(app);
+    if hidden {
+        // Before the window is ever shown (chapter 30 §7.1).
+        let _ = shell.send(EngineCommand::SetMetersEnabled { on: false });
+    }
+
+    let (me, app) = (shell.clone(), app.clone());
+    let started = thread::Builder::new().name("cachyq-supervisor".into()).spawn(move || loop {
+        let note = match rx.recv_timeout(TICK) {
+            Ok(n) => Some(n),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let now = me.now_ms();
+        let current = me.generation.load(Ordering::SeqCst);
+        let actions = {
+            let mut sup = lock(&me.supervisor);
+            let mut actions = match note {
+                Some(Note::Snapshot(n)) if n == current => sup.on_snapshot(now),
+                Some(Note::StreamEnd { engine, at_ms }) if engine == current => {
+                    log::info!("engine {engine}'s event stream ended");
+                    sup.on_stream_end(at_ms)
+                }
+                _ => Vec::new(),
+            };
+            actions.extend(sup.tick(now));
+            actions
+        };
+        me.carry_out(&app, actions);
+    });
+    if let Err(e) = started {
+        log::error!("cannot start the supervisor: {e}");
+    }
+    shell
+}

@@ -2,9 +2,9 @@
 //! handle, forwards commands and events, and handles the tray, autostart, the
 //! single-instance rule, signals and exit (chapter 30 §7).
 //!
-//! B1 scaffold: the modules below carry the interfaces the shell's unit tests
-//! (group S, and the shell's share of group F) drive; their bodies are `todo!`
-//! until build step B3. `run` only opens the window.
+//! The rules live in small modules that the unit tests drive (group S and the
+//! shell's share of group F); `app`, `commands`, `tray` and `run` connect
+//! them to Tauri and the engine.
 
 pub mod autostart;
 pub mod exit;
@@ -15,14 +15,167 @@ pub mod state_cell;
 pub mod supervisor;
 pub mod window_policy;
 
+mod app;
+mod commands;
+mod tray;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use cachyq_protocol::product::APP;
+use tauri::{Manager, RunEvent, WindowEvent};
+
+use crate::app::Shell;
+use crate::prefs::PrefsFile;
+use crate::window_policy::{on_close_request, on_second_launch, on_start, wants_minimized};
+
 /// The error text of a command when no engine can take it.
 pub const ENGINE_UNAVAILABLE: &str = "engine unavailable";
 /// The error text of "get state" when no snapshot arrived in time.
 pub const ENGINE_NOT_READY: &str = "engine not ready";
+/// The label of the one window (`tauri.conf.json`).
+pub const MAIN_WINDOW: &str = "main";
 
-/// Starts the application. B3 adds the engine, commands, tray and the rest.
+const DMABUF_VAR: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
+
+/// Starts the application.
 pub fn run() {
-    tauri::Builder::default()
-        .run(tauri::generate_context!())
-        .expect("error while running the application");
+    // Before any thread or the toolkit exists: the web view reads this.
+    let current = std::env::var(DMABUF_VAR).ok();
+    let dmabuf = nvidia::dmabuf_override(current.as_deref(), Path::new("/"));
+    if let Some(value) = dmabuf {
+        std::env::set_var(DMABUF_VAR, value);
+    }
+
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    if dmabuf.is_some() {
+        log::info!("NVIDIA GPU found: {DMABUF_VAR}=1");
+    }
+
+    let config_dir = match cachyq_engine::persist::env_config_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("{APP}: cannot find the configuration directory ({e}); set HOME or XDG_CONFIG_HOME");
+            std::process::exit(1);
+        }
+    };
+
+    let args: Vec<String> = std::env::args().collect();
+    let hidden = wants_minimized(&args);
+
+    let built = tauri::Builder::default()
+        // First, so a second launch hands over its arguments and leaves
+        // before an engine exists (chapter 30 §7.8).
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(shell) = app.try_state::<Arc<Shell>>() {
+                shell.apply(app, on_second_launch(&argv));
+            }
+        }))
+        .invoke_handler(tauri::generate_handler![
+            commands::get_state,
+            commands::get_ui_prefs,
+            commands::set_ui_prefs,
+            commands::get_start_retry,
+            commands::get_reconnecting,
+            commands::get_autostart,
+            commands::set_autostart,
+            commands::set_gain,
+            commands::set_mute,
+            commands::set_solo,
+            commands::set_route,
+            commands::set_gate,
+            commands::set_comp,
+            commands::set_eq,
+            commands::set_limiter,
+            commands::set_strip_device,
+            commands::set_bus_target,
+            commands::set_default_output,
+            commands::set_label,
+            commands::move_stream,
+            commands::release_stream,
+            commands::assign_app,
+            commands::add_strip,
+            commands::remove_strip,
+            commands::reset_strip,
+            commands::set_rack_order,
+            commands::add_bus_pair,
+            commands::remove_bus_pair,
+            commands::add_bus,
+            commands::remove_bus,
+            commands::set_app_gain,
+            commands::load_profile,
+            commands::save_profile_as,
+            commands::new_profile,
+            commands::delete_profile,
+            commands::rename_profile,
+            commands::restart_engine,
+            commands::reset_mixer,
+        ])
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                // Closing hides to the tray; the engine and devices stay.
+                api.prevent_close();
+                if let Some(shell) = window.app_handle().try_state::<Arc<Shell>>() {
+                    shell.apply(window.app_handle(), on_close_request());
+                }
+            }
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            let shell = app::start(&handle, PrefsFile::at(config_dir), hidden);
+            app.manage(shell.clone());
+            shell.apply(&handle, on_start(&args));
+            tray::start(shell.clone(), handle.clone());
+            signals::start(shell, handle);
+            Ok(())
+        })
+        .build(tauri::generate_context!());
+
+    let app = match built {
+        Ok(app) => app,
+        Err(e) => {
+            log::error!("cannot start the window: {e}");
+            std::process::exit(1);
+        }
+    };
+    app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            if let Some(shell) = handle.try_state::<Arc<Shell>>() {
+                shell.on_process_exit();
+            }
+        }
+    });
+}
+
+mod signals {
+    //! SIGTERM, SIGINT and SIGHUP leave through the normal exit path
+    //! (chapter 30 §7.9) instead of ending the process at once.
+
+    use std::sync::Arc;
+    use std::thread;
+
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+    use signal_hook::iterator::Signals;
+    use tauri::AppHandle;
+
+    use crate::app::Shell;
+
+    pub fn start(shell: Arc<Shell>, app: AppHandle) {
+        let mut signals = match Signals::new([SIGTERM, SIGINT, SIGHUP]) {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!("cannot catch termination signals: {e}");
+                return;
+            }
+        };
+        let started = thread::Builder::new().name("cachyq-signals".into()).spawn(move || {
+            if let Some(sig) = signals.forever().next() {
+                log::info!("signal {sig}: quitting");
+                shell.leave(&app);
+            }
+        });
+        if let Err(e) = started {
+            log::error!("cannot start the signal thread: {e}");
+        }
+    }
 }
