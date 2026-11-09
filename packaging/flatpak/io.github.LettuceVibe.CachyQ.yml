@@ -1,0 +1,336 @@
+# Flatpak manifest for cachyq-audio-mixer. Build it with packaging/flatpak/build.sh
+# (or `make flatpak`); see packaging/flatpak/README.md.
+#
+# One bundle runs on any distro with Flatpak + PipeWire (Bazzite, CachyOS, ...):
+# everything the mixer needs ships inside the app, and the sandbox talks to the
+# host's PipeWire daemon over its socket.
+#
+# Why this builds its own PipeWire: the mixer loads libpipewire-module-filter-chain
+# into its own process and hosts the LSP LV2 plugins through it. The runtimes'
+# PipeWire is built with -Dlv2=disabled, so the client library, its modules and
+# the lilv/LSP stack are built here instead. The daemon is the host's.
+app-id: io.github.LettuceVibe.CachyQ
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.llvm20 # libclang, for the pipewire-sys/libspa-sys bindgen step
+command: cachyq-audio-mixer
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # The mixer builds its virtual devices through PipeWire's native protocol.
+  - --filesystem=xdg-run/pipewire-0
+  # Realtime scheduling for the in-process audio threads (libpipewire asks rtkit).
+  - --system-talk-name=org.freedesktop.RealtimeKit1
+  # Tray icon (StatusNotifierItem): close-to-tray and the "Show mixer" menu.
+  - --talk-name=org.kde.StatusNotifierWatcher
+  # "Start at login" writes an entry the desktop session reads (see set_autostart).
+  - --filesystem=xdg-config/autostart:create
+  # Where lilv finds the LSP plugins built below.
+  - --env=LV2_PATH=/app/lib/lv2
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - '*.la'
+
+modules:
+  # ---- tray icon: libayatana-appindicator (GTK3), dlopen()ed by tray-icon ----
+  # Recipes follow flathub/shared-modules (libayatana-appindicator-gtk3.json).
+  - name: intltool
+    cleanup:
+      - '*'
+    sources:
+      - type: archive
+        url: https://launchpad.net/intltool/trunk/0.51.0/+download/intltool-0.51.0.tar.gz
+        mirror-urls:
+          - https://gstreamer.freedesktop.org/src/mirror/intltool-0.51.0.tar.gz
+        sha256: 67c74d94196b153b774ab9f89b2fa6c6ba79352407037c8c14d5aeb334e959cd
+      - type: patch
+        path: patches/intltool-perl5.26-regex-fixes.patch
+
+  - name: libdbusmenu
+    buildsystem: autotools
+    build-options:
+      cflags: -Wno-error
+    config-opts:
+      - --with-gtk=3
+      - --disable-dumper
+      - --disable-static
+      - --disable-tests
+      - --disable-gtk-doc
+      - --enable-introspection=no
+      - --disable-vala
+    cleanup:
+      - /libexec
+      - /share/doc
+      - /share/gtk-doc
+    sources:
+      - type: archive
+        url: https://launchpad.net/libdbusmenu/16.04/16.04.0/+download/libdbusmenu-16.04.0.tar.gz
+        mirror-urls:
+          - https://ftp.fr.openbsd.org/pub/OpenBSD/distfiles/libdbusmenu-16.04.0.tar.gz
+        sha256: b9cc4a2acd74509435892823607d966d424bd9ad5d0b00938f27240a1bfa878a
+      - type: patch
+        path: patches/0001-Fix-HAVE_VALGRIND-AM_CONDITIONAL.patch
+
+  - name: ayatana-ido
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DENABLE_INTROSPECTION=OFF
+    sources:
+      - type: git
+        url: https://github.com/AyatanaIndicators/ayatana-ido.git
+        tag: 0.10.4
+        commit: f968079b09e2310fefc3fc307359025f1c74b3eb
+      - type: patch
+        path: patches/0001-Make-introspection-configurable.patch
+
+  - name: libayatana-indicator
+    buildsystem: cmake-ninja
+    cleanup:
+      - /libexec
+      - /share
+    sources:
+      - type: git
+        url: https://github.com/AyatanaIndicators/libayatana-indicator.git
+        tag: 0.9.4
+        commit: 611bb384b73fa6311777ba4c41381a06f5b99dad
+
+  - name: libayatana-appindicator
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DENABLE_BINDINGS_MONO=NO
+      - -DENABLE_BINDINGS_VALA=NO
+      - -DENABLE_GTKDOC=NO
+    sources:
+      - type: git
+        url: https://github.com/AyatanaIndicators/libayatana-appindicator.git
+        tag: 0.5.94
+        commit: 31e8bb083b307e1cc96af4874a94707727bd1e79
+
+  # ---- LV2 hosting: lilv and what it needs (PipeWire's lv2 option wants lilv-0) ----
+  - name: lv2
+    buildsystem: meson
+    config-opts:
+      - -Ddocs=disabled
+      - -Dplugins=disabled
+      - -Dtests=disabled
+    sources:
+      - type: archive
+        url: https://lv2plug.in/spec/lv2-1.18.10.tar.xz
+        sha256: 78c51bcf21b54e58bb6329accbb4dae03b2ed79b520f9a01e734bd9de530953f
+
+  - name: serd
+    buildsystem: meson
+    config-opts:
+      - -Ddocs=disabled
+      - -Dman=disabled
+      - -Dtests=disabled
+      - -Dtools=disabled
+    sources:
+      - type: archive
+        url: https://download.drobilla.net/serd-0.32.10.tar.xz
+        sha256: b0e93b49e52f01a049475b7886ef140407115a32d3b1e5dc5f95141c88275d1c
+
+  - name: zix
+    buildsystem: meson
+    config-opts:
+      - -Ddocs=disabled
+      - -Dtests=disabled
+      - -Dbenchmarks=disabled
+    sources:
+      - type: archive
+        url: https://download.drobilla.net/zix-0.8.2.tar.xz
+        sha256: 4c73aab0f8cbbfe56b00c8c6d648316021e699c5ae6cbf254391ef309047e67b
+
+  - name: sord
+    buildsystem: meson
+    config-opts:
+      - -Ddocs=disabled
+      - -Dman=disabled
+      - -Dtests=disabled
+      - -Dtools=disabled
+      - -Dbindings_cpp=disabled
+    sources:
+      - type: archive
+        url: https://download.drobilla.net/sord-0.16.22.tar.xz
+        sha256: bb23b34b216579136795d518cffa73d91cf205594ce9accebfd408afb839173f
+
+  - name: sratom
+    buildsystem: meson
+    config-opts:
+      - -Ddocs=disabled
+      - -Dtests=disabled
+    sources:
+      - type: archive
+        url: https://download.drobilla.net/sratom-0.6.22.tar.xz
+        sha256: 0209b7d0f22c96abb416722ed735b0933be47931ecff4aa4b26ded7760b4f252
+
+  - name: lilv
+    buildsystem: meson
+    config-opts:
+      - -Ddocs=disabled
+      - -Dtests=disabled
+      - -Dtools=disabled
+      - -Dbindings_py=disabled
+      - -Dbindings_cpp=disabled
+      - -Ddefault_lv2_path=/app/lib/lv2
+    sources:
+      - type: archive
+        url: https://download.drobilla.net/lilv-0.28.0.tar.xz
+        sha256: 8dcb70adb5cf072335115a6b091f4113710bdc73abaadaa3f9e9c1e55957b149
+
+  # ---- PipeWire client library + modules, with LV2 filter-chain support ----
+  # Pinned to the version this was developed and tested against. Only the client
+  # side is useful in a sandbox: the host runs the daemon, and any 1.x client
+  # speaks to any 1.x daemon.
+  - name: pipewire
+    buildsystem: meson
+    config-opts:
+      - -Dsession-managers=[]
+      - -Dlv2=enabled
+      - -Dspa-plugins=enabled
+      - -Dsupport=enabled
+      - -Daudioconvert=enabled
+      - -Dcontrol=enabled
+      - -Ddbus=enabled
+      # Everything below is daemon-side, hardware, or tooling.
+      - -Ddocs=disabled
+      - -Dman=disabled
+      - -Dexamples=disabled
+      - -Dtests=disabled
+      - -Dinstalled_tests=disabled
+      - -Dgstreamer=disabled
+      - -Dgstreamer-device-provider=disabled
+      - -Dlibsystemd=disabled
+      - -Dlogind=disabled
+      - -Dsystemd-system-service=disabled
+      - -Dsystemd-user-service=disabled
+      - -Dselinux=disabled
+      - -Dpipewire-alsa=disabled
+      - -Dpipewire-jack=disabled
+      - -Dpipewire-v4l2=disabled
+      - -Dalsa=disabled
+      - -Dbluez5=disabled
+      - -Daudiotestsrc=disabled
+      - -Dffmpeg=disabled
+      - -Djack=disabled
+      - -Dv4l2=disabled
+      - -Dlibcamera=disabled
+      - -Dvideoconvert=disabled
+      - -Dvideotestsrc=disabled
+      - -Dvolume=disabled
+      - -Dvulkan=disabled
+      - -Dpw-cat=disabled
+      - -Dudev=disabled
+      - -Dsdl2=disabled
+      - -Dsndfile=disabled
+      - -Dlibmysofa=disabled
+      - -Dlibpulse=disabled
+      - -Droc=disabled
+      - -Davahi=disabled
+      - -Decho-cancel-webrtc=disabled
+      - -Dlibusb=disabled
+      - -Draop=disabled
+      - -Dx11=disabled
+      - -Dx11-xfixes=disabled
+      - -Dlibcanberra=disabled
+      - -Davb=disabled
+      - -Dflatpak=disabled
+      - -Dreadline=disabled
+      - -Dgsettings=disabled
+      - -Dcompress-offload=disabled
+      - -Dopus=disabled
+      - -Dlibffado=disabled
+      - -Dsnap=disabled
+      - -Debur128=disabled
+      - -Dfftw=disabled
+      - -Donnxruntime=disabled
+      - -Drlimits-install=false
+      - -Dpam-defaults-install=false
+    cleanup:
+      - /bin
+      - /share/man
+      - /share/doc
+      - /share/locale
+      - /share/bash-completion
+      - /share/zsh
+      - /share/alsa-card-profile
+      - /etc
+    sources:
+      - type: git
+        url: https://gitlab.freedesktop.org/pipewire/pipewire.git
+        tag: 1.6.10
+        commit: f9d6cbc99c354b9b0ad1d37245dc3ab0fb9f9171
+
+  # ---- DSP: the LSP gate / compressor / parametric EQ / limiter the strips use ----
+  # LV2 only, no UI (the mixer draws its own). Matches lsp-plugins-lv2 1.2.37.
+  - name: lsp-plugins
+    buildsystem: simple
+    build-commands:
+      - make config FEATURES='lv2' PREFIX=/app
+      - make -j$FLATPAK_BUILDER_N_JOBS
+      - make install
+    sources:
+      - type: archive
+        url: https://github.com/lsp-plugins/lsp-plugins/releases/download/1.2.37/lsp-plugins-src-1.2.37.tar.gz
+        sha256: ae7f22b249b41a37db965229ae2ab7237330f83279369f9961277d8bf10d2df4
+
+  # ---- the app ----
+  # `dist/` is the built frontend (pnpm build): build.sh makes it before
+  # flatpak-builder runs, because the sandboxed build has no network for npm.
+  # `tauri/custom-protocol` is what `tauri build` adds so the binary serves that
+  # embedded frontend instead of the dev server.
+  - name: cachyq-audio-mixer
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/llvm20/bin
+      prepend-ld-library-path: /usr/lib/sdk/llvm20/lib
+      env:
+        CARGO_HOME: /run/build/cachyq-audio-mixer/cargo
+        LIBCLANG_PATH: /usr/lib/sdk/llvm20/lib
+    build-commands:
+      - cargo --offline fetch --locked --manifest-path Cargo.toml
+      - cargo --offline build --release --locked -p cachyq-audio-mixer --features tauri/custom-protocol
+      - install -Dm755 target/release/cachyq-audio-mixer /app/bin/cachyq-audio-mixer
+      - install -Dm644 packaging/flatpak/io.github.LettuceVibe.CachyQ.desktop -t /app/share/applications
+      - install -Dm644 packaging/flatpak/io.github.LettuceVibe.CachyQ.metainfo.xml -t /app/share/metainfo
+      - |
+        for size in 32 64 128 256; do
+          install -Dm644 src-tauri/icons/${size}x${size}.png \
+            /app/share/icons/hicolor/${size}x${size}/apps/io.github.LettuceVibe.CachyQ.png
+        done
+      - install -Dm644 src-tauri/icons/icon.png /app/share/icons/hicolor/512x512/apps/io.github.LettuceVibe.CachyQ.png
+      - install -Dm644 LICENSE /app/share/licenses/io.github.LettuceVibe.CachyQ/LICENSE
+    sources:
+      - type: file
+        path: ../../Cargo.toml
+      - type: file
+        path: ../../Cargo.lock
+      - type: file
+        path: ../../LICENSE
+      - type: dir
+        path: ../../crates
+        dest: crates
+      - type: dir
+        path: ../../src-tauri
+        dest: src-tauri
+        skip:
+          - gen
+          - target
+      - type: dir
+        path: ../../dist
+        dest: dist
+      - type: file
+        path: io.github.LettuceVibe.CachyQ.desktop
+        dest: packaging/flatpak
+      - type: file
+        path: io.github.LettuceVibe.CachyQ.metainfo.xml
+        dest: packaging/flatpak
+      - cargo-sources.json

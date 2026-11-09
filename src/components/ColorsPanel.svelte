@@ -1,0 +1,637 @@
+<script lang="ts">
+  /** Settings → Colors…: the colour of the bottom buttons (A / B routing, M,
+   *  S), the knobs, and the 75 lights of every level meter — each light
+   *  paintable on its own, or the lot set by a pattern. The menu left of the
+   *  tabs picks what is being coloured: every column, or one column on its own
+   *  (which then follows "All columns" in whatever it does not set itself).
+   *  Changes show live everywhere and are saved for every profile (ui.toml).
+   *  The panel reopens on the tab, swatch, column and meter brushes it was
+   *  left with. */
+  import { mixer } from "../lib/state/mixer.svelte";
+  import { prefs } from "../lib/state/prefs.svelte";
+  import { ui } from "../lib/state/ui.svelte";
+  import ColorPicker from "./ColorPicker.svelte";
+  import LedStrip from "./LedStrip.svelte";
+  import LedPreview from "./LedPreview.svelte";
+  import Knob from "./Knob.svelte";
+  import PopMenu from "./PopMenu.svelte";
+  import {
+    classicPalette,
+    firePalette,
+    gradientPalette,
+    icePalette,
+    normalizeHex,
+    rainbowPalette,
+    solidPalette,
+    stripesPalette,
+  } from "../lib/utils/led";
+  import { BUTTON_FIELDS, KNOB_FIELDS, columnKey, hasLook, hasOwn, lookOf, lookVars, type ColorField } from "../lib/utils/looks";
+  import { cssVars } from "../lib/utils/cssVars";
+
+  type Tab = "buttons" | "knobs" | "meters";
+  /** Which swatch the colour picker is editing. */
+  type Target = "ring" | "pointer" | "bottom" | "top" | "a" | "b" | "mute" | "solo";
+
+  const TABS: Array<{ tab: Tab; label: string }> = [
+    { tab: "buttons", label: "BUTTONS" },
+    { tab: "knobs", label: "KNOBS" },
+    { tab: "meters", label: "METERS" },
+  ];
+  const SWATCHES: Record<Tab, Array<{ t: Target; label: string }>> = {
+    buttons: [
+      { t: "a", label: "A BUSES" },
+      { t: "b", label: "B BUSES" },
+      { t: "mute", label: "MUTE" },
+      { t: "solo", label: "SOLO" },
+    ],
+    knobs: [
+      { t: "ring", label: "RING" },
+      { t: "pointer", label: "POINTER" },
+    ],
+    meters: [
+      { t: "bottom", label: "BOTTOM" },
+      { t: "top", label: "TOP" },
+    ],
+  };
+  /** The theme field behind each swatch (the meter brushes are tools, not colours of the mixer). */
+  const FIELD: Partial<Record<Target, ColorField>> = {
+    ring: "knobColor",
+    pointer: "knobPointer",
+    a: "buttonA",
+    b: "buttonB",
+    mute: "buttonMute",
+    solo: "buttonSolo",
+  };
+  const tabOf = (t: Target): Tab => (Object.keys(SWATCHES) as Tab[]).find((k) => SWATCHES[k].some((s) => s.t === t))!;
+  const labelOf = (t: Target) => SWATCHES[tabOf(t)].find((s) => s.t === t)!.label;
+
+  // ---- where the panel was left (ui.colorsNav) -------------------------------
+  const nav = ui.colorsNav;
+  let tab = $state<Tab>(nav.tab);
+  let target = $state<Target>(SWATCHES[nav.tab].some((s) => s.t === nav.target) ? (nav.target as Target) : SWATCHES[nav.tab][0]!.t);
+  /** The column being coloured; null = all of them. */
+  let column = $state<string | null>(nav.column);
+  $effect(() => {
+    ui.colorsNav = { tab, target, column };
+  });
+
+  /** BOTTOM paints; TOP is the far end of gradients and stripes. Remembered in ui.toml. */
+  let brushBottom = $state(prefs.theme.meterBottom ?? "#33CCFF");
+  let brushTop = $state(prefs.theme.meterTop ?? "#FF3399");
+  $effect(() => prefs.setBrushes(brushBottom, brushTop));
+
+  // ---- the columns ---------------------------------------------------------
+  interface ColumnItem {
+    key: string;
+    label: string;
+  }
+  let columns = $derived.by(() => {
+    const seen = new Set<string>();
+    const list = (items: ColumnItem[]) => items.filter((c) => !seen.has(c.key) && seen.add(c.key));
+    const v = mixer.view;
+    const strip = (id: number) => mixer.strip(id);
+    const inputs = list(
+      [...v.hardware, ...v.virtual]
+        .map(strip)
+        .filter((s) => s !== undefined)
+        .map((s) => ({ key: columnKey("strip", s.label), label: s.label })),
+    );
+    const buses = list(
+      v.buses
+        .map((id) => mixer.bus(id))
+        .filter((b) => b !== undefined)
+        .map((b) => ({ key: columnKey("bus", b.label), label: b.label })),
+    );
+    return { inputs, buses };
+  });
+  // A column that is gone (removed, renamed, another profile) leaves "All columns" chosen.
+  $effect(() => {
+    if (column !== null && ![...columns.inputs, ...columns.buses].some((c) => c.key === column)) column = null;
+  });
+  let columnName = $derived(
+    column === null
+      ? "INDIVIDUAL SLIDERS"
+      : ([...columns.inputs, ...columns.buses].find((c) => c.key === column)?.label ?? "INDIVIDUAL SLIDERS"),
+  );
+  let columnOpen = $state(false);
+  let copyOpen = $state(false);
+
+  // ---- colours -------------------------------------------------------------
+  // What everything looks like with nothing set.
+  const css = getComputedStyle(document.documentElement);
+  const read = (name: string, fallback: string) => normalizeHex(css.getPropertyValue(name)) ?? fallback;
+  const accent = read("--accent", "#FFB020");
+  const STOCK: Record<ColorField, string> = {
+    knobColor: accent,
+    knobPointer: read("--text-1", "#E8EAED"),
+    buttonA: accent,
+    buttonB: accent,
+    buttonMute: read("--mute", "#E5484D"),
+    buttonSolo: read("--solo", "#FFB224"),
+  };
+
+  let look = $derived(lookOf(prefs.theme, column));
+  /** The look in force for the column, as CSS variables, for the previews. */
+  let previewVars = $derived(lookVars(look));
+  let leds = $derived(prefs.ledsFor(column));
+
+  function valueOf(t: Target): string {
+    if (t === "bottom") return brushBottom;
+    if (t === "top") return brushTop;
+    const f = FIELD[t]!;
+    return look[f] ?? STOCK[f];
+  }
+  /** In a column: the swatch follows "All columns" (the column does not set it). */
+  function inherited(t: Target): boolean {
+    const f = FIELD[t];
+    return column !== null && f !== undefined && !hasOwn(prefs.theme, column, f);
+  }
+  let current = $derived(valueOf(target));
+
+  function setTarget(t: Target, hex: string) {
+    if (t === "bottom") brushBottom = hex;
+    else if (t === "top") brushTop = hex;
+    else prefs.setColor(column, FIELD[t]!, hex);
+  }
+  const edit = (hex: string) => setTarget(target, hex);
+
+  function pickTab(t: Tab) {
+    tab = t;
+    target = SWATCHES[t][0]!.t;
+  }
+
+  function reset() {
+    if (tab === "knobs") prefs.reset(column, KNOB_FIELDS);
+    else if (tab === "buttons") prefs.reset(column, BUTTON_FIELDS);
+    else prefs.reset(column, [], true);
+  }
+  const resetTitle = $derived(
+    column !== null
+      ? "Follow the All sliders colors again"
+      : tab === "knobs"
+        ? "Back to the stock amber and white"
+        : tab === "buttons"
+          ? "Back to the stock amber, red and amber"
+          : "Back to green, amber and red",
+  );
+
+  /** COPY: every other swatch, on every tab. */
+  let copySources = $derived((Object.keys(SWATCHES) as Tab[]).flatMap((tb) => SWATCHES[tb].filter((s) => s.t !== target).map((s) => ({ tab: tb, ...s }))));
+  function copyFrom(t: Target) {
+    setTarget(target, valueOf(t));
+    copyOpen = false;
+  }
+
+  // Knobs to try the colours on.
+  let demo = $state([0.2, 0.55, 0.9]);
+  const demoLabels = ["LOW", "MID", "HIGH"];
+  // Buttons to try them on: lit to start with, click to toggle.
+  let lit = $state<Record<string, boolean>>({ A1: true, B1: true, A2: false, B2: true, M: true, S: true });
+
+  const patterns: Array<{ label: string; title: string; make: () => string[] }> = [
+    { label: "CLASSIC", title: "Green, amber and red, as the meters first came", make: () => classicPalette() },
+    { label: "RAINBOW", title: "Blue when quiet through to red when loud", make: rainbowPalette },
+    { label: "FIRE", title: "Embers to white-hot", make: firePalette },
+    { label: "ICE", title: "Deep blue to white", make: icePalette },
+    { label: "GRADIENT", title: "The bottom color at the quiet end blending to the top color at the loud end", make: () => gradientPalette(brushBottom, brushTop) },
+    { label: "SOLID", title: "Every light in the bottom color", make: () => solidPalette(brushBottom) },
+    { label: "STRIPES", title: "Blocks of five lights alternating bottom and top", make: () => stripesPalette(brushBottom, brushTop) },
+  ];
+
+  function close() {
+    ui.colorsOpen = false;
+  }
+  function onkeydown(e: KeyboardEvent) {
+    // Esc in an open menu closes only the menu.
+    if (e.key === "Escape" && !columnOpen && !copyOpen) close();
+  }
+</script>
+
+{#snippet swatch(t: Target, label: string)}
+  <button
+    class="sw"
+    class:sel={target === t}
+    class:inh={inherited(t)}
+    aria-pressed={target === t}
+    title={inherited(t) ? `Edit ${label.toLowerCase()} (now following All sliders)` : `Edit ${label.toLowerCase()}`}
+    onclick={() => (target = t)}
+  >
+    <span class="chip" style:background={valueOf(t)}></span>
+    <span class="swl">{label}</span>
+    <span class="swh">{inherited(t) ? "ALL" : valueOf(t)}</span>
+  </button>
+{/snippet}
+
+{#snippet tools()}
+  <div class="tools">
+    <PopMenu bind:open={copyOpen} align="right" width={190}>
+      {#snippet trigger()}
+        <button class="enbtn" class:active={copyOpen} title="Copy another swatch's color into {labelOf(target).toLowerCase()}" onclick={() => (copyOpen = !copyOpen)}>
+          COPY ▾
+        </button>
+      {/snippet}
+      <div class="mlabel">Copy into {labelOf(target)} from</div>
+      {#each copySources as s, i (s.t)}
+        {#if i > 0 && copySources[i - 1]!.tab !== s.tab}<div class="msep"></div>{/if}
+        <button class="mi" role="menuitem" onclick={() => copyFrom(s.t)}>
+          <span class="chip" style:background={valueOf(s.t)}></span>
+          <span class="mtab">{s.tab.toUpperCase()}</span>
+          <span class="mlbl">{s.label}</span>
+          <span class="mhex">{valueOf(s.t)}</span>
+        </button>
+      {/each}
+    </PopMenu>
+    <button class="enbtn" title={resetTitle} onclick={reset}>{column !== null ? "USE ALL" : "RESET"}</button>
+  </div>
+{/snippet}
+
+<svelte:window {onkeydown} />
+
+<!-- scrim click closes; Esc handled on window -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+<div class="scrim" onclick={(e) => e.target === e.currentTarget && close()}>
+  <div class="panel" role="dialog" aria-label="Colors">
+    <header>
+      <div class="title">COLORS</div>
+      <PopMenu bind:open={columnOpen} width={200}>
+        {#snippet trigger()}
+          <button class="enbtn colsel" class:own={column !== null} title="Which column these colors are for" onclick={() => (columnOpen = !columnOpen)}>
+            <span class="colname">{columnName}</span> ▾
+          </button>
+        {/snippet}
+        <button class="mi" class:selected={column === null} role="menuitemradio" aria-checked={column === null} onclick={() => ((column = null), (columnOpen = false))}>
+          All sliders
+        </button>
+        {#each [{ title: "Inputs", items: columns.inputs }, { title: "Buses", items: columns.buses }] as group (group.title)}
+          {#if group.items.length > 0}
+            <div class="msep"></div>
+            <div class="mlabel">{group.title}</div>
+            {#each group.items as c (c.key)}
+              <button class="mi" class:selected={column === c.key} role="menuitemradio" aria-checked={column === c.key} onclick={() => ((column = c.key), (columnOpen = false))}>
+                <span class="mname">{c.label}</span>
+                {#if hasLook(prefs.theme, c.key)}<span class="dot" title="Has colors of its own"></span>{/if}
+              </button>
+            {/each}
+          {/if}
+        {/each}
+      </PopMenu>
+      <div class="tabs" role="tablist">
+        {#each TABS as t (t.tab)}
+          <button class="enbtn" class:active={tab === t.tab} role="tab" aria-selected={tab === t.tab} onclick={() => pickTab(t.tab)}>{t.label}</button>
+        {/each}
+      </div>
+      <button class="closebtn" title="Close" onclick={close}>
+        <svg width="11" height="11" viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.25" /></svg>
+      </button>
+    </header>
+
+    {#if tab === "buttons"}
+      <section>
+        <div class="sechead">
+          <span class="secname">BUTTON COLORS</span>
+          {@render tools()}
+        </div>
+        <div class="knobrow">
+          <ColorPicker value={current} onchange={edit} />
+          <div class="side">
+            <div class="swatches">
+              {#each SWATCHES.buttons as s (s.t)}{@render swatch(s.t, s.label)}{/each}
+            </div>
+            <div class="demo buttons" use:cssVars={previewVars}>
+              <div class="dgrid">
+                {#each ["A1", "B1", "A2", "B2"] as id (id)}
+                  <button class="dbtn route" class:b={id.startsWith("B")} class:active={lit[id]} onclick={() => (lit[id] = !lit[id])}>{id}</button>
+                {/each}
+                <button class="dbtn m" class:active={lit.M} onclick={() => (lit.M = !lit.M)}>M</button>
+                <button class="dbtn s" class:active={lit.S} onclick={() => (lit.S = !lit.S)}>S</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    {:else if tab === "knobs"}
+      <section>
+        <div class="sechead">
+          <span class="secname">KNOB COLORS</span>
+          {@render tools()}
+        </div>
+        <div class="knobrow">
+          <ColorPicker value={current} onchange={edit} />
+          <div class="side">
+            <div class="swatches">
+              {#each SWATCHES.knobs as s (s.t)}{@render swatch(s.t, s.label)}{/each}
+            </div>
+            <div class="demo" use:cssVars={previewVars}>
+              {#each demo as _, i (i)}
+                <Knob
+                  label={demoLabels[i]!}
+                  min={0}
+                  max={1}
+                  value={demo[i]!}
+                  defaultValue={0.5}
+                  fmt={(v) => `${Math.round(v * 100)}%`}
+                  onchange={(v) => (demo[i] = v)}
+                />
+              {/each}
+            </div>
+          </div>
+        </div>
+      </section>
+    {:else}
+      <section>
+        <div class="sechead">
+          <span class="secname">METER LIGHTS · 75{column !== null && !hasOwn(prefs.theme, column, "ledColors") ? " · FOLLOWING ALL" : ""}</span>
+          {@render tools()}
+        </div>
+        <LedStrip colors={leds} brush={brushBottom} brushB={brushTop} onchange={(c) => prefs.setLeds(column, c)} onpick={(hex) => ((brushBottom = hex), (target = "bottom"))} />
+        <div class="mgrid">
+          <div class="pick">
+            <div class="swatches row">
+              {#each SWATCHES.meters as s (s.t)}{@render swatch(s.t, s.label)}{/each}
+            </div>
+            <ColorPicker value={current} onchange={edit} />
+          </div>
+          <div class="patterns">
+            <span class="secname">PATTERNS</span>
+            {#each patterns as p (p.label)}
+              <button class="enbtn pat" title={p.title} onclick={() => prefs.setLeds(column, p.make())}>{p.label}</button>
+            {/each}
+          </div>
+          <LedPreview colors={leds} />
+        </div>
+      </section>
+    {/if}
+  </div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

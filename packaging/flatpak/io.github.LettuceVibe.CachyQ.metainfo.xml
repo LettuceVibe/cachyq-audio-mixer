@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.LettuceVibe.CachyQ</id>
+  <name>CachyQ Virtual Audio Mixer</name>
+  <summary>Virtual audio mixer for PipeWire</summary>
+  <developer id="io.github.LettuceVibe">
+    <name>LettuceVibe</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LicenseRef-UNDECIDED</project_license>
+  <url type="homepage">https://github.com/LettuceVibe/cachyq-audio-mixer</url>
+  <url type="bugtracker">https://github.com/LettuceVibe/cachyq-audio-mixer/issues</url>
+  <description>
+    <p>
+      Route any app or microphone through gated, compressed, EQ'd channel strips into
+      hardware outputs and virtual microphones that Discord, OBS or any recorder can use.
+    </p>
+    <ul>
+      <li>Hardware and virtual input strips, each with gate, compressor, parametric EQ and a voice-colour pad</li>
+      <li>A and B output buses: hardware outputs and virtual microphones, with a limiter on each</li>
+      <li>A routing matrix, mute and solo, and peak/RMS metering</li>
+      <li>Per-app routing: send running apps to a strip or bus, remembered per profile</li>
+      <li>Profiles, a compact Mini layout, tray icon with close-to-tray, and optional start at login</li>
+    </ul>
+    <p>
+      The mixer builds its virtual devices on your PipeWire server, so it needs PipeWire running
+      on the host. All of its virtual devices disappear when the app quits.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.LettuceVibe.CachyQ.desktop</launchable>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Audio</category>
+    <category>Mixer</category>
+  </categories>
+  <keywords>
+    <keyword>audio</keyword>
+    <keyword>mixer</keyword>
+    <keyword>pipewire</keyword>
+    <keyword>voicemeeter</keyword>
+    <keyword>microphone</keyword>
+  </keywords>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-11-06" />
+  </releases>
+</component>
