@@ -1719,9 +1719,16 @@ mod h4 {
         let second = daemon::Player::start(Some(&bin), "cachyq-e56", "cachyq-e56b", Some(&daemon::test_sink()), 0.3);
         poll("the second stream's node", Duration::from_secs(5), |g| g.node(&second.node_name).map(|_| ()));
         wait_on(&second.node_name, &name("strip.3"), ONE_S);
-        eventually("the memory entry", || {
-            persist::load_profile("Default").filter(|p| p.app_routes.get("Output/Audio:bin:cqtestplayer") == Some(&name("strip.3")))
-        });
+        // An assignment is saved at the next 5-second check (chapter 20 §16),
+        // so allow one full period plus a margin.
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while persist::load_profile("Default")
+            .filter(|p| p.app_routes.get("Output/Audio:bin:cqtestplayer") == Some(&name("strip.3")))
+            .is_none()
+        {
+            assert!(Instant::now() < deadline, "the memory entry within one save period");
+            thread::sleep(Duration::from_millis(100));
+        }
         stop(e);
     }
 

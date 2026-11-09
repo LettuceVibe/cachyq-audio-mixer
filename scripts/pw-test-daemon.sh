@@ -146,6 +146,7 @@ CONF
 } >"$conf/pipewire/pipewire.conf.d/50-cachyq-test.conf"
 
 for d in client.conf.d client-rt.conf.d; do
+  [[ $variant == H4 ]] && continue
   cat >"$conf/pipewire/$d/50-cachyq-test.conf" <<CONF
 # Without a session manager nothing configures ports: every stream and filter
 # configures its own.

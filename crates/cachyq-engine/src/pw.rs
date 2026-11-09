@@ -202,6 +202,59 @@ impl Shared {
     }
 }
 
+/// The core's `error` event, received through a raw listener.
+struct ErrorListener {
+    // Boxed so their addresses stay fixed while registered.
+    hook: Box<spa::sys::spa_hook>,
+    _events: Box<pw::sys::pw_core_events>,
+    shared: *mut Rc<RefCell<Shared>>,
+}
+
+unsafe extern "C" fn core_error(
+    data: *mut c_void,
+    id: u32,
+    seq: i32,
+    res: i32,
+    message: *const std::os::raw::c_char,
+) {
+    let shared = &*(data as *const Rc<RefCell<Shared>>);
+    let message =
+        if message.is_null() { String::new() } else { std::ffi::CStr::from_ptr(message).to_string_lossy().into_owned() };
+    log::warn!("PipeWire error on object {id} (seq {seq}): {res} {message}");
+    shared.borrow_mut().events.push_back(GraphEvent::CoreError { id, seq, res, message });
+}
+
+impl ErrorListener {
+    fn new(core: &pw::core::CoreRc, shared: Rc<RefCell<Shared>>) -> ErrorListener {
+        let mut events: Box<pw::sys::pw_core_events> = Box::new(unsafe { std::mem::zeroed() });
+        events.version = pw::sys::PW_VERSION_CORE_EVENTS;
+        events.error = Some(core_error);
+        let mut hook: Box<spa::sys::spa_hook> = Box::new(unsafe { std::mem::zeroed() });
+        let shared = Box::into_raw(Box::new(shared));
+        unsafe {
+            let hook_ptr: *mut spa::sys::spa_hook = &mut *hook;
+            spa::spa_interface_call_method!(
+                core.as_raw_ptr(),
+                pw::sys::pw_core_methods,
+                add_listener,
+                hook_ptr.cast(),
+                &*events as *const pw::sys::pw_core_events,
+                shared as *mut c_void
+            );
+        }
+        ErrorListener { hook, _events: events, shared }
+    }
+}
+
+impl Drop for ErrorListener {
+    fn drop(&mut self) {
+        unsafe {
+            spa::utils::hook::remove(*self.hook);
+            drop(Box::from_raw(self.shared));
+        }
+    }
+}
+
 /// A module loaded into the engine's own context. The module may destroy
 /// itself (its streams failed); the hook notices so it is never freed twice.
 struct LoadedModule {
@@ -369,6 +422,7 @@ pub struct Connection {
     _registry_listener: pw::registry::Listener,
     registry: pw::registry::RegistryRc,
     _core_listener: pw::core::Listener,
+    _error_listener: ErrorListener,
     core: pw::core::CoreRc,
     context: pw::context::ContextRc,
     mainloop: pw::main_loop::MainLoopRc,
@@ -400,19 +454,11 @@ impl Connection {
                     }
                 }
             })
-            .error({
-                let shared = shared.clone();
-                move |id, seq, res, message| {
-                    log::warn!("PipeWire error on object {id} (seq {seq}): {res} {message}");
-                    shared.borrow_mut().events.push_back(GraphEvent::CoreError {
-                        id,
-                        seq,
-                        res,
-                        message: message.to_owned(),
-                    });
-                }
-            })
             .register();
+        // Errors are taken through a listener of our own: the binding's
+        // error callback reads the message without checking it for NULL,
+        // and the server does send errors without one.
+        let error_listener = ErrorListener::new(&core, shared.clone());
         let registry = core.get_registry_rc().map_err(|e| format!("registry: {e}"))?;
         let registry_listener = registry
             .add_listener_local()
@@ -437,6 +483,7 @@ impl Connection {
             _registry_listener: registry_listener,
             registry,
             _core_listener: core_listener,
+            _error_listener: error_listener,
             core,
             context,
             mainloop,
