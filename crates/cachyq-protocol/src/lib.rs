@@ -2,11 +2,10 @@
 //! interface: the application state, its parts, the commands the engine
 //! accepts and the events it sends.
 //!
-//! B1 scaffold: the types and their fields are in place so that everything
-//! compiles. The wire format (field spelling, optional fields, the bus-id
-//! string form, the target shape) and every default value are still to be
-//! written (build step B2, test group W). Until then the serde derives below
-//! are the plain ones and the functions marked `todo!` panic.
+//! One naming scheme serves the JSON the interface reads and the profile
+//! files: fields in lower camel case, enumerations as lower snake-case
+//! strings, a bus id as the bare string `"A1"`. Fields that older engines did
+//! not send decode as empty when absent.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -41,7 +40,7 @@ pub enum BusLetter {
 
 /// A bus id such as A1 or B3. Ordered with every A before every B, then by
 /// number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BusId {
     pub letter: BusLetter,
     /// 1 to 8.
@@ -78,19 +77,60 @@ impl std::error::Error for BusIdError {}
 
 impl FromStr for BusId {
     type Err = BusIdError;
-    fn from_str(_s: &str) -> Result<Self, Self::Err> {
-        todo!("B2: parse A1..A8 / B1..B8 (chapter 30 §2.1)")
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = || BusIdError(s.to_owned());
+        let mut chars = s.chars();
+        let letter = match chars.next() {
+            Some('A') => BusLetter::A,
+            Some('B') => BusLetter::B,
+            _ => return Err(err()),
+        };
+        let digits = chars.as_str();
+        // Exactly one digit 1..8: rejects "A", "A0", "A9", "A99", "B 1", "A+1".
+        let n = match digits.as_bytes() {
+            [d @ b'1'..=b'8'] => d - b'0',
+            _ => return Err(err()),
+        };
+        Ok(BusId { letter, n })
     }
 }
 
 impl fmt::Display for BusId {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        todo!("B2: print as A1..B8")
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let l = match self.letter {
+            BusLetter::A => 'A',
+            BusLetter::B => 'B',
+        };
+        write!(f, "{l}{}", self.n)
     }
 }
 
-/// What a command acts on: a strip or a bus.
+impl Serialize for BusId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for BusId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = BusId;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a bus id such as \"A1\"")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<BusId, E> {
+                v.parse().map_err(E::custom)
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
+/// What a command acts on: a strip or a bus. On the wire `{"strip": 3}` or
+/// `{"bus": "A1"}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Target {
     Strip(u32),
     Bus(BusId),
@@ -101,12 +141,14 @@ pub enum Target {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StripKind {
     Virtual,
     Hardware,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum BandKind {
     LowShelf,
     Peak,
@@ -114,12 +156,14 @@ pub enum BandKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StreamKind {
     Playback,
     Record,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RackGroup {
     Hardware,
     Virtual,
@@ -131,6 +175,7 @@ pub enum RackGroup {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EqBand {
     pub kind: BandKind,
     pub freq_hz: f64,
@@ -139,6 +184,7 @@ pub struct EqBand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GateParams {
     pub enabled: bool,
     pub threshold_db: f64,
@@ -148,6 +194,7 @@ pub struct GateParams {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CompParams {
     pub enabled: bool,
     pub threshold_db: f64,
@@ -158,6 +205,7 @@ pub struct CompParams {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LimiterParams {
     pub enabled: bool,
     pub threshold_db: f64,
@@ -165,6 +213,7 @@ pub struct LimiterParams {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EqParams {
     pub enabled: bool,
     pub bands: Vec<EqBand>,
@@ -172,31 +221,53 @@ pub struct EqParams {
 
 impl Default for GateParams {
     fn default() -> Self {
-        todo!("B2: gate defaults (chapter 30 §2.4)")
+        GateParams { enabled: false, threshold_db: -40.0, attack_ms: 20.0, release_ms: 100.0, hold_ms: 50.0 }
     }
 }
 
 impl Default for CompParams {
     fn default() -> Self {
-        todo!("B2: compressor defaults (chapter 30 §2.4)")
+        CompParams { enabled: false, threshold_db: -18.0, ratio: 4.0, attack_ms: 20.0, release_ms: 100.0, makeup_db: 0.0 }
     }
 }
 
 impl Default for LimiterParams {
+    /// On by default; 20 ms is the longest release the plugin accepts.
     fn default() -> Self {
-        todo!("B2: limiter defaults (chapter 30 §2.4)")
+        LimiterParams { enabled: true, threshold_db: -1.0, release_ms: 20.0 }
     }
 }
 
 impl Default for EqParams {
     fn default() -> Self {
-        todo!("B2: the eight default bands, off (chapter 30 §2.4)")
+        EqParams { enabled: false, bands: default_eq_bands() }
     }
 }
 
+const fn flat(kind: BandKind, freq_hz: f64, q: f64) -> EqBand {
+    EqBand { kind, freq_hz, gain_db: 0.0, q }
+}
+
+/// The EQ panel's four fixed bands (slots 0–3).
+pub const PANEL_DEFAULT_BANDS: [EqBand; 4] = [
+    flat(BandKind::LowShelf, 100.0, 0.7),
+    flat(BandKind::Peak, 400.0, 1.0),
+    flat(BandKind::Peak, 2500.0, 1.0),
+    flat(BandKind::HighShelf, 8000.0, 0.7),
+];
+
+/// The voice-colour pad's bands (slots 4–7), also used to extend older
+/// profiles' shorter band lists.
+pub const COLOUR_DEFAULT_BANDS: [EqBand; 4] = [
+    flat(BandKind::LowShelf, 300.0, 0.7),
+    flat(BandKind::Peak, 400.0, 0.8),
+    flat(BandKind::Peak, 3000.0, 0.8),
+    flat(BandKind::HighShelf, 3500.0, 0.7),
+];
+
 /// The eight bands a new strip starts with (slots 0–7).
 pub fn default_eq_bands() -> Vec<EqBand> {
-    todo!("B2: default bands (chapter 30 §2.4)")
+    PANEL_DEFAULT_BANDS.iter().chain(COLOUR_DEFAULT_BANDS.iter()).copied().collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +275,7 @@ pub fn default_eq_bands() -> Vec<EqBand> {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StripState {
     pub id: u32,
     pub kind: StripKind,
@@ -217,15 +289,19 @@ pub struct StripState {
     pub gate: GateParams,
     pub comp: CompParams,
     pub eq: EqParams,
+    #[serde(default)]
     pub mini: bool,
+    #[serde(default)]
     pub app_gains: BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BusState {
     pub id: BusId,
     pub label: String,
     pub target_hw_key: Option<String>,
+    #[serde(default)]
     pub waits_for_default: bool,
     pub online: bool,
     pub gain_db: f64,
@@ -235,6 +311,7 @@ pub struct BusState {
 
 /// A hardware sink or source present now.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Device {
     pub node_name: String,
     pub description: String,
@@ -245,6 +322,7 @@ pub struct Device {
 
 /// Another program's playback or record stream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProgramStream {
     pub id: u32,
     pub kind: StreamKind,
@@ -256,6 +334,7 @@ pub struct ProgramStream {
 /// A program that could play or record (built by the carried-over app
 /// listing module, which constructs it with exactly these fields).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AvailableApp {
     pub id: String,
     pub label: String,
@@ -267,6 +346,7 @@ pub struct AvailableApp {
 
 /// How the rack is arranged: presentation only.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct RackOrder {
     pub groups: Vec<RackGroup>,
     pub strips: Vec<u32>,
@@ -277,6 +357,7 @@ pub struct RackOrder {
 
 /// Everything the engine holds, as sent in every state snapshot.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AppState {
     pub strips: Vec<StripState>,
     pub buses: Vec<BusState>,
@@ -298,6 +379,7 @@ pub struct AppState {
 pub type Levels = [f32; 4];
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AppMeter {
     pub strip: u32,
     pub app: String,
@@ -305,6 +387,7 @@ pub struct AppMeter {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct MeterFrame {
     pub seq: u32,
     pub strips: Vec<Levels>,
@@ -319,6 +402,7 @@ pub struct MeterFrame {
 /// Every command the engine accepts (chapter 30 §3.2). The eight variants the
 /// carried-over tests build by literal keep exactly their fields.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all_fields = "camelCase")]
 pub enum EngineCommand {
     SetGain { target: Target, db: f64 },
     SetMute { target: Target, on: bool },
@@ -368,6 +452,7 @@ pub enum EngineEvent {
 
 /// One column's own colours; every unset field inherits the app-wide value.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Look {
     pub knob_color: Option<String>,
     pub knob_pointer: Option<String>,
@@ -379,6 +464,7 @@ pub struct Look {
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Theme {
     pub knob_color: Option<String>,
     pub knob_pointer: Option<String>,
@@ -393,12 +479,14 @@ pub struct Theme {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EqPreset {
     pub name: String,
     pub bands: Vec<EqBand>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct UiPrefs {
     pub theme: Theme,
     pub eq_presets: Vec<EqPreset>,
