@@ -82,6 +82,8 @@ cleanup() {
   fi
   stop_pid "$wp_pid"
   stop_pid "$daemon_pid"
+  # A daemon a test started again after killing ours (E-09).
+  [[ -f $dir/restarted.pid ]] && stop_pid "$(cat "$dir/restarted.pid")"
   case "$dir" in
     /tmp/${MARKER}*) rm -rf -- "$dir" ;;
   esac
@@ -210,6 +212,12 @@ export CACHYQ_TEST_DAEMON=1
 export CACHYQ_TEST_VARIANT="$variant"
 export CACHYQ_TEST_SINK="$SINK"
 export CACHYQ_TEST_SOURCE="$SOURCE"
+# For tests that stop and restart the daemon itself (E-09): its pid, the
+# throwaway directory (a restarted daemon's pid goes in restarted.pid there)
+# and the core name.
+export CACHYQ_TEST_DAEMON_PID="$daemon_pid"
+export CACHYQ_TEST_DIR="$dir"
+export CACHYQ_TEST_CORE="$CORE"
 
 set +e
 "$@"

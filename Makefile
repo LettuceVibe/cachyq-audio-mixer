@@ -5,7 +5,9 @@
         flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
-AUDIO_ARGS := -- --ignored --test-threads=1
+# Rows that wait on an open spec item carry `open_item` in their name and are
+# skipped here; the guard check still runs them (they fail on the guard).
+AUDIO_ARGS := -- --ignored --test-threads=1 --skip open_item
 # Each whole-engine test sits in a module named after the variant it needs
 # (h0 … h4 in crates/cachyq-engine/tests/whole_engine.rs).
 VARIANTS := H0 H1 H2 H3 H4
@@ -47,14 +49,14 @@ test-audio:
 	cargo test -p cachyq-engine --tests --no-run
 	@status=0; \
 	echo "== H0: building blocks (tier A) and the kept whole-engine tests"; \
-	$(HARNESS) --variant H0 -- cargo test -p cachyq-engine --test audio --test rack_order --test profile_rename $(AUDIO_ARGS) || status=1; \
+	$(HARNESS) --variant H0 -- cargo test -p cachyq-engine --no-fail-fast --test audio --test rack_order --test profile_rename $(AUDIO_ARGS) || status=1; \
 	for v in $(VARIANTS); do \
 	  m=$$(echo $$v | tr A-Z a-z); \
 	  if [ $$v = H4 ] && ! command -v wireplumber >/dev/null; then \
 	    echo "== H4: SKIPPED, WirePlumber is not installed"; continue; \
 	  fi; \
 	  echo "== $$v: whole-engine tests (tier E)"; \
-	  $(HARNESS) --variant $$v -- cargo test -p cachyq-engine --test whole_engine $(AUDIO_ARGS) $$m:: || status=1; \
+	  $(HARNESS) --variant $$v -- cargo test -p cachyq-engine --no-fail-fast --test whole_engine $(AUDIO_ARGS) $$m:: || status=1; \
 	done; \
 	exit $$status
 

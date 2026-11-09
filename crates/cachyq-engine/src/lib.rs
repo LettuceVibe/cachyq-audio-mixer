@@ -12,6 +12,7 @@ pub mod appname;
 pub mod app_routes;
 pub mod apps;
 
+pub mod bench;
 pub mod devices;
 pub mod engine;
 pub mod keep;
