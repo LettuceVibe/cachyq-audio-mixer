@@ -1,5 +1,5 @@
 /** Knob tapers, angles and stored rounding (chapter 40 §3.2, §6). */
-import { todo } from "../todo";
+import { clamp, roundTo } from "./round";
 
 export interface KnobSpec {
   min: number;
@@ -37,21 +37,39 @@ export const KNOBS: Record<KnobName, KnobSpec> = {
 };
 
 /** Value → normalised position t (not clamped). */
-export function knobT(_spec: KnobSpec, _value: number): number {
-  return todo("knobT (chapter 40 §6)");
+export function knobT(spec: KnobSpec, value: number): number {
+  if (spec.taper === "log") return Math.log(value / spec.min) / Math.log(spec.max / spec.min);
+  return (value - spec.min) / (spec.max - spec.min);
 }
 
 /** Normalised position → value, before rounding. */
-export function knobValue(_spec: KnobSpec, _t: number): number {
-  return todo("knobValue (chapter 40 §6)");
+export function knobValue(spec: KnobSpec, t: number): number {
+  if (spec.taper === "log") return spec.min * Math.pow(spec.max / spec.min, t);
+  return spec.min + (spec.max - spec.min) * t;
 }
 
 /** Pointer angle in degrees clockwise from straight up, for a displayed t. */
-export function knobAngle(_t: number): number {
-  return todo("knobAngle (chapter 40 §6)");
+export function knobAngle(t: number): number {
+  return -135 + 270 * clamp(t, 0, 1);
 }
 
 /** A value as stored after a knob change. */
-export function storeKnobValue(_spec: KnobSpec, _value: number): number {
-  return todo("storeKnobValue (chapter 40 §3.2)");
+export function storeKnobValue(spec: KnobSpec, value: number): number {
+  const v = clamp(value, spec.min, spec.max);
+  return spec.step > 0 ? roundTo(v, spec.step) : v === 0 ? 0 : v;
+}
+
+/** "-18.0 dB" */
+export function formatDb(v: number): string {
+  return `${v.toFixed(1)} dB`;
+}
+
+/** Times: one decimal below 10 ms, whole ms from 10 ms. */
+export function formatMs(v: number): string {
+  return v < 10 ? `${v.toFixed(1)} ms` : `${Math.round(v)} ms`;
+}
+
+/** "4.0:1" */
+export function formatRatio(v: number): string {
+  return `${v.toFixed(1)}:1`;
 }
