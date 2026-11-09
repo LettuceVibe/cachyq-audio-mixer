@@ -39,64 +39,68 @@
   {/if}
 </div>
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+<style>
+  /* Chapter 50 §6.1. The item classes are global: consumers put their own
+     rows inside the menu. */
+  .wrap {
+    position: relative;
+  }
+  .menu {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    padding: 3px;
+    background: var(--bg-3);
+    border: 1px solid var(--border-1);
+    border-radius: 6px;
+    box-shadow: var(--float-shadow);
+  }
+  .menu.right {
+    left: auto;
+    right: 0;
+  }
+  :global(.mi) {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 2px;
+    font-size: 11px;
+    color: var(--text-2);
+    text-align: left;
+    white-space: nowrap;
+  }
+  :global(.mi:hover:not(:disabled)) {
+    background: var(--bg-4);
+    color: var(--text-1);
+  }
+  :global(.mi:disabled) {
+    opacity: 0.45;
+    cursor: default;
+  }
+  :global(.mi.danger) {
+    color: var(--mute);
+  }
+  :global(.mi.selected) {
+    color: var(--accent);
+  }
+  :global(.msep) {
+    flex: none;
+    height: 1px;
+    margin: 3px -3px;
+    background: var(--border-0);
+  }
+  :global(.mlabel) {
+    padding: 4px 8px 2px;
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-3);
+  }
+</style>

@@ -82,49 +82,61 @@
   </div>
 {/if}
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+<style>
+  /* Chapter 50 §6.2. */
+  .menu {
+    position: fixed;
+    z-index: 100;
+    display: flex;
+    flex-direction: column;
+    min-width: 150px;
+    max-height: calc(100vh - 8px);
+    overflow-y: auto;
+    padding: 3px;
+    background: var(--bg-3);
+    border: 1px solid var(--border-1);
+    border-radius: 6px;
+    box-shadow: var(--float-shadow);
+  }
+  .mlabel {
+    padding: 4px 8px 2px;
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    color: var(--text-3);
+  }
+  .mi {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 5px 8px;
+    border-radius: 2px;
+    font-size: 11px;
+    color: var(--text-2);
+    text-align: left;
+    white-space: nowrap;
+  }
+  .mi:hover:not(:disabled) {
+    background: var(--bg-4);
+    color: var(--text-1);
+  }
+  .mi:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .mi.danger {
+    color: var(--mute);
+  }
+  /* An inert item without text is a separator line. */
+  .mi:disabled:empty {
+    flex: none;
+    height: 1px;
+    margin: 3px -3px;
+    padding: 0;
+    width: auto;
+    border-radius: 0;
+    opacity: 1;
+    background: var(--border-0);
+  }
+</style>

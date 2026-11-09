@@ -150,80 +150,89 @@
   </label>
 </div>
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+<style>
+  /* Chapter 50 §6.3. */
+  .picker {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 168px;
+  }
+  .squarewrap {
+    position: relative;
+    width: 168px;
+    height: 112px;
+  }
+  canvas {
+    display: block;
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+    box-sizing: border-box;
+    cursor: crosshair;
+    touch-action: none;
+  }
+  .mark {
+    position: absolute;
+    width: 11px;
+    height: 11px;
+    margin: -5.5px 0 0 -5.5px;
+    box-sizing: border-box;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+    pointer-events: none;
+  }
+  .hue {
+    position: relative;
+    height: 12px;
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+    background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+    cursor: pointer;
+    touch-action: none;
+  }
+  .hmark {
+    position: absolute;
+    top: -3px;
+    bottom: -3px;
+    width: 4px;
+    margin-left: -2px;
+    border-radius: 1px;
+    background: #fff;
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6);
+    pointer-events: none;
+  }
+  .hex {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .hex span {
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    color: var(--text-3);
+  }
+  .hex input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 22px;
+    padding: 0 6px;
+    font-family: var(--mono);
+    font-weight: 500;
+    font-size: 11px;
+    text-transform: uppercase;
+    color: var(--text-1);
+    background: var(--bg-1);
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+    box-sizing: border-box;
+  }
+  .hex input:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+</style>
