@@ -283,3 +283,33 @@ describe("P-11 GATE knob: double-click versus Reset", () => {
     expect(spy).toHaveBeenLastCalledWith(3, expect.objectContaining({ thresholdDb: -40, enabled: false }));
   });
 });
+
+describe("P-12 a knob press leaves the mouse events of the press alone", () => {
+  /** Cancelling `pointerdown` makes the browser suppress the press's own
+   *  mousemove and mouseup (Pointer Events: compatibility mouse events), which
+   *  are all a turn listens to (chapter 50 §5.4). The knob cancels the mouse
+   *  press instead, which stops text selection without suppressing anything. */
+  it("does not cancel pointerdown, does cancel mousedown, and the turn ends on mouseup", () => {
+    const spy = vi.spyOn(mixer, "setGate").mockImplementation(() => {});
+    const root = render(InputStrip, { strip: mixer.strip(1)! });
+    const knob = must(root.querySelector('[role="slider"][aria-label="GATE"]'), "GATE knob");
+
+    const down = new MouseEvent("pointerdown", { bubbles: true, cancelable: true, clientX: 50, clientY: 100, button: 0 });
+    knob.dispatchEvent(down);
+    expect(down.defaultPrevented, "pointerdown must not be cancelled").toBe(false);
+    const mdown = new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: 50, clientY: 100, button: 0 });
+    knob.dispatchEvent(mdown);
+    expect(mdown.defaultPrevented, "mousedown is cancelled").toBe(true);
+
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 50, clientY: 80 }));
+    flushSync();
+    expect(spy, "moving with the button held turns the knob").toHaveBeenCalled();
+
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, clientX: 50, clientY: 80, button: 0 }));
+    flushSync();
+    const calls = spy.mock.calls.length;
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 50, clientY: 40 }));
+    flushSync();
+    expect(spy.mock.calls.length, "after release, movement no longer turns it").toBe(calls);
+  });
+});

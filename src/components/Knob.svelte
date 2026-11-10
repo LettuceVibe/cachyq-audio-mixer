@@ -93,7 +93,11 @@
 
   function onpointerdown(e: PointerEvent) {
     if (e.button !== 0 || !el || turning) return;
-    e.preventDefault();
+    // Do not cancel the pointer press: that would also suppress the mouse
+    // events of this press (mousemove while held, mouseup), which are all the
+    // turn listens to (§5.4), so the knob would only move after release.
+    // The mouse press is cancelled instead (onmousedown), which stops text
+    // selection and dragging without suppressing anything.
     el.focus({ preventScroll: true });
     start = value;
     pos = t;
@@ -204,6 +208,7 @@
   aria-valuenow={roundTo(value, 0.1)}
   aria-valuetext={text(value)}
   {onpointerdown}
+  onmousedown={(e) => e.button === 0 && e.preventDefault()}
   ondblclick={() => onchange(defaultValue)}
   {onkeydown}
   {oncontextmenu}
