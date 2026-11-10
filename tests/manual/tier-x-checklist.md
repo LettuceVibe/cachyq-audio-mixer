@@ -66,9 +66,9 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | X-13 | Flatpak tray, NVIDIA/Wayland and GNOME | | | | |
 | X-14 | PipeWire stopped at launch | 2026-11-10 | KDE Plasma 6.8.2 Wayland, native 4872641 and Flatpak 9a2bd72 | Pass (native) | Native: retries every 15 s; PipeWire back at +20 s, mixer up at the next retry (+32 s). Flatpak, PipeWire never back: exits at 75.2 s. Flatpak cannot recover if PipeWire is down at launch: the sandbox only gets the socket if it exists at launch, so it retries until 75 s and exits. |
 | X-15 | Layout in the packaged window | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 9a2bd72 | Pass (full layout) | Minimum (320 × 240), medium and maximised: everything scales, nothing overflows or is cut at the bottom. Chat dragged before New Music, minimised and restored. A mini virtual strip shows MAIN at the top with empty space below, as ch 50 §3.3 says. Whole-window Mini (row) layout not checked. |
-| X-16 | Transparent margin, grips, top bar and maximise button | | | | |
-| X-17 | Mini rows: row tabs and alignment | | | | |
-| X-18 | New stock colours; DYN, EQ and COLOR swatches; M and S lit like the other buttons | | | | |
+| X-16 | Transparent margin, grips, top bar and maximise button | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a | Fail (top-bar move) | Margin grips resize with inward-pointing arrows; pressing and dragging on the mixer up to its edge resizes nothing; double-click on the bar does nothing; maximise shows the restore icon and tooltip. **Fails:** pressing the top bar to drag while the pointer is already moving does not grab the window (it stays in place), also with the retry of 46efa48. Not recorded: snapped-window gaps, evidence recording. |
+| X-17 | Mini rows: row tabs and alignment | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a | Pass | Works as intended. Change requested: the minimise and reset-strip buttons belong next to the strip name (on the row tab), not beside the device menu. |
+| X-18 | New stock colours; DYN, EQ and COLOR swatches; M and S lit like the other buttons | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a | Pass | Owner: "perfect". Change requested: every reset button in the Colors panel resets all colours, not just the open category. |
 | W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
 | W-02 | WebKitGTK: `:empty`, `color-mix()`, `cqi` | | | | |
 | W-03 | Window drag, grips and maximise, packaged | | | | |
