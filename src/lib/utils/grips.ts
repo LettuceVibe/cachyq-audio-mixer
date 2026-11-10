@@ -3,9 +3,11 @@
  *  margin on every side; the grips lie in that margin and nowhere else, so no
  *  press on the visible mixer ever resizes the window: L-shaped corners with
  *  32 px arms and the middle third of each side (never shorter than 48 px).
- *  The rest of the margin is a dead zone. Everything here is a pure function
- *  of the page's inner size in CSS px, so it can be tested without a layout
- *  engine (chapter 90 P-12). */
+ *  The rest of the margin is a dead zone. An edge the desktop has tiled has
+ *  no margin and no grips, so the mixer lies flush against the screen there
+ *  (owner decision, 2026-11-10). Everything here is a pure function of the
+ *  page's inner size in CSS px and the tiled flags, so it can be tested
+ *  without a layout engine (chapter 90 P-12). */
 import type { ResizeEdge } from "../window";
 
 /** Width of the outer margin M while the window is not maximised, inside the shell. */
@@ -42,36 +44,75 @@ export interface Grip {
 
 const rect = (x: number, y: number, width: number, height: number): GripRect => ({ x, y, width, height });
 
-/** The margin in force: 4 px, or 0 while maximised and outside the shell
- *  (chapter 50 §2). */
-export const marginFor = (maximized: boolean, inShell: boolean): number => (inShell && !maximized ? OUTER_MARGIN : 0);
+/** Which edges the desktop has tiled (chapter 30 §7.16; chapter 60 §5.3). */
+export interface Tiled {
+  top: boolean;
+  right: boolean;
+  bottom: boolean;
+  left: boolean;
+}
+export const NOT_TILED: Readonly<Tiled> = Object.freeze({ top: false, right: false, bottom: false, left: false });
+export const sameTiled = (a: Tiled, b: Tiled): boolean =>
+  a.top === b.top && a.right === b.right && a.bottom === b.bottom && a.left === b.left;
 
-/** The mixer area of a W × H window with margin `m`: where the visible mixer is. */
-export function mixerAreaFor(W: number, H: number, m: number): GripRect {
-  return rect(m, m, Math.max(0, W - 2 * m), Math.max(0, H - 2 * m));
+/** The four margins L, T, R, B in CSS px (chapter 50 §2). */
+export interface Margins {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
 }
 
-/** The mixer area of a W × H window, maximised or not, inside the shell. */
-export const mixerArea = (W: number, H: number, maximized: boolean): GripRect => mixerAreaFor(W, H, marginFor(maximized, true));
+/** The margin in force on an untiled edge: 4 px, or 0 while maximised and
+ *  outside the shell (chapter 50 §2). */
+export const marginFor = (maximized: boolean, inShell: boolean): number => (inShell && !maximized ? OUTER_MARGIN : 0);
 
-/** The eight grips of a W × H window (not maximised, inside the shell), as in
- *  the table of chapter 50 §5.13. The corners come first: in a window too
- *  small for the minimum, where a corner and a side overlap, the corner wins. */
-export function gripRects(W: number, H: number): Grip[] {
+/** The four margins: `marginFor` on each edge, and 0 on every tiled edge. */
+export function marginsFor(maximized: boolean, inShell: boolean, tiled: Tiled = NOT_TILED): Margins {
+  const m = marginFor(maximized, inShell);
+  return {
+    top: tiled.top ? 0 : m,
+    right: tiled.right ? 0 : m,
+    bottom: tiled.bottom ? 0 : m,
+    left: tiled.left ? 0 : m,
+  };
+}
+
+const asMargins = (m: number | Margins): Margins => (typeof m === "number" ? { top: m, right: m, bottom: m, left: m } : m);
+
+/** The mixer area of a W × H window with margins `m` (one number for all four
+ *  edges, or per edge): the rectangle from (L, T) to (W − R, H − B). */
+export function mixerAreaFor(W: number, H: number, m: number | Margins): GripRect {
+  const { top, right, bottom, left } = asMargins(m);
+  return rect(left, top, Math.max(0, W - left - right), Math.max(0, H - top - bottom));
+}
+
+/** The mixer area of a W × H window inside the shell, maximised or not, with
+ *  the tiled edges flush. */
+export const mixerArea = (W: number, H: number, maximized: boolean, tiled: Tiled = NOT_TILED): GripRect =>
+  mixerAreaFor(W, H, marginsFor(maximized, true, tiled));
+
+/** The grips of a W × H window (not maximised, inside the shell), as in the
+ *  table of chapter 50 §5.13. A side grip exists only while its side is not
+ *  tiled, a corner only while both its sides are not (a corner touching a
+ *  tiled edge goes whole). The corners come first: in a window too small for
+ *  the minimum, where a corner and a side overlap, the corner wins. */
+export function gripRects(W: number, H: number, tiled: Tiled = NOT_TILED): Grip[] {
   const m = OUTER_MARGIN;
   const a = GRIP_ARM;
   const lx = Math.max(GRIP_SIDE_MIN, W / 3);
   const ly = Math.max(GRIP_SIDE_MIN, H / 3);
-  return [
-    { edge: "NorthWest", cursor: "se-resize", rects: [rect(0, 0, a, m), rect(0, 0, m, a)] },
-    { edge: "NorthEast", cursor: "sw-resize", rects: [rect(W - a, 0, a, m), rect(W - m, 0, m, a)] },
-    { edge: "SouthWest", cursor: "ne-resize", rects: [rect(0, H - m, a, m), rect(0, H - a, m, a)] },
-    { edge: "SouthEast", cursor: "nw-resize", rects: [rect(W - a, H - m, a, m), rect(W - m, H - a, m, a)] },
-    { edge: "North", cursor: "s-resize", rects: [rect((W - lx) / 2, 0, lx, m)] },
-    { edge: "South", cursor: "n-resize", rects: [rect((W - lx) / 2, H - m, lx, m)] },
-    { edge: "West", cursor: "e-resize", rects: [rect(0, (H - ly) / 2, m, ly)] },
-    { edge: "East", cursor: "w-resize", rects: [rect(W - m, (H - ly) / 2, m, ly)] },
+  const all: Array<Grip & { needs: Array<keyof Tiled> }> = [
+    { edge: "NorthWest", cursor: "se-resize", needs: ["top", "left"], rects: [rect(0, 0, a, m), rect(0, 0, m, a)] },
+    { edge: "NorthEast", cursor: "sw-resize", needs: ["top", "right"], rects: [rect(W - a, 0, a, m), rect(W - m, 0, m, a)] },
+    { edge: "SouthWest", cursor: "ne-resize", needs: ["bottom", "left"], rects: [rect(0, H - m, a, m), rect(0, H - a, m, a)] },
+    { edge: "SouthEast", cursor: "nw-resize", needs: ["bottom", "right"], rects: [rect(W - a, H - m, a, m), rect(W - m, H - a, m, a)] },
+    { edge: "North", cursor: "s-resize", needs: ["top"], rects: [rect((W - lx) / 2, 0, lx, m)] },
+    { edge: "South", cursor: "n-resize", needs: ["bottom"], rects: [rect((W - lx) / 2, H - m, lx, m)] },
+    { edge: "West", cursor: "e-resize", needs: ["left"], rects: [rect(0, (H - ly) / 2, m, ly)] },
+    { edge: "East", cursor: "w-resize", needs: ["right"], rects: [rect(W - m, (H - ly) / 2, m, ly)] },
   ];
+  return all.filter((g) => g.needs.every((side) => !tiled[side])).map(({ edge, cursor, rects }) => ({ edge, cursor, rects }));
 }
 
 /** Whether (x, y) lies in the rectangle (its right and bottom edges excluded). */

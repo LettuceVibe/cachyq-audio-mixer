@@ -37,6 +37,7 @@ vi.mock("../lib/window", async (original) => ({
   startWindowDrag: async () => undefined,
   // Like the real one outside the shell, it does not call back by itself.
   watchMaximized: async () => () => {},
+  watchTiled: async () => () => {},
 }));
 
 const mounted: Array<Record<string, unknown>> = [];

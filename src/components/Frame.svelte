@@ -3,23 +3,26 @@
    *  window with the *mixer layer*, a full-window element clipped to the mixer
    *  area (inset by the outer margin M), holding the zoom root and the
    *  right-click menu; and, outside the layer, the margin dead zone and the
-   *  resize grips. M follows the shell's maximise watcher: 8 px, or 0 while
-   *  maximised and outside the shell. When it changes, the new margin is
+   *  resize grips. The margins follow the shell's maximise and tiled
+   *  watchers: 4 px on each edge, 0 on a tiled edge, and 0 everywhere while
+   *  maximised and outside the shell. When they change, the new margins are
    *  applied first and then a `resize` event is fired on the window, because
-   *  the rack re-fits only on window resize and the watcher's report can
-   *  arrive after the resize that caused it. */
+   *  the rack re-fits only on window resize and a watcher's report can arrive
+   *  after the resize that caused it. */
   import { tick, type Snippet } from "svelte";
   import { IS_TAURI } from "../lib/ipc";
-  import { marginFor } from "../lib/utils/grips";
-  import { noteMaximized, watchMaximized } from "../lib/window";
+  import { NOT_TILED, marginsFor, sameTiled, type Margins, type Tiled } from "../lib/utils/grips";
+  import { noteMaximized, noteTiled, watchMaximized, watchTiled } from "../lib/window";
   import ResizeHandles from "./ResizeHandles.svelte";
 
   /** What goes inside the zoom root (the app column and the floating panels). */
   let { zoom, layer }: { zoom: Snippet; layer?: Snippet } = $props();
 
-  // Until the watcher first reports, the window is assumed not maximised.
+  // Until the watchers first report: not maximised, no edge tiled.
   let maximized = $state(false);
-  const margin = $derived(marginFor(maximized, IS_TAURI));
+  let tiled = $state<Tiled>({ ...NOT_TILED });
+  const margins: Margins = $derived(marginsFor(maximized, IS_TAURI, tiled));
+  const anyMargin = $derived(margins.top + margins.right + margins.bottom + margins.left > 0);
 
   let width = $state(typeof window === "undefined" ? 0 : window.innerWidth);
   let height = $state(typeof window === "undefined" ? 0 : window.innerHeight);
@@ -29,40 +32,59 @@
   }
 
   $effect(() => {
-    let stop: (() => void) | null = null;
+    const stops: Array<() => void> = [];
     let gone = false;
-    void watchMaximized((m) => {
-      if (m === maximized) return;
-      noteMaximized(m);
-      maximized = m;
-      // The margin is applied to the page first; then the window is told.
+    const keep = (s: () => void) => (gone ? s() : stops.push(s));
+    /** One `resize` event once the new margins are on the page, only when
+     *  the margins actually changed. */
+    const changed = (before: Margins) => {
+      const now = marginsFor(maximized, IS_TAURI, tiled);
+      if (now.top === before.top && now.right === before.right && now.bottom === before.bottom && now.left === before.left) return;
       void tick().then(() => {
         if (!gone) window.dispatchEvent(new Event("resize"));
       });
-    }).then((s) => (gone ? s() : (stop = s)));
+    };
+    void watchMaximized((m) => {
+      if (m === maximized) return;
+      const before = marginsFor(maximized, IS_TAURI, tiled);
+      noteMaximized(m);
+      maximized = m;
+      changed(before);
+    }).then(keep);
+    void watchTiled((t) => {
+      if (sameTiled(t, tiled)) return;
+      const before = marginsFor(maximized, IS_TAURI, tiled);
+      noteTiled(t);
+      tiled = { ...t };
+      changed(before);
+    }).then(keep);
     return () => {
       gone = true;
-      stop?.();
+      for (const s of stops) s();
     };
   });
 </script>
 
 <svelte:window {onresize} />
 
-<div class="mixerlayer" data-mixer-layer style:clip-path="inset({margin}px)">
+<div
+  class="mixerlayer"
+  data-mixer-layer
+  style:clip-path="inset({margins.top}px {margins.right}px {margins.bottom}px {margins.left}px)"
+>
   <div
     class="zoomroot"
-    style:left="{margin}px"
-    style:top="{margin}px"
-    style:width="calc((100vw - {2 * margin}px) / var(--ui-zoom, 1))"
-    style:height="calc((100vh - {2 * margin}px) / var(--ui-zoom, 1))"
+    style:left="{margins.left}px"
+    style:top="{margins.top}px"
+    style:width="calc((100vw - {margins.left + margins.right}px) / var(--ui-zoom, 1))"
+    style:height="calc((100vh - {margins.top + margins.bottom}px) / var(--ui-zoom, 1))"
   >
     {@render zoom()}
   </div>
   {@render layer?.()}
 </div>
-{#if margin > 0}
-  <ResizeHandles {width} {height} />
+{#if anyMargin}
+  <ResizeHandles {width} {height} {tiled} {margins} />
 {/if}
 
 <style>

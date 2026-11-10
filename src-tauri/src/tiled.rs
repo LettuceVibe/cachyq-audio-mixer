@@ -1,0 +1,146 @@
+//! Tiled edges (chapter 30 §7.16).
+//!
+//! A window the desktop has tiled lies flush against the screen edge on its
+//! tiled edges (chapter 50 §2). Tauri reports maximised but not tiled, so on
+//! Linux the shell watches the GTK top-level's `window-state-event` and keeps
+//! the four per-edge flags here; the command "get window tiled" answers them
+//! and every change goes to the interface as the window-tiled notice. On every
+//! other platform nothing is connected and the flags stay all `false`.
+
+use std::sync::{Arc, Mutex};
+
+use serde::Serialize;
+
+/// The window-tiled notice's event name.
+pub const EVENT_WINDOW_TILED: &str = "window-tiled";
+
+/// Which edges the desktop has tiled. These field names cross the boundary.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct Tiled {
+    pub top: bool,
+    pub right: bool,
+    pub bottom: bool,
+    pub left: bool,
+}
+
+impl Tiled {
+    /// The debug line the owner reads to see what the desktop reports.
+    pub fn log_line(&self) -> String {
+        format!(
+            "window tiled: top={} right={} bottom={} left={}",
+            self.top, self.right, self.bottom, self.left
+        )
+    }
+}
+
+/// The flags last kept, shared between the toolkit handler (main thread) and
+/// the command (any thread). All `false` until the toolkit first reports.
+#[derive(Clone, Default)]
+pub struct TiledState(Arc<Mutex<Tiled>>);
+
+impl TiledState {
+    pub fn get(&self) -> Tiled {
+        *self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Keeps `new` and says whether it differs from the flags kept before.
+    pub fn update(&self, new: Tiled) -> bool {
+        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if *kept == new {
+            return false;
+        }
+        *kept = new;
+        true
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub use gtk_watcher::{connect, from_state};
+
+#[cfg(target_os = "linux")]
+mod gtk_watcher {
+    use gtk::gdk::WindowState;
+    use gtk::glib::Propagation;
+    use gtk::prelude::*;
+    use tauri::{AppHandle, Emitter};
+
+    use super::{Tiled, TiledState, EVENT_WINDOW_TILED};
+
+    /// The four per-edge flags of a `GdkWindowState`. The older `TILED` flag,
+    /// which names no edge, is not used.
+    pub fn from_state(state: WindowState) -> Tiled {
+        Tiled {
+            top: state.contains(WindowState::TOP_TILED),
+            right: state.contains(WindowState::RIGHT_TILED),
+            bottom: state.contains(WindowState::BOTTOM_TILED),
+            left: state.contains(WindowState::LEFT_TILED),
+        }
+    }
+
+    /// Connects the watcher to the main window's top-level and reads the
+    /// current state once. Must run on the toolkit's main thread, before the
+    /// window is first shown; connected once, it lives as long as the window.
+    pub fn connect(window: &gtk::ApplicationWindow, state: TiledState, app: AppHandle) {
+        let start = window.window().map(|w| from_state(w.state())).unwrap_or_default();
+        state.update(start);
+        log::debug!("{}", start.log_line());
+        window.connect_window_state_event(move |_, event| {
+            let new = from_state(event.new_window_state());
+            if state.update(new) {
+                log::debug!("{}", new.log_line());
+                if let Err(e) = app.emit(EVENT_WINDOW_TILED, new) {
+                    log::warn!("window tiled: cannot tell the interface ({e})");
+                }
+            }
+            // Never consumed: the toolkit's and Tauri's own handling still run.
+            Propagation::Proceed
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starts_untiled_and_reports_only_changes() {
+        let s = TiledState::default();
+        assert_eq!(s.get(), Tiled::default());
+        assert!(!s.update(Tiled::default()), "no change from the start");
+        let left = Tiled { left: true, ..Tiled::default() };
+        assert!(s.update(left));
+        assert!(!s.update(left), "the same flags again are no change");
+        assert_eq!(s.get(), left);
+        let clone = s.clone();
+        assert!(clone.update(Tiled::default()));
+        assert_eq!(s.get(), Tiled::default(), "the clones share one value");
+    }
+
+    #[test]
+    fn the_payload_and_log_line_use_the_four_edge_names() {
+        let t = Tiled { top: true, right: false, bottom: true, left: true };
+        assert_eq!(
+            serde_json::to_value(t).unwrap(),
+            serde_json::json!({ "top": true, "right": false, "bottom": true, "left": true })
+        );
+        assert_eq!(t.log_line(), "window tiled: top=true right=false bottom=true left=true");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn maps_each_per_edge_flag_and_ignores_the_edgeless_one() {
+        use gtk::gdk::WindowState as W;
+        assert_eq!(from_state(W::empty()), Tiled::default());
+        assert_eq!(from_state(W::TILED), Tiled::default(), "TILED alone names no edge");
+        assert_eq!(from_state(W::TOP_TILED), Tiled { top: true, ..Tiled::default() });
+        assert_eq!(from_state(W::RIGHT_TILED), Tiled { right: true, ..Tiled::default() });
+        assert_eq!(from_state(W::BOTTOM_TILED), Tiled { bottom: true, ..Tiled::default() });
+        assert_eq!(from_state(W::LEFT_TILED), Tiled { left: true, ..Tiled::default() });
+        let left_half = W::TILED | W::TOP_TILED | W::BOTTOM_TILED | W::LEFT_TILED | W::FOCUSED | W::MAXIMIZED;
+        assert_eq!(from_state(left_half), Tiled { top: true, right: false, bottom: true, left: true });
+        assert_eq!(
+            from_state(W::TOP_TILED | W::RIGHT_TILED | W::BOTTOM_TILED | W::LEFT_TILED),
+            Tiled { top: true, right: true, bottom: true, left: true }
+        );
+    }
+}

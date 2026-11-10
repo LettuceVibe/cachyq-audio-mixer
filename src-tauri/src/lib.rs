@@ -14,6 +14,7 @@ pub mod prefs;
 pub mod pump;
 pub mod state_cell;
 pub mod supervisor;
+pub mod tiled;
 pub mod window_policy;
 
 mod app;
@@ -29,6 +30,7 @@ use tauri::{Manager, RunEvent, WindowEvent};
 use crate::app::Shell;
 use crate::move_handle::MoveHandle;
 use crate::prefs::PrefsFile;
+use crate::tiled::TiledState;
 use crate::window_policy::{on_close_request, on_second_launch, on_start, wants_minimized};
 
 /// The error text of a command when no engine can take it.
@@ -68,6 +70,9 @@ pub fn run() {
     // The window-move flag (chapter 30 §7.15): set by the command, read by the
     // Linux press handler.
     let move_handle = MoveHandle::default();
+    // The window's tiled edges (chapter 30 §7.16): kept by the Linux watcher,
+    // answered by "get window tiled".
+    let tiled = TiledState::default();
 
     let built = tauri::Builder::default()
         // First, so a second launch hands over its arguments and leaves
@@ -86,6 +91,7 @@ pub fn run() {
             commands::get_autostart,
             commands::set_autostart,
             commands::set_window_move_handle,
+            commands::get_window_tiled,
             commands::set_gain,
             commands::set_mute,
             commands::set_solo,
@@ -128,10 +134,13 @@ pub fn run() {
             }
         })
         .manage(move_handle.clone())
+        .manage(tiled.clone())
         .setup(move |app| {
             let handle = app.handle().clone();
             #[cfg(target_os = "linux")]
             connect_move_handler(app, move_handle);
+            #[cfg(target_os = "linux")]
+            connect_tiled_watcher(app, tiled);
             let shell = app::start(&handle, PrefsFile::at(config_dir), hidden);
             app.manage(shell.clone());
             shell.apply(&handle, on_start(&args));
@@ -172,6 +181,20 @@ fn connect_move_handler(app: &tauri::App, handle: MoveHandle) {
     });
     if let Err(e) = connected {
         log::warn!("window move: cannot reach the web view ({e}); the page's own request does the move");
+    }
+}
+
+/// Connects the tiled watcher to the main window's GTK top-level (chapter 30
+/// §7.16), on the toolkit's main thread and before the window is first shown.
+#[cfg(target_os = "linux")]
+fn connect_tiled_watcher(app: &tauri::App, state: TiledState) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        log::warn!("window tiled: no main window, the margin stays on every edge");
+        return;
+    };
+    match window.gtk_window() {
+        Ok(top) => crate::tiled::connect(&top, state, app.handle().clone()),
+        Err(e) => log::warn!("window tiled: cannot reach the top-level ({e}); the margin stays on every edge"),
     }
 }
 

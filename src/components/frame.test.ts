@@ -1,18 +1,20 @@
 // @vitest-environment jsdom
 /** Chapter 90 P-13: the rebuilt root's frame and the rebuilt window module
  *  (chapter 50 §2, §5.13; chapter 60 §5.3), with the shell's window calls
- *  faked underneath (maximise state and its change events, start-resize,
- *  start-dragging). The page's inner size is 1144 × 808.
+ *  faked underneath (maximise state and its change events, the "get window
+ *  tiled" answer and the window-tiled notice, start-resize, start-dragging).
+ *  The page's inner size is 1144 × 808.
  *
  *  DOM contract: the mixer layer carries `data-mixer-layer` and its clip is an
- *  `inset(<M>px)`; the zoom root is `.zoomroot`; the margin dead zone carries
+ *  `inset(<T>px <R>px <B>px <L>px)`; the zoom root is `.zoomroot`; the margin dead zone carries
  *  `data-deadzone`; every grip carries `data-edge` (its `ResizeEdge`) and its
  *  cursor inline; the dead zone and every grip carry `data-no-drag`. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRawSnippet, flushSync, mount, unmount } from "svelte";
 import { ui } from "../lib/state/ui.svelte";
 import { gripAt, gripRects, mixerArea } from "../lib/utils/grips";
-import { logicalWindowSize } from "../lib/window";
+import { logicalWindowSize, noteMaximized, noteTiled } from "../lib/window";
+import type { Tiled } from "../lib/utils/grips";
 import Frame from "./Frame.svelte";
 
 const shell = vi.hoisted(() => ({
@@ -21,6 +23,25 @@ const shell = vi.hoisted(() => ({
   resizeHandlers: new Set<() => void>(),
   startResizeDragging: vi.fn(),
   startDragging: vi.fn(),
+  /** What "get window tiled" answers, and the window-tiled notice's listeners. */
+  tiled: { top: false, right: false, bottom: false, left: false } as Tiled,
+  tiledListeners: new Set<(e: { payload: unknown }) => void>(),
+  invoke: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: async (cmd: string) => {
+    shell.invoke(cmd);
+    if (cmd === "get_window_tiled") return { ...shell.tiled };
+    return undefined;
+  },
+}));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (event: string, cb: (e: { payload: unknown }) => void) => {
+    if (event !== "window-tiled") return () => {};
+    shell.tiledListeners.add(cb);
+    return () => shell.tiledListeners.delete(cb);
+  },
 }));
 
 vi.mock("../lib/ipc", async (original) => ({
@@ -64,6 +85,12 @@ async function shellSays(maximized: boolean) {
   await Promise.all([...shell.resizeHandlers].map((cb) => (cb as () => unknown)()));
   await settle();
 }
+/** The shell sees the desktop tile or un-tile the window and says so. */
+async function shellTiles(t: Partial<Tiled>) {
+  shell.tiled = { top: false, right: false, bottom: false, left: false, ...t };
+  for (const cb of [...shell.tiledListeners]) cb({ payload: { ...shell.tiled } });
+  await settle();
+}
 const q = <T extends Element = HTMLElement>(sel: string) => document.querySelector<T>(sel);
 const grips = () => [...document.querySelectorAll<HTMLElement>("[data-edge]")];
 const press = (el: Element, type: string, init: MouseEventInit = {}) => {
@@ -72,12 +99,20 @@ const press = (el: Element, type: string, init: MouseEventInit = {}) => {
   flushSync();
   return ev;
 };
-/** The clip of the mixer layer as the rectangle it leaves, for a W × H page. */
+/** The clip of the mixer layer as the rectangle it leaves, for a W × H page.
+ *  The inset has one to four px values, in CSS order (top, right, bottom, left). */
 function clipOf(W: number, H: number) {
-  const m = /^inset\((\d+(?:\.\d+)?)px\)$/.exec(q("[data-mixer-layer]")!.style.clipPath.replace(/\s+/g, ""));
-  expect(m, "the layer's clip is an inset in px").toBeTruthy();
-  const i = Number(m![1]);
-  return { x: i, y: i, width: W - 2 * i, height: H - 2 * i };
+  const m = /^inset\(([^)]*)\)$/.exec(q("[data-mixer-layer]")!.style.clipPath.trim());
+  expect(m, "the layer's clip is an inset").toBeTruthy();
+  const v = m![1]!.trim().split(/\s+/).map((x) => {
+    expect(x, "each inset value is in px").toMatch(/^\d+(?:\.\d+)?px$/);
+    return parseFloat(x);
+  });
+  const t = v[0]!;
+  const r = v[1] ?? t;
+  const b = v[2] ?? t;
+  const l = v[3] ?? r;
+  return { x: l, y: t, width: W - l - r, height: H - t - b };
 }
 
 const CURSORS: Record<string, string> = {
@@ -97,6 +132,9 @@ beforeEach(() => {
   shell.resizeHandlers.clear();
   shell.startResizeDragging.mockClear();
   shell.startDragging.mockClear();
+  shell.tiled = { top: false, right: false, bottom: false, left: false };
+  shell.tiledListeners.clear();
+  shell.invoke.mockClear();
   Object.defineProperty(window, "innerWidth", { value: 1144, configurable: true, writable: true });
   Object.defineProperty(window, "innerHeight", { value: 808, configurable: true, writable: true });
   ui.menu = null;
@@ -107,7 +145,10 @@ afterEach(async () => {
   document.body.innerHTML = "";
   // Leave the window module's margin state as a fresh start would.
   shell.tauri = true;
+  await shellTiles({}).catch(() => undefined);
   await shellSays(false).catch(() => undefined);
+  noteTiled({ top: false, right: false, bottom: false, left: false });
+  noteMaximized(false);
   vi.restoreAllMocks();
 });
 
@@ -233,5 +274,97 @@ describe("P-13 the frame follows the window", () => {
     expect([root.style.left, root.style.top]).toEqual(["0px", "0px"]);
     expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
     expect(await logicalWindowSize()).toEqual({ width: 1144, height: 808 });
+    // The tiled watcher never asks or calls back outside the shell.
+    await shellTiles({ left: true });
+    expect(shell.invoke).not.toHaveBeenCalledWith("get_window_tiled");
+    expect(grips()).toHaveLength(0);
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
+  });
+});
+
+describe("P-13 tiled edges have no margin and no grips (owner decision, 2026-11-10)", () => {
+  const edges = () => new Set(grips().map((g) => g.dataset.edge));
+  const rootAt = () => {
+    const r = q(".zoomroot")!;
+    return [r.style.left, r.style.top];
+  };
+
+  it("asks the shell once at start and keeps 4 px on every edge before any edge is tiled", async () => {
+    render();
+    await settle();
+    expect(shell.invoke.mock.calls.filter(([c]) => c === "get_window_tiled")).toHaveLength(1);
+    expectNotMaximised();
+  });
+
+  it("follows each tiling report, with one resize event per change of the margins", async () => {
+    render();
+    await settle();
+    let resizes = 0;
+    const count = () => void resizes++;
+    window.addEventListener("resize", count);
+
+    await shellTiles({ left: true });
+    expect(edges()).toEqual(new Set(["North", "South", "East", "NorthEast", "SouthEast"]));
+    expect(rootAt()).toEqual(["0px", "4px"]);
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 4, width: 1140, height: 800 });
+    expect(await logicalWindowSize()).toEqual({ width: 1140, height: 804 });
+    expect(resizes).toBe(1);
+    // The dead zone is still there on the top, right and bottom margins.
+    const dead = q("[data-deadzone]")!;
+    expect(dead).toBeTruthy();
+    expect(gripAt(gripRects(1144, 808, shell.tiled), 300, 2)).toBeNull();
+    expect(press(dead, "mousedown", { clientX: 300, clientY: 2 }).defaultPrevented).toBe(true);
+    expect(shell.startResizeDragging).not.toHaveBeenCalled();
+
+    await shellTiles({ top: true, left: true });
+    expect(edges()).toEqual(new Set(["South", "East", "SouthEast"]));
+    expect(rootAt()).toEqual(["0px", "0px"]);
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1140, height: 804 });
+    expect(await logicalWindowSize()).toEqual({ width: 1140, height: 804 });
+    expect(resizes).toBe(2);
+
+    await shellTiles({ top: true, bottom: true, left: true });
+    expect(edges()).toEqual(new Set(["East"]));
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1140, height: 808 });
+    expect(await logicalWindowSize()).toEqual({ width: 1140, height: 808 });
+    expect(resizes).toBe(3);
+
+    await shellTiles({ top: true, right: true, bottom: true, left: true });
+    expect(grips()).toHaveLength(0);
+    expect(q("[data-deadzone]")).toBeNull();
+    expect(rootAt()).toEqual(["0px", "0px"]);
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
+    expect(await logicalWindowSize()).toEqual({ width: 1144, height: 808 });
+    expect(resizes).toBe(4);
+
+    // The same four again: nothing changes, no event.
+    await shellTiles({ top: true, right: true, bottom: true, left: true });
+    expect(resizes).toBe(4);
+
+    await shellTiles({});
+    expectNotMaximised();
+    expect(await logicalWindowSize()).toEqual({ width: 1140, height: 804 });
+    expect(resizes).toBe(5);
+    window.removeEventListener("resize", count);
+  });
+
+  it("drops every margin while maximised whatever is tiled, and keeps the tiled edge flush on restore", async () => {
+    render();
+    await settle();
+    await shellTiles({ left: true });
+    await shellSays(true);
+    expectMaximised();
+    await shellSays(false);
+    expect(edges().has("West")).toBe(false);
+    expect(rootAt()).toEqual(["0px", "4px"]);
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 4, width: 1140, height: 800 });
+  });
+
+  it("uses the answer to the question when the window starts tiled", async () => {
+    shell.tiled = { top: true, right: false, bottom: true, left: true };
+    render();
+    await settle();
+    expect(edges()).toEqual(new Set(["East"]));
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1140, height: 808 });
   });
 });

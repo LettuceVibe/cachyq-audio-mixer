@@ -4,12 +4,13 @@
    *  The frame mounts this only while the margin exists (not maximised,
    *  inside the shell), outside the mixer layer, so the layer's clip does not
    *  hide it. Fixed-position, in real window px whatever the UI zoom. */
-  import { OUTER_MARGIN, gripRects } from "../lib/utils/grips";
+  import { gripRects, type Margins, type Tiled } from "../lib/utils/grips";
   import { startResizeDragging, type ResizeEdge } from "../lib/window";
 
-  /** The page's inner size in CSS px. */
-  let { width, height }: { width: number; height: number } = $props();
-  const grips = $derived(gripRects(width, height));
+  /** The page's inner size in CSS px, the tiled edges and the margins in
+   *  force (0 on a tiled edge: no margin, no dead zone, no grip there). */
+  let { width, height, tiled, margins }: { width: number; height: number; tiled: Tiled; margins: Margins } = $props();
+  const grips = $derived(gripRects(width, height, tiled));
 
   function onmousedown(e: MouseEvent, edge: ResizeEdge) {
     if (e.button !== 0) return;
@@ -24,9 +25,12 @@
    *  window, still close (chapter 50 §5.8). */
   const swallow = (e: Event) => e.preventDefault();
 
-  // The whole window with the mixer area cut out (even-odd), as one element.
-  const m = OUTER_MARGIN;
-  const ring = `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${m}px ${m}px, ${m}px calc(100% - ${m}px), calc(100% - ${m}px) calc(100% - ${m}px), calc(100% - ${m}px) ${m}px, ${m}px ${m}px)`;
+  // The whole window with the mixer area cut out (even-odd), as one element:
+  // only the margin that remains on the untiled edges.
+  const ring = $derived.by(() => {
+    const { top: t, right: r, bottom: b, left: l } = margins;
+    return `polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${l}px ${t}px, ${l}px calc(100% - ${b}px), calc(100% - ${r}px) calc(100% - ${b}px), calc(100% - ${r}px) ${t}px, ${l}px ${t}px)`;
+  });
 </script>
 
 <!-- svelte-ignore a11y_no_static_element_interactions -- pointer-only window chrome -->

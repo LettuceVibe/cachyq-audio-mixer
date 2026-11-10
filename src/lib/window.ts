@@ -1,10 +1,11 @@
 /** The frameless window's controls (chapter 60 §5.3; chapter 50 §5.13).
  *  Outside the shell they do nothing. */
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
 import { APP } from "./product";
 import { IS_TAURI } from "./ipc";
-import { marginFor, restoredSize } from "./utils/grips";
+import { NOT_TILED, marginsFor, restoredSize, sameTiled, type Margins, type Tiled } from "./utils/grips";
 
 export type ResizeEdge =
   | "North"
@@ -35,31 +36,85 @@ export async function watchMaximized(cb: (maximized: boolean) => void): Promise<
   });
 }
 
-// ---- the outer margin (chapter 50 §2) --------------------------------------------
+/** The shell's command and notice for the tiled edges (chapter 30 §7.2, §7.16). */
+export const TILED_COMMAND = "get_window_tiled";
+export const TILED_EVENT = "window-tiled";
+
+const asTiled = (v: unknown): Tiled => {
+  const o = (typeof v === "object" && v !== null ? v : {}) as Record<string, unknown>;
+  return { top: o.top === true, right: o.right === true, bottom: o.bottom === true, left: o.left === true };
+};
+
+/** Reports which edges the desktop has tiled (chapter 60 §5.3): subscribes to
+ *  the shell's notice first, then asks once (four `false` if that fails), then
+ *  follows the notices; never calls back twice in a row with the same value.
+ *  Outside the shell it never calls back. */
+export async function watchTiled(cb: (tiled: Tiled) => void): Promise<() => void> {
+  if (!IS_TAURI) return () => {};
+  let last: Tiled | null = null;
+  const report = (t: Tiled) => {
+    if (last && sameTiled(last, t)) return;
+    last = t;
+    cb(t);
+  };
+  let asked = false;
+  const early: Tiled[] = [];
+  let stop: () => void = () => {};
+  try {
+    stop = await listen<unknown>(TILED_EVENT, (e) => {
+      const t = asTiled(e.payload);
+      if (asked) report(t);
+      else early.push(t);
+    });
+  } catch {
+    // No notices: the answer below still counts.
+  }
+  let answer: Tiled;
+  try {
+    answer = asTiled(await invoke<unknown>(TILED_COMMAND));
+  } catch {
+    answer = { ...NOT_TILED };
+  }
+  asked = true;
+  report(answer);
+  // A notice that arrived while asking is newer than the answer.
+  for (const t of early) report(t);
+  return stop;
+}
+
+// ---- the outer margins (chapter 50 §2) -------------------------------------------
 
 /** Whether the shell's maximise watcher last said "maximised". Until it first
  *  reports, the window is assumed not maximised (the app never starts maximised). */
 let maximizedNow = false;
+/** What the tiled watcher last said; no edge until it first reports. */
+let tiledNow: Tiled = { ...NOT_TILED };
 
-/** The root passes on what `watchMaximized` reports, so the margin follows it. */
+/** The root passes on what `watchMaximized` reports, so the margins follow it. */
 export function noteMaximized(maximized: boolean): void {
   maximizedNow = maximized;
 }
+/** The root passes on what `watchTiled` reports, so the margins follow it. */
+export function noteTiled(tiled: Tiled): void {
+  tiledNow = { ...tiled };
+}
 
-/** The outer margin M in force: 4 px, or 0 while maximised and outside the shell. */
-export function outerMargin(): number {
-  return marginFor(maximizedNow, IS_TAURI);
+/** The four margins in force: 4 px on an untiled edge, 0 on a tiled one, and
+ *  0 everywhere while maximised and outside the shell. */
+export function outerMargins(): Margins {
+  return marginsFor(maximizedNow, IS_TAURI, tiledNow);
 }
 
 /** How far the mixer area reaches, in CSS px from the page's top-left corner:
- *  the page's inner size less the outer margin in force, so (W − 4, H − 4)
- *  while not maximised inside the shell and (W, H) otherwise. Not the mixer
- *  area's size (W − 2M, H − 2M): the rack compares card edges measured from
- *  the page's corner with these numbers (chapter 50 §3.5, §3.6). */
+ *  the page's inner size less the right and bottom margins in force, so
+ *  (W − 4, H − 4) while not maximised or tiled inside the shell, (W, H)
+ *  otherwise, and for example (W − 4, H) tiled to the left half. Not the mixer
+ *  area's size: the rack compares card edges measured from the page's corner
+ *  with these numbers (chapter 50 §3.5, §3.6). */
 export async function logicalWindowSize(): Promise<{ width: number; height: number }> {
   if (typeof window === "undefined") return { width: 0, height: 0 };
-  const m = outerMargin();
-  return { width: window.innerWidth - m, height: window.innerHeight - m };
+  const m = outerMargins();
+  return { width: window.innerWidth - m.right, height: window.innerHeight - m.bottom };
 }
 
 let appliedZoom = 1;
@@ -129,7 +184,8 @@ function storage(): Storage | null {
 }
 
 /** Applies the stored size, then stores the size whenever the window has
- *  been still for 400 ms after a resize and is not maximised. */
+ *  been still for 400 ms after a resize and is neither maximised nor tiled
+ *  (a tiled window's size is the desktop's; chapter 50 §5.13). */
 export async function rememberWindowSize(): Promise<void> {
   if (!IS_TAURI) return;
   const win = getCurrentWindow();
@@ -146,6 +202,7 @@ export async function rememberWindowSize(): Promise<void> {
     timer = setTimeout(async () => {
       try {
         if (await win.isMaximized()) return;
+        if (tiledNow.top || tiledNow.right || tiledNow.bottom || tiledNow.left) return;
         const scale = await win.scaleFactor();
         const size = await win.innerSize();
         const width = Math.round(size.width / scale);

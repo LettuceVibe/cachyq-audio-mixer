@@ -11,10 +11,12 @@ import {
   gripRects,
   inRect,
   marginFor,
+  marginsFor,
   mixerArea,
   restoredSize,
   type Grip,
   type GripRect,
+  type Tiled,
 } from "./grips";
 
 const grip = (grips: Grip[], edge: Grip["edge"]): Grip => {
@@ -103,17 +105,17 @@ describe("P-12 the resize grips' geometry", () => {
     for (const [x, y] of [
       [572, 0],
       [572, 3],
-      [382, 1],
-      [762, 1],
+      [383, 1],
+      [761, 1],
     ] as const) {
       expect(at(x, y), `(${x}, ${y})`).toBe("North");
     }
-    expect(at(381, 1)).toBeNull();
-    expect(at(763, 1)).toBeNull();
+    expect(at(380, 1)).toBeNull();
+    expect(at(764, 1)).toBeNull();
     expect(at(300, 1)).toBeNull();
     expect(at(0, 404)).toBe("West");
     expect(at(3, 404)).toBe("West");
-    expect(at(3, 100)).toBeNull();
+    expect(at(2, 100)).toBeNull();
     expect(at(1143, 404)).toBe("East");
     expect(at(1140, 404)).toBe("East");
     expect(at(572, 807)).toBe("South");
@@ -177,6 +179,78 @@ describe("P-12 the resize grips' geometry", () => {
     expect(marginFor(true, true)).toBe(0);
     expect(marginFor(false, false)).toBe(0);
     expect(marginFor(true, false)).toBe(0);
+  });
+});
+
+describe("P-12 tiled edges have no margin and no grips (owner decision, 2026-11-10)", () => {
+  const T = (t: Partial<Tiled>): Tiled => ({ top: false, right: false, bottom: false, left: false, ...t });
+  const edges = (t: Tiled) => new Set(gripRects(1144, 808, t).map((g) => g.edge));
+
+  it("left tiled only: no margin on the left, no West, NorthWest or SouthWest grip", () => {
+    const t = T({ left: true });
+    expect(marginsFor(false, true, t)).toEqual({ top: 4, right: 4, bottom: 4, left: 0 });
+    const area = mixerArea(1144, 808, false, t);
+    expect(area).toEqual({ x: 0, y: 4, width: 1140, height: 800 });
+    expect(edges(t)).toEqual(new Set(["North", "South", "East", "NorthEast", "SouthEast"]));
+    const g = gripRects(1144, 808, t);
+    for (const [x, y] of [[0, 404], [3, 404], [1, 1], [3, 20], [0, 807]] as const) expect(gripAt(g, x, y), `(${x}, ${y})`).toBeNull();
+    expect(inRect(area, 0, 404) && inRect(area, 3, 404)).toBe(true);
+    // In the margin (dead zone), not the mixer.
+    expect(inRect(area, 1, 1) || inRect(area, 1, 806)).toBe(false);
+    expect(gripAt(g, 572, 0)).toBe("North");
+    expect(gripAt(g, 1143, 1)).toBe("NorthEast");
+    expect(gripAt(g, 1143, 807)).toBe("SouthEast");
+    // The remaining grips keep their rectangles.
+    expectRect(grip(g, "North").rects[0], 381.33, 0, 381.33, 4);
+    expectRect(grip(g, "East").rects[0], 1140, 269.33, 4, 269.33);
+  });
+
+  it("top-left quarter: only South, East and SouthEast", () => {
+    const t = T({ top: true, left: true });
+    expect(mixerArea(1144, 808, false, t)).toEqual({ x: 0, y: 0, width: 1140, height: 804 });
+    expect(edges(t)).toEqual(new Set(["South", "East", "SouthEast"]));
+    const g = gripRects(1144, 808, t);
+    expect(gripAt(g, 572, 0)).toBeNull();
+    expect(gripAt(g, 1143, 1)).toBeNull();
+    expect(gripAt(g, 0, 807)).toBeNull();
+    expect(gripAt(g, 1143, 807)).toBe("SouthEast");
+  });
+
+  it("left half: East only; all four: no margin and no grip", () => {
+    const half = T({ top: true, bottom: true, left: true });
+    expect(mixerArea(1144, 808, false, half)).toEqual({ x: 0, y: 0, width: 1140, height: 808 });
+    expect(edges(half)).toEqual(new Set(["East"]));
+    const all = T({ top: true, right: true, bottom: true, left: true });
+    expect(mixerArea(1144, 808, false, all)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
+    expect(marginsFor(false, true, all)).toEqual({ top: 0, right: 0, bottom: 0, left: 0 });
+    expect(gripRects(1144, 808, all)).toEqual([]);
+  });
+
+  it("maximised with any tiled flags is as maximised", () => {
+    for (const t of [T({}), T({ left: true }), T({ top: true, right: true })]) {
+      expect(mixerArea(1144, 808, true, t)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
+      expect(marginsFor(true, true, t)).toEqual({ top: 0, right: 0, bottom: 0, left: 0 });
+    }
+  });
+
+  it("for all 16 combinations: no grip touches the mixer area or lies on a tiled edge", () => {
+    const sides = { North: ["top"], South: ["bottom"], West: ["left"], East: ["right"], NorthWest: ["top", "left"], NorthEast: ["top", "right"], SouthWest: ["bottom", "left"], SouthEast: ["bottom", "right"] } as const;
+    for (let bits = 0; bits < 16; bits++) {
+      const t = T({ top: !!(bits & 1), right: !!(bits & 2), bottom: !!(bits & 4), left: !!(bits & 8) });
+      const g = gripRects(1144, 808, t);
+      for (const gr of g) for (const side of sides[gr.edge]) expect(t[side], `${gr.edge} with ${JSON.stringify(t)}`).toBe(false);
+      const area = mixerArea(1144, 808, false, t);
+      for (const gr of g) {
+        for (const r of gr.rects) {
+          // A grip rectangle and the mixer area never overlap (integer points).
+          for (let x = Math.floor(r.x); x < r.x + r.width; x++) {
+            for (let y = Math.floor(r.y); y < r.y + r.height; y++) {
+              if (inRect(r, x, y) && inRect(area, x, y)) throw new Error(`${gr.edge} contains mixer point (${x}, ${y}) with ${JSON.stringify(t)}`);
+            }
+          }
+        }
+      }
+    }
   });
 });
 

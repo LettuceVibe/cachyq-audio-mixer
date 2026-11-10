@@ -17,6 +17,7 @@ use tauri::State;
 use crate::app::Shell;
 use crate::autostart::{self, AutostartEnv};
 use crate::move_handle::MoveHandle;
+use crate::tiled::{Tiled, TiledState};
 
 type Shared<'a> = State<'a, Arc<Shell>>;
 type Answer = Result<(), String>;
@@ -69,6 +70,13 @@ pub fn set_autostart(on: bool) -> Answer {
 #[tauri::command]
 pub fn set_window_move_handle(handle: State<'_, MoveHandle>, over: bool) {
     handle.set(over);
+}
+
+/// The window's tiled edges as the shell last saw them (chapter 30 §7.16):
+/// all `false` before the first report and on platforms that report none.
+#[tauri::command]
+pub fn get_window_tiled(state: State<'_, TiledState>) -> Tiled {
+    state.get()
 }
 
 // ---- forwarded to the engine ------------------------------------------------
