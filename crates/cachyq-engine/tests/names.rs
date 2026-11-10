@@ -8,7 +8,7 @@ use cachyq_engine::devices::{hardware_devices, NodeInfo};
 use cachyq_engine::keep::{kept_modules, Kept};
 use cachyq_engine::modargs::{bus_args, hold_sink_props, strip_args};
 use cachyq_engine::names::*;
-use cachyq_protocol::product::{APP_NAME, DEVICE_SUFFIX};
+use cachyq_protocol::product::{APP_NAME, DEVICE_PREFIX};
 use cachyq_protocol::*;
 use fixtures::*;
 use serde_json::Value;
@@ -93,7 +93,7 @@ fn n05_virtual_strip_arguments() {
     let cap = &a["capture.props"];
     assert_eq!(s(&cap["node.name"]), node("strip.3"));
     assert_eq!(s(&cap["media.class"]), "Audio/Sink");
-    assert_eq!(s(&cap["node.description"]), format!("Music{DEVICE_SUFFIX}"));
+    assert_eq!(s(&cap["node.description"]), format!("{DEVICE_PREFIX}Music"));
     assert_eq!(positions(&cap["audio.position"]), ["FL", "FR"]);
     let play = &a["playback.props"];
     assert_eq!(s(&play["node.name"]), node("strip.3.out"));
@@ -151,7 +151,7 @@ fn n09_b_bus_arguments() {
     let play = &a["playback.props"];
     assert_eq!(s(&play["node.name"]), node("bus.b1"));
     assert_eq!(s(&play["media.class"]), "Audio/Source");
-    assert_eq!(s(&play["node.description"]), format!("Stream Mic{DEVICE_SUFFIX}"));
+    assert_eq!(s(&play["node.description"]), format!("{DEVICE_PREFIX}Stream Mic"));
     assert_eq!(positions(&play["audio.position"]), ["FL", "FR"]);
     assert!(play.get("target.object").is_none());
 }

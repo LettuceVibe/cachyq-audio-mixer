@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use cachyq_engine::engine::{self, EngineHandle};
 use cachyq_engine::persist::{self, Config, Profile, Store};
-use cachyq_protocol::product::DEVICE_SUFFIX;
+use cachyq_protocol::product::DEVICE_PREFIX;
 use cachyq_protocol::{AppState, BusId, EngineCommand, EngineEvent, MeterFrame, RackGroup, RackOrder, StripKind, Target};
 use common::{eventually, fresh_config, send, stop, wait_for};
 use daemon::{graph, name, poll, require_variant, Graph};
@@ -756,7 +756,7 @@ mod h0 {
         let n = poll("the relabelled sink", Duration::from_secs(2), |g| {
             g.node(&name("strip.1")).filter(|n| n.id != old).cloned()
         });
-        assert_eq!(n.description, format!("Game{DEVICE_SUFFIX}"));
+        assert_eq!(n.description, format!("{DEVICE_PREFIX}Game"));
 
         send(&e, EngineCommand::SetLabel { target: Target::Strip(1), label: "Game".into() });
         assert_no_snapshot(&e, "the same label again");
@@ -768,7 +768,7 @@ mod h0 {
         send(&e, EngineCommand::SetLabel { target: Target::Bus(BusId::b(1)), label: "Voice".into() });
         snapshot(&e, "label B1");
         let b1 = poll("B1's new source", Duration::from_secs(2), |g| {
-            g.node(&name("bus.b1")).filter(|n| n.description == format!("Voice{DEVICE_SUFFIX}")).cloned()
+            g.node(&name("bus.b1")).filter(|n| n.description == format!("{DEVICE_PREFIX}Voice")).cloned()
         });
         assert_eq!(b1.class, "Audio/Source");
         stop(e);

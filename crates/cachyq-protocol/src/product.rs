@@ -9,8 +9,9 @@ pub const APP: &str = "cachyq-audio-mixer";
 pub const APP_ID: &str = "io.github.LettuceVibe.CachyQ";
 /// Prefix of every PipeWire node the engine creates.
 pub const NODE_PREFIX: &str = "cachyq.";
-/// Appended to the description of every device other programs see.
-pub const DEVICE_SUFFIX: &str = " CachyQ";
+/// Put in front of the description of every device other programs see:
+/// a strip "System" appears as "CachyQ System".
+pub const DEVICE_PREFIX: &str = "CachyQ ";
 /// Upper-case prefix of the test guard variable.
 pub const ENV_PREFIX: &str = "CACHYQ";
 /// The guard variable the private-daemon harness sets to `1`.

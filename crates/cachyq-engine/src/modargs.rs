@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use cachyq_protocol::product::{APP_NAME, DEVICE_SUFFIX};
+use cachyq_protocol::product::{APP_NAME, DEVICE_PREFIX};
 use cachyq_protocol::{BusState, StripKind, StripState};
 
 use crate::names::{bus_nodes, hold_sink, strip_nodes};
@@ -107,7 +107,7 @@ pub fn strip_args(strip: &StripState) -> String {
     let capture = match strip.kind {
         StripKind::Virtual => Block::new()
             .text("node.name", &n.control)
-            .text("node.description", &format!("{label}{DEVICE_SUFFIX}"))
+            .text("node.description", &format!("{DEVICE_PREFIX}{label}"))
             .text("media.class", "Audio/Sink")
             .raw("audio.position", STEREO),
         StripKind::Hardware => Block::new()
@@ -156,7 +156,7 @@ pub fn bus_args(bus: &BusState) -> String {
     } else {
         Block::new()
             .text("node.name", &n.meter_point)
-            .text("node.description", &format!("{label}{DEVICE_SUFFIX}"))
+            .text("node.description", &format!("{DEVICE_PREFIX}{label}"))
             .text("media.class", "Audio/Source")
             .raw("audio.position", STEREO)
     }

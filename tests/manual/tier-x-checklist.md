@@ -8,7 +8,7 @@ Bluetooth device. Nobody has installed or run the app in the desktop's audio
 session yet; you are the first.
 
 Names: the app is `cachyq-audio-mixer`; nodes start with `cachyq.`; devices
-other programs see end in ` CachyQ`; configuration is
+other programs see start with `CachyQ ` ("CachyQ System"); configuration is
 `~/.config/cachyq-audio-mixer/` (native) or
 `~/.var/app/io.github.LettuceVibe.CachyQ/config/cachyq-audio-mixer/` (Flatpak).
 
@@ -163,7 +163,7 @@ Evidence: after each step `pw-link -l | grep -i -A2 -B2 <browser name>` and
 2. Rename the strip in the mixer.
 3. Open the program's output-device list (or `pactl list short sinks`).
 
-Look for: the new name followed by ` CachyQ`; the program keeps playing,
+Look for: `CachyQ ` followed by the new name; the program keeps playing,
 without a restart. Evidence: `pactl list sinks | grep -i "Description.*CachyQ"`
 and `pw-dump | grep -i node.description | grep CachyQ`.
 
