@@ -51,11 +51,11 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 
 | Id | Short | Date | Desktop and build | Result | Notes |
 |---|---|---|---|---|---|
-| X-01 | Quit paths leave nothing behind | | | | |
-| X-02 | Second launch, menu and autostart | | | | |
-| X-03 | Mono mic reaches both channels of a B bus | | | | |
-| X-04 | Profile switches and a playing browser | | | | |
-| X-05 | Rename a strip a program plays into | | | | |
+| X-01 | Quit paths leave nothing behind | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Pass | Tray Quit, SIGTERM, Ctrl-C and logout: no process and no cachyq nodes left (evidence x01-*). |
+| X-02 | Second launch, menu and autostart | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Pass, autostart pending | Second launch from the menu and while minimised shows the one window, one process (x02-*). The autostart step waits for D-01. |
+| X-03 | Mono mic reaches both channels of a B bus | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Skipped | Owner skipped it (no spare USB mic for the test). |
+| X-04 | Profile switches and a playing browser | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Pass | Routing followed each profile; Brave pauses itself after the move (browser behaviour, not the app). |
+| X-05 | Rename a strip a program plays into | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Pass | Rename recreates the device; Brave pauses itself as in X-04. E-51 shows a playing client follows the renamed strip. Names now "CachyQ …" (bd69df4). |
 | X-06 | App assignment survives restarts | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak bd69df4 | Pass | Brave assigned to strip 3; after restart and in a new tab, both streams land on strip 3. Flatpak profile is under ~/.var/app. |
 | X-07 | Unplug and replug the headset | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak bd69df4 | Pass | HyperX dongle pulled at 21:42:44, back at 21:42:53; owner saw the bus go offline and sound return unprompted; both A buses linked to the HyperX again. No unplugged snapshot taken. |
 | X-08 | Patchbay cut is healed | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak bd69df4 | Pass | Cut strip.3.out FL → bus.a1.in with `pw-link -d` (no patchbay installed); link recreated within about 11 ms (id 191 → 175), still there at 2 s. |
