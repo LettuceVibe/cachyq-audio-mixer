@@ -46,13 +46,13 @@ export function noteMaximized(maximized: boolean): void {
   maximizedNow = maximized;
 }
 
-/** The outer margin M in force: 8 px, or 0 while maximised and outside the shell. */
+/** The outer margin M in force: 4 px, or 0 while maximised and outside the shell. */
 export function outerMargin(): number {
   return marginFor(maximizedNow, IS_TAURI);
 }
 
 /** How far the mixer area reaches, in CSS px from the page's top-left corner:
- *  the page's inner size less the outer margin in force, so (W − 8, H − 8)
+ *  the page's inner size less the outer margin in force, so (W − 4, H − 4)
  *  while not maximised inside the shell and (W, H) otherwise. Not the mixer
  *  area's size (W − 2M, H − 2M): the rack compares card edges measured from
  *  the page's corner with these numbers (chapter 50 §3.5, §3.6). */

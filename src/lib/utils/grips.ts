@@ -1,5 +1,5 @@
 /** The outer margin and where the window's resize grips lie (chapter 50 §2,
- *  §5.13). The window is transparent and the mixer is drawn inset by an 8 px
+ *  §5.13). The window is transparent and the mixer is drawn inset by a 4 px
  *  margin on every side; the grips lie in that margin and nowhere else, so no
  *  press on the visible mixer ever resizes the window: L-shaped corners with
  *  32 px arms and the middle third of each side (never shorter than 48 px).
@@ -9,7 +9,7 @@
 import type { ResizeEdge } from "../window";
 
 /** Width of the outer margin M while the window is not maximised, inside the shell. */
-export const OUTER_MARGIN = 8;
+export const OUTER_MARGIN = 4;
 /** Length of each arm of a corner's L, measured from the window's corner. */
 export const GRIP_ARM = 32;
 /** The shortest a side grip may be. */
@@ -42,7 +42,7 @@ export interface Grip {
 
 const rect = (x: number, y: number, width: number, height: number): GripRect => ({ x, y, width, height });
 
-/** The margin in force: 8 px, or 0 while maximised and outside the shell
+/** The margin in force: 4 px, or 0 while maximised and outside the shell
  *  (chapter 50 §2). */
 export const marginFor = (maximized: boolean, inShell: boolean): number => (inShell && !maximized ? OUTER_MARGIN : 0);
 

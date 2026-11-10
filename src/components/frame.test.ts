@@ -2,7 +2,7 @@
 /** Chapter 90 P-13: the rebuilt root's frame and the rebuilt window module
  *  (chapter 50 §2, §5.13; chapter 60 §5.3), with the shell's window calls
  *  faked underneath (maximise state and its change events, start-resize,
- *  start-dragging). The page's inner size is 1152 × 816.
+ *  start-dragging). The page's inner size is 1144 × 808.
  *
  *  DOM contract: the mixer layer carries `data-mixer-layer` and its clip is an
  *  `inset(<M>px)`; the zoom root is `.zoomroot`; the margin dead zone carries
@@ -97,8 +97,8 @@ beforeEach(() => {
   shell.resizeHandlers.clear();
   shell.startResizeDragging.mockClear();
   shell.startDragging.mockClear();
-  Object.defineProperty(window, "innerWidth", { value: 1152, configurable: true, writable: true });
-  Object.defineProperty(window, "innerHeight", { value: 816, configurable: true, writable: true });
+  Object.defineProperty(window, "innerWidth", { value: 1144, configurable: true, writable: true });
+  Object.defineProperty(window, "innerHeight", { value: 808, configurable: true, writable: true });
   ui.menu = null;
 });
 
@@ -125,8 +125,8 @@ function expectNotMaximised() {
   expect(dead!.hasAttribute("data-no-drag")).toBe(true);
   expect(document.querySelectorAll("[data-deadzone]")).toHaveLength(1);
   const root = q(".zoomroot")!;
-  expect([root.style.left, root.style.top]).toEqual(["8px", "8px"]);
-  expect(clipOf(1152, 816)).toEqual({ x: 8, y: 8, width: 1136, height: 800 });
+  expect([root.style.left, root.style.top]).toEqual(["4px", "4px"]);
+  expect(clipOf(1144, 808)).toEqual({ x: 4, y: 4, width: 1136, height: 800 });
   expect(q("#inside")!.closest(".zoomroot")).toBe(root);
   expect(root.closest("[data-mixer-layer]")).toBeTruthy();
   // Neither the dead zone nor a grip is inside the mixer layer (its clip would hide them).
@@ -138,7 +138,7 @@ function expectMaximised() {
   expect(q("[data-deadzone]"), "no dead zone while maximised").toBeNull();
   const root = q(".zoomroot")!;
   expect([root.style.left, root.style.top]).toEqual(["0px", "0px"]);
-  expect(clipOf(1152, 816)).toEqual({ x: 0, y: 0, width: 1152, height: 816 });
+  expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
 }
 
 describe("P-13 the frame follows the window", () => {
@@ -146,7 +146,7 @@ describe("P-13 the frame follows the window", () => {
     render();
     await settle();
     expectNotMaximised();
-    expect(await logicalWindowSize()).toEqual({ width: 1144, height: 808 });
+    expect(await logicalWindowSize()).toEqual({ width: 1140, height: 804 });
   });
 
   it("resizes from a left press on a grip only", async () => {
@@ -164,20 +164,20 @@ describe("P-13 the frame follows the window", () => {
   it("makes the dead zone swallow presses: nothing resizes or moves, no menu opens, the default is cancelled, the mixer sees nothing", async () => {
     render();
     await settle();
-    // (300, 4) is in the margin and in no grip: the geometry says so ...
-    expect(gripAt(gripRects(1152, 816), 300, 4)).toBeNull();
-    const area = mixerArea(1152, 816, false);
-    expect(300 < area.x || 300 >= area.x + area.width || 4 < area.y || 4 >= area.y + area.height).toBe(true);
+    // (300, 2) is in the margin and in no grip: the geometry says so ...
+    expect(gripAt(gripRects(1144, 808), 300, 2)).toBeNull();
+    const area = mixerArea(1144, 808, false);
+    expect(300 < area.x || 300 >= area.x + area.width || 2 < area.y || 2 >= area.y + area.height).toBe(true);
     // ... and a press there does nothing.
     const seen: string[] = [];
     const inside = q("#inside")!;
     for (const t of ["pointerdown", "mousedown", "mouseup", "click", "contextmenu"]) inside.addEventListener(t, () => seen.push(t));
     const dead = q("[data-deadzone]")!;
     for (const button of [0, 2]) {
-      expect(press(dead, "pointerdown", { button, clientX: 300, clientY: 4 }).defaultPrevented, `pointerdown ${button}`).toBe(true);
-      expect(press(dead, "mousedown", { button, clientX: 300, clientY: 4 }).defaultPrevented, `mousedown ${button}`).toBe(true);
+      expect(press(dead, "pointerdown", { button, clientX: 300, clientY: 2 }).defaultPrevented, `pointerdown ${button}`).toBe(true);
+      expect(press(dead, "mousedown", { button, clientX: 300, clientY: 2 }).defaultPrevented, `mousedown ${button}`).toBe(true);
     }
-    expect(press(dead, "contextmenu", { button: 2, clientX: 300, clientY: 4 }).defaultPrevented, "the engine's own menu").toBe(true);
+    expect(press(dead, "contextmenu", { button: 2, clientX: 300, clientY: 2 }).defaultPrevented, "the engine's own menu").toBe(true);
     expect(shell.startResizeDragging).not.toHaveBeenCalled();
     expect(shell.startDragging).not.toHaveBeenCalled();
     expect(ui.menu).toBeNull();
@@ -206,7 +206,7 @@ describe("P-13 the frame follows the window", () => {
 
     await shellSays(true);
     expectMaximised();
-    expect(await logicalWindowSize()).toEqual({ width: 1152, height: 816 });
+    expect(await logicalWindowSize()).toEqual({ width: 1144, height: 808 });
     expect(events).toEqual([{ left: "0px", grips: 0 }]);
 
     // The watcher is told again with no change (any resize while maximised): no new event.
@@ -215,10 +215,10 @@ describe("P-13 the frame follows the window", () => {
 
     await shellSays(false);
     expectNotMaximised();
-    expect(await logicalWindowSize()).toEqual({ width: 1144, height: 808 });
+    expect(await logicalWindowSize()).toEqual({ width: 1140, height: 804 });
     expect(events).toEqual([
       { left: "0px", grips: 0 },
-      { left: "8px", grips: 12 },
+      { left: "4px", grips: 12 },
     ]);
     window.removeEventListener("resize", record);
   });
@@ -231,7 +231,7 @@ describe("P-13 the frame follows the window", () => {
     expect(q("[data-deadzone]")).toBeNull();
     const root = q(".zoomroot")!;
     expect([root.style.left, root.style.top]).toEqual(["0px", "0px"]);
-    expect(clipOf(1152, 816)).toEqual({ x: 0, y: 0, width: 1152, height: 816 });
-    expect(await logicalWindowSize()).toEqual({ width: 1152, height: 816 });
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
+    expect(await logicalWindowSize()).toEqual({ width: 1144, height: 808 });
   });
 });

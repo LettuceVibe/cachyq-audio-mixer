@@ -4,7 +4,7 @@
  *  `setMoveHandle` wrapper sends only changes (chapter 60 §5.3).
  *
  *  The top bar and the rack are mounted in the frame's mixer layer (the page's
- *  inner size 1152 × 816) against a fake window module that records *every*
+ *  inner size 1144 × 808) against a fake window module that records *every*
  *  call to `setMoveHandle` (the component must not call it for a repeated
  *  value either), with `IS_TAURI` switchable and `document.hasFocus` faked.
  *
@@ -63,8 +63,8 @@ beforeEach(() => {
   hidden = false;
   vi.spyOn(document, "hasFocus").mockImplementation(() => fake.focused);
   Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
-  Object.defineProperty(window, "innerWidth", { value: 1152, configurable: true, writable: true });
-  Object.defineProperty(window, "innerHeight", { value: 816, configurable: true, writable: true });
+  Object.defineProperty(window, "innerWidth", { value: 1144, configurable: true, writable: true });
+  Object.defineProperty(window, "innerHeight", { value: 808, configurable: true, writable: true });
   ui.menu = null;
   ui.colorsOpen = false;
   ui.eqStrip = null;
