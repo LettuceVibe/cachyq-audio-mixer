@@ -4,10 +4,11 @@
    *  - `card` (full layout): the name row with its tools and right-click
    *    menu, then the device menu, which carries the column's `data-faders`;
    *  - `tab` (Mini rows): the row tab hanging from the card's top edge, with
-   *    the badge and the name; it renames, opens the column's menu and is the
-   *    row's only drag handle (`data-grip`);
+   *    the badge, the name and the tools (reset, minimise: owner request,
+   *    2026-11-10); it renames, opens the column's menu and is the row's only
+   *    drag handle (`data-grip`), except where a tool is;
    *  - `line` (Mini rows): the header part of the title line, the device menu
-   *    then the tools (reset, minimise). */
+   *    alone, `--row-title-w` wide. */
   import { tick } from "svelte";
   import { mixer } from "../lib/state/mixer.svelte";
   import { openMenu, type MenuItem } from "../lib/state/ui.svelte";
@@ -99,21 +100,39 @@
   }
 
   const keep = (e: Event) => e.stopPropagation();
+  /** A right-click on a tool opens no menu, neither the row's nor the group's
+   *  (chapter 50 §3.4): the default is prevented and the event stopped. */
+  const nomenu = (e: Event) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
 </script>
 
-{#snippet tools()}
-  <span class="tools">
+{#snippet tools(onrow = false)}
+  <span class="tools" class:onrow>
     {#if onreset}
       <button
         class="reset"
         class:armed
         title={armed ? "Click again to reset this strip" : "Reset this strip"}
         onclick={onresetclick}
-        ondblclick={keep}>{armed ? "SURE?" : "↺"}</button
+        ondblclick={keep}
+        oncontextmenu={onrow ? nomenu : undefined}>{armed ? "SURE?" : "↺"}</button
       >
     {/if}
-    <button class="minimise" title="Minimize" aria-label="Minimize {label}" onclick={minimise} ondblclick={keep}>
-      <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg>
+    <button
+      class="minimise"
+      title="Minimize"
+      aria-label="Minimize {label}"
+      onclick={minimise}
+      ondblclick={keep}
+      oncontextmenu={onrow ? nomenu : undefined}
+    >
+      {#if onrow}
+        <svg viewBox="0 0 9 9" aria-hidden="true"><path d="M1 4.5h7" /></svg>
+      {:else}
+        <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg>
+      {/if}
     </button>
   </span>
 {/snippet}
@@ -134,7 +153,8 @@
 {#if part === "tab"}
   <!-- The row tab (chapter 50 §3.4): the name in every respect, and the row's
        only drag handle. It is not a control, so the reorder helper lets a
-       press on it pick the row up; the rename field inside is an input. -->
+       press on it pick the row up; the rename field inside is an input, and
+       the tools after the name are buttons, which never start a drag. -->
   <div
     class="name rowtab"
     class:editing
@@ -150,12 +170,12 @@
     {:else}
       {#if badge}<span class="tabbadge">{badge}</span>{/if}
       <span class="tablabel">{label}</span>
+      {@render tools(true)}
     {/if}
   </div>
 {:else if part === "line"}
   <div class="header inline">
     <div class="device"><DeviceMenu {target} /></div>
-    {@render tools()}
   </div>
 {:else}
   <div class="header">
@@ -181,12 +201,12 @@
     gap: 5px;
     min-width: 0;
   }
-  /* Mini rows: the title line's header part, at a fixed width so that what
-     follows it lines up from row to row (chapter 50 §3.4). */
+  /* Mini rows: the title line's header part, the device menu alone, at a
+     fixed width so that what follows it lines up from row to row (chapter 50
+     §3.4). */
   .header.inline {
     flex-direction: row;
     align-items: center;
-    gap: var(--mini-gap);
     width: var(--row-title-w);
     flex: none;
   }
@@ -228,9 +248,6 @@
     margin-left: auto;
     align-self: center;
     flex: none;
-  }
-  .inline .tools {
-    margin-left: 0;
   }
   .reset {
     height: 16px;
@@ -279,6 +296,32 @@
     border-color: var(--border-0);
     color: var(--text-1);
   }
+  /* The tools on a Mini row's tab (chapter 50 §3.4): smaller, 13 px tall, 2 px
+     apart, vertically centred in the tab, with the ordinary pointer. */
+  .tools.onrow {
+    margin-left: 0;
+    gap: 2px;
+    flex: none;
+    cursor: default;
+  }
+  .onrow .reset {
+    height: 13px;
+    min-width: 16px;
+    padding: 0 3px;
+    font-size: 9px;
+    box-sizing: border-box;
+    cursor: pointer;
+  }
+  .onrow .minimise {
+    width: 13px;
+    height: 13px;
+    box-sizing: border-box;
+    cursor: pointer;
+  }
+  .onrow .minimise svg {
+    width: 9px;
+    height: 9px;
+  }
   .renamefield {
     flex: 1 1 auto;
     min-width: 0;
@@ -304,7 +347,7 @@
     box-sizing: border-box;
     height: var(--row-name-tab-h);
     min-width: 24px;
-    max-width: var(--row-head-w);
+    max-width: var(--row-tab-max-w);
     padding: 0 6px;
     background: var(--bg-3);
     border: 1px solid var(--border-0);
@@ -344,7 +387,7 @@
     align-self: flex-start;
     box-sizing: border-box;
     width: var(--row-head-w);
-    height: 12px;
+    height: var(--row-name-tab-h);
     padding: 0 4px;
     font-size: 10px;
     font-weight: 600;

@@ -73,11 +73,11 @@
   <FoldedColumn label={strip.label} offline={!strip.online} onrestore={() => mixer.setFolded({ strip: strip.id }, false)} />
 {:else if mixer.miniMode}
   <div class="strip row input" class:offline={!strip.online} use:cssVars={vars}>
-    <ColumnHeader {target} label={strip.label} part="tab" more={nameMenu} />
+    <ColumnHeader {target} label={strip.label} part="tab" onreset={() => void mixer.resetStrip(strip.id)} more={nameMenu} />
     <div class="rowbody" data-faders>
       <div class="fadercol">
         <div class="titleline">
-          <ColumnHeader {target} label={strip.label} part="line" onreset={() => void mixer.resetStrip(strip.id)} />
+          <ColumnHeader {target} label={strip.label} part="line" />
           <div class="rowbtns">
             {#each pairOrder as b (b)}{@render route(b)}{/each}
             {@render muteSolo()}
