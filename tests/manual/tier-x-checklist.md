@@ -341,9 +341,17 @@ available), not maximised:
 1. Look at the window's edge. Look for: the desktop shows through an 8 px
    margin on every side of the mixer.
 2. Hover, then drag, in the margin just outside the mixer at each of the four
-   corners and at the centre of each side. Look for: the matching resize
-   cursor, and the window resizes; the corner grips reach 32 px along each
-   side.
+   corners and at the centre of each side. Look for: a single-headed resize
+   arrow that points into the window, towards the mixer (down at the top,
+   up at the bottom, right at the left side, left at the right side,
+   diagonally inwards at each corner; never a double-headed "enlarge"
+   arrow), and the window resizes; the corner grips reach 32 px along each
+   side. If the cursor theme draws any grip's cursor double-headed or
+   pointing outwards, write down for each such grip its name (`North` …),
+   the CSS cursor it has (chapter 50 §5.13), what was drawn, and the cursor
+   theme (System Settings → Colors & Themes → Cursors) with its version,
+   and report it to the owner for the spec to revisit; the check does not
+   pass until then.
 3. Press and drag on the mixer's outermost pixel row and column, at each
    corner, at the centre of each side and elsewhere along each edge, the top
    bar included. Look for: nothing resizes and no resize cursor appears over
