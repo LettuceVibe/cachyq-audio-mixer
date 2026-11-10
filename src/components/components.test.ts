@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-/** Chapter 90 P-01, P-02, P-07, P-09, P-10 and P-11: rules that live in the
- *  components (chapter 10; chapter 50 §5). The components are mounted with
- *  the shared mixer store filled by hand and its commands spied on.
+/** Chapter 90 P-01, P-02, P-07, P-09, P-10, P-11, P-16 and P-17: rules that
+ *  live in the components (chapter 10; chapter 50 §3, §5). The components are
+ *  mounted with the shared mixer store filled by hand and its commands spied
+ *  on. (P-12 to P-15 are in utils/grips.test.ts and window.test.ts.)
  *
  *  DOM contract these tests rely on (B4 keeps it or updates the tests):
  *  - right-click menus go through `openMenu` (ui.menu), rendered by ContextMenu;
@@ -12,9 +13,12 @@
  *    or `role="option"` entries;
  *  - the profile menu opens from its first button; each profile's pencil is a
  *    button labelled `Rename <name>`, and an invalid name field has
- *    `aria-invalid="true"`. */
+ *    `aria-invalid="true"`;
+ *  - the device menu's trigger is a button with `aria-haspopup`, a direct
+ *    child of the menu's outermost element; a full-layout header is
+ *    `.header`, a Mini row's title line `.titleline`. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { flushSync, mount, unmount, type Component } from "svelte";
+import { flushSync, mount, tick, unmount, type Component } from "svelte";
 import type { BusId } from "../lib/types";
 import { appState, bus, clone, defaultGate } from "../test/fixtures";
 import { mixer } from "../lib/state/mixer.svelte";
@@ -26,6 +30,7 @@ import DynamicsPanel from "./DynamicsPanel.svelte";
 import ColorsPanel from "./ColorsPanel.svelte";
 import InputStrip from "./InputStrip.svelte";
 import ProfileMenu from "./ProfileMenu.svelte";
+import StripRack from "./StripRack.svelte";
 
 const mounted: Array<Record<string, unknown>> = [];
 
@@ -284,7 +289,7 @@ describe("P-11 GATE knob: double-click versus Reset", () => {
   });
 });
 
-describe("P-12 a knob press leaves the mouse events of the press alone", () => {
+describe("Knob press keeps the press's mouse events (build regression)", () => {
   /** Cancelling `pointerdown` makes the browser suppress the press's own
    *  mousemove and mouseup (Pointer Events: compatibility mouse events), which
    *  are all a turn listens to (chapter 50 §5.4). The knob cancels the mouse
@@ -311,5 +316,212 @@ describe("P-12 a knob press leaves the mouse events of the press alone", () => {
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 50, clientY: 40 }));
     flushSync();
     expect(spy.mock.calls.length, "after release, movement no longer turns it").toBe(calls);
+  });
+});
+
+// ---- picking columns up (chapter 50 §3.4, §3.7, §5.12) ---------------------------
+
+type Box = { left?: number; top: number; width?: number; height: number };
+
+/** jsdom has no layout: give the elements the helper measures their rectangles. */
+function stubRects(rects: Map<Element, Box>) {
+  vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    const r = rects.get(this);
+    const left = r?.left ?? 0;
+    const top = r?.top ?? 0;
+    const width = r?.width ?? 0;
+    const height = r?.height ?? 0;
+    return { left, top, width, height, x: left, y: top, right: left + width, bottom: top + height, toJSON: () => ({}) } as DOMRect;
+  });
+}
+const pointer = (el: EventTarget, type: string, x: number, y: number) => {
+  el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y }));
+  flushSync();
+};
+/** Hovers at (x, y) on `target`: does its column get the grab cursor? */
+function grabbableAt(col: HTMLElement, target: Element, x: number, y: number): boolean {
+  col.parentElement!.dispatchEvent(new MouseEvent("pointerleave"));
+  pointer(target, "pointermove", x, y);
+  return col.classList.contains("grabbable");
+}
+/** Presses on `target` at (x, y) and moves 6 px (down, or right): is the column lifted? */
+async function liftedBy(col: HTMLElement, target: Element, x: number, y: number, down: boolean): Promise<{ lifted: boolean; transform: string }> {
+  const [tx, ty] = down ? [x, y + 6] : [x + 6, y];
+  pointer(target, "pointerdown", x, y);
+  pointer(window, "pointermove", tx, ty);
+  const result = { lifted: col.classList.contains("reorder-lifted"), transform: col.style.transform };
+  pointer(window, "pointerup", tx, ty);
+  // Let a drop settle before the next press.
+  await vi.advanceTimersByTimeAsync(400);
+  return result;
+}
+const columns = () => [...document.querySelectorAll<HTMLElement>(".striprow > .strip")];
+const columnNamed = (name: string) =>
+  must(
+    columns().find((c) => [...c.querySelectorAll(".name")].some((n) => n.textContent?.includes(name))),
+    `column ${name}`,
+  );
+
+describe("P-16 full layout: a column is picked up only by its name line", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("starts a drag above the device menu only, for every kind of column", async () => {
+    mixer.miniMode = false;
+    mixer.order = { ...mixer.order, foldedStrips: [3] };
+    render(StripRack, {});
+    // An input column, a bus column and a mini virtual strip.
+    const cols = [columnNamed("Mic"), columnNamed("Speakers"), columnNamed("Music")];
+    // Card top 0, name row 8–26, device menu 31–53 (the fader zone, from 63, is not measured).
+    const rects = new Map<Element, Box>();
+    columns().forEach((c, i) => rects.set(c, { left: i * 130, top: 0, width: 118, height: 400 }));
+    for (const col of cols) {
+      const left = rects.get(col)!.left!;
+      rects.set(must(col.querySelector(".name"), "name"), { left: left + 8, top: 8, width: 80, height: 18 });
+      const faders = col.querySelectorAll("[data-faders]");
+      expect(faders, "one data-faders element").toHaveLength(1);
+      rects.set(faders[0]!, { left: left + 8, top: 31, width: 102, height: 22 });
+    }
+    stubRects(rects);
+
+    for (const col of cols) {
+      const left = rects.get(col)!.left!;
+      const faders = col.querySelector<HTMLElement>("[data-faders]")!;
+      const trigger = must(col.querySelector<HTMLButtonElement>("button[aria-haspopup]"), "device menu trigger");
+      expect(trigger.parentElement, "data-faders is on the device menu's outermost element").toBe(faders);
+      expect(faders.parentElement!.closest("[data-faders]"), "and on nothing around it").toBeNull();
+      expect(col.querySelector("[data-grip]"), "no grip in the full layout").toBeNull();
+
+      const name = col.querySelector(".name")!;
+      const header = must(col.querySelector(".header"), "header");
+      // The name, and the bare surface between the name row and the menu.
+      expect(grabbableAt(col, name, left + 20, 15)).toBe(true);
+      expect((await liftedBy(col, name, left + 20, 15, false)).lifted).toBe(true);
+      expect(grabbableAt(col, header, left + 60, 28)).toBe(true);
+      expect((await liftedBy(col, header, left + 60, 28, false)).lifted).toBe(true);
+      // Between the menu and the fader zone, and in the side padding beside the menu.
+      expect(grabbableAt(col, col, left + 60, 58)).toBe(false);
+      expect((await liftedBy(col, col, left + 60, 58, false)).lifted).toBe(false);
+      expect(grabbableAt(col, col, left + 4, 40)).toBe(false);
+      expect((await liftedBy(col, col, left + 4, 40, false)).lifted).toBe(false);
+      // The trigger opens the menu and drags nothing.
+      expect((await liftedBy(col, trigger, left + 40, 40, false)).lifted).toBe(false);
+      fire(trigger, "click");
+      expect(col.querySelector('[role="listbox"]'), "the device menu opens").not.toBeNull();
+      key(window, "Escape");
+    }
+
+    const folded = must(document.querySelector<HTMLElement>(".striprow > .strip.folded"), "minimised column");
+    rects.set(folded, { left: 900, top: 0, width: 24, height: 400 });
+    expect((await liftedBy(folded, folded, 910, 300, false)).lifted).toBe(true);
+  });
+});
+
+describe("P-17 Mini layout: a row is picked up only by its row tab", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** Rows laid out top to bottom, 100 px apart. Each is drawn as the first
+   *  row of a group: the rack's 18 px padding, then the 12 px tab, then the
+   *  row body. */
+  function layOut(rows: HTMLElement[]): Map<Element, Box> {
+    const rects = new Map<Element, Box>();
+    rows.forEach((row, i) => {
+      const top = i * 100;
+      rects.set(row, { left: 0, top, width: 800, height: row.classList.contains("folded") ? 26 : 96 });
+      const tab = row.querySelector("[data-grip]");
+      if (tab) rects.set(tab, { left: 8, top: top + 18, width: 60, height: 12 });
+      const body = row.querySelector("[data-faders]");
+      if (body) rects.set(body, { left: 8, top: top + 34, width: 784, height: 58 });
+    });
+    stubRects(rects);
+    return rects;
+  }
+
+  it("marks the tab, lifts the row by it only, and gives it the name's roles", async () => {
+    const setLabel = vi.spyOn(mixer, "setLabel").mockImplementation(() => {});
+    mixer.miniMode = true;
+    mixer.order = { ...mixer.order, foldedStrips: [3] };
+    render(StripRack, {});
+    const virtual = must(document.querySelector('[data-group="virtual"] .striprow'), "virtual group");
+    const buses = must(document.querySelector('[data-group="buses"] .striprow'), "buses group");
+    const input = virtual.firstElementChild as HTMLElement;
+    const bus = buses.firstElementChild as HTMLElement;
+    const folded = must(virtual.querySelector<HTMLElement>(".strip.folded"), "minimised row");
+    const rects = layOut([...virtual.children, ...buses.children] as HTMLElement[]);
+
+    for (const [row, name, badge] of [
+      [input, "Music", null],
+      [bus, "Speakers", "A1"],
+    ] as const) {
+      const grips = row.querySelectorAll("[data-grip]");
+      expect(grips, `${name}: one data-grip element`).toHaveLength(1);
+      const tab = grips[0] as HTMLElement;
+      expect(tab.classList.contains("name"), "the tab carries the class name").toBe(true);
+      expect(row.querySelectorAll(".name"), "nothing else is the name").toHaveLength(1);
+      const body = row.querySelectorAll("[data-faders]");
+      expect(body, "one data-faders element").toHaveLength(1);
+      expect(body[0]!.parentElement, "the row body").toBe(row);
+      expect(body[0]!.contains(tab)).toBe(false);
+      expect(tab.textContent).toContain(name);
+      if (badge) expect(tab.textContent?.trim().startsWith(badge), "the badge comes first").toBe(true);
+      const rest = row.cloneNode(true) as HTMLElement;
+      rest.querySelector("[data-grip]")!.remove();
+      expect(rest.textContent, "no other part holds the name").not.toContain(name);
+      if (badge) expect(rest.textContent, "no other part holds the badge").not.toContain(badge);
+
+      const top = rects.get(row)!.top;
+      const titleline = must(row.querySelector(".titleline"), "title line");
+      // The title line's bare surface, the space right of the tab, and the rack's padding above it.
+      const misses: Array<[Element, number, number]> = [
+        [titleline, 300, top + 40],
+        [row, 200, top + 24],
+        [row, 20, top + 8],
+      ];
+      for (const [target, x, y] of misses) {
+        expect(grabbableAt(row, target, x, y), `no grab cursor at ${x}, ${y - top}`).toBe(false);
+        expect((await liftedBy(row, target, x, y, true)).lifted, `no drag from ${x}, ${y - top}`).toBe(false);
+      }
+      // The tab.
+      expect(grabbableAt(row, tab, 20, top + 24)).toBe(true);
+      const byTab = await liftedBy(row, tab, 20, top + 24, true);
+      expect(byTab.lifted).toBe(true);
+      expect(byTab.transform).toMatch(/^translateY\(/);
+    }
+
+    // Double-click: the rename field opens inside the tab, text selected; Enter renames.
+    const tab = input.querySelector<HTMLElement>("[data-grip]")!;
+    fire(tab, "dblclick");
+    await tick();
+    await tick();
+    flushSync();
+    const field = must(tab.querySelector("input"), "rename field in the tab");
+    expect(field.value).toBe("Music");
+    expect(document.activeElement).toBe(field);
+    expect([field.selectionStart, field.selectionEnd]).toEqual([0, 5]);
+    expect(field.maxLength).toBe(32);
+    field.value = "Vocals";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    key(field, "Enter");
+    expect(setLabel).toHaveBeenCalledWith({ strip: 2 }, "Vocals");
+    expect(tab.querySelector("input")).toBeNull();
+
+    // Right-click: the column's own menu, from the tab; the bare row gives the group's menu.
+    fire(tab, "contextmenu", { clientX: 20, clientY: 24 });
+    expect(labels().slice(0, 2)).toEqual(["Rename…", "Minimize"]);
+    expect(ui.menu?.title).toBe("Music");
+    expect([ui.menu?.x, ui.menu?.y], "opened where the tab was pressed").toEqual([20, 24]);
+    ui.menu = null;
+    fire(input, "contextmenu", { clientX: 200, clientY: 24 });
+    expect(labels()).not.toContain("Rename…");
+
+    // A minimised row is dragged from anywhere on it.
+    const fTop = rects.get(folded)!.top;
+    expect((await liftedBy(folded, folded, 400, fTop + 10, true)).lifted).toBe(true);
+
+    // Groups are still dragged by their label (chapter 60 §7.6), though they hold grips.
+    const group = must(document.querySelector<HTMLElement>('[data-group="virtual"]'), "virtual group");
+    const label = must(group.querySelector(".grouplabel"), "group label");
+    expect((await liftedBy(group, label, 20, 5, true)).lifted).toBe(true);
   });
 });

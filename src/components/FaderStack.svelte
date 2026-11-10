@@ -1,7 +1,8 @@
 <script lang="ts">
   /** A stack of horizontal faders with their meters as tracks (chapter 50
    *  §3.2, §3.4): the strip's own, then one per app on a mini strip. It is
-   *  the column's fader zone. */
+   *  the column's fader zone; the `data-faders` marker is not here but on the
+   *  device menu (full layout) or the row body (Mini rows). */
   import { mixer, stripNode } from "../lib/state/mixer.svelte";
   import { formatGain } from "../lib/utils/fader";
   import type { Target } from "../lib/types";
@@ -25,7 +26,7 @@
   const appGain = (id: string) => (stripId === null ? 0 : (mixer.strip(stripId)?.appGains[id] ?? 0));
 </script>
 
-<div class="stack" data-faders>
+<div class="stack">
   <div class="labelrow"><span class="what">{title}</span><span class="val">{formatGain(gainDb)}</span></div>
   <Fader
     horizontal

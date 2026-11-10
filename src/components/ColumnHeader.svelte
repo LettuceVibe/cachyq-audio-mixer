@@ -1,6 +1,13 @@
 <script lang="ts">
-  /** A column's header (chapter 50 §4.2; chapter 10 §5.3): the name row with
-   *  its tools and right-click menu, then the device menu. */
+  /** A column's header (chapter 50 §3.4, §4.2; chapter 10 §5.3). It is drawn
+   *  as one of three parts:
+   *  - `card` (full layout): the name row with its tools and right-click
+   *    menu, then the device menu, which carries the column's `data-faders`;
+   *  - `tab` (Mini rows): the row tab hanging from the card's top edge, with
+   *    the badge and the name; it renames, opens the column's menu and is the
+   *    row's only drag handle (`data-grip`);
+   *  - `line` (Mini rows): the header part of the title line, the device menu
+   *    then the tools (reset, minimise). */
   import { tick } from "svelte";
   import { mixer } from "../lib/state/mixer.svelte";
   import { openMenu, type MenuItem } from "../lib/state/ui.svelte";
@@ -16,11 +23,11 @@
     /** Input columns have the two-click reset tool. */
     onreset?: () => void;
     /** Menu items after Rename… and Minimize. */
-    more: () => MenuItem[];
-    /** Laid out in a line (Mini rows). */
-    inline?: boolean;
+    more?: () => MenuItem[];
+    /** Which part to draw (see above). */
+    part?: "card" | "tab" | "line";
   }
-  let { target, label, badge, onreset, more, inline = false }: Props = $props();
+  let { target, label, badge, onreset, more = () => [], part = "card" }: Props = $props();
 
   const column = $derived("strip" in target ? { strip: target.strip } : { bus: target.bus });
 
@@ -31,6 +38,7 @@
   let field = $state<HTMLInputElement>();
 
   async function rename() {
+    if (editing) return;
     draft = label;
     editing = true;
     await tick();
@@ -93,42 +101,78 @@
   const keep = (e: Event) => e.stopPropagation();
 </script>
 
-<div class="header" class:inline>
-  <div class="namerow" {oncontextmenu} role="presentation">
-    {#if badge}<span class="badge">{badge}</span>{/if}
-    {#if editing}
-      <input
-        bind:this={field}
-        bind:value={draft}
-        class="renamefield"
-        maxlength="32"
-        spellcheck="false"
-        aria-label="Name"
-        onkeydown={onfieldkey}
-        onblur={commit}
-      />
-    {:else}
-      <span class="name" title="{label} — double-click to rename" role="heading" aria-level="3" ondblclick={rename}
-        >{label}</span
+{#snippet tools()}
+  <span class="tools">
+    {#if onreset}
+      <button
+        class="reset"
+        class:armed
+        title={armed ? "Click again to reset this strip" : "Reset this strip"}
+        onclick={onresetclick}
+        ondblclick={keep}>{armed ? "SURE?" : "↺"}</button
       >
-      <span class="tools">
-        {#if onreset}
-          <button
-            class="reset"
-            class:armed
-            title={armed ? "Click again to reset this strip" : "Reset this strip"}
-            onclick={onresetclick}
-            ondblclick={keep}>{armed ? "SURE?" : "↺"}</button
-          >
-        {/if}
-        <button class="minimise" title="Minimize" aria-label="Minimize {label}" onclick={minimise} ondblclick={keep}>
-          <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg>
-        </button>
-      </span>
+    {/if}
+    <button class="minimise" title="Minimize" aria-label="Minimize {label}" onclick={minimise} ondblclick={keep}>
+      <svg viewBox="0 0 10 10" aria-hidden="true"><path d="M1 5h8" /></svg>
+    </button>
+  </span>
+{/snippet}
+
+{#snippet renameField(cls: string)}
+  <input
+    bind:this={field}
+    bind:value={draft}
+    class={cls}
+    maxlength="32"
+    spellcheck="false"
+    aria-label="Name"
+    onkeydown={onfieldkey}
+    onblur={commit}
+  />
+{/snippet}
+
+{#if part === "tab"}
+  <!-- The row tab (chapter 50 §3.4): the name in every respect, and the row's
+       only drag handle. It is not a control, so the reorder helper lets a
+       press on it pick the row up; the rename field inside is an input. -->
+  <div
+    class="name rowtab"
+    class:editing
+    data-grip
+    title={editing ? undefined : `${label} — double-click to rename`}
+    role="heading"
+    aria-level="3"
+    {oncontextmenu}
+    ondblclick={rename}
+  >
+    {#if editing}
+      {@render renameField("tabfield")}
+    {:else}
+      {#if badge}<span class="tabbadge">{badge}</span>{/if}
+      <span class="tablabel">{label}</span>
     {/if}
   </div>
-  <div class="device"><DeviceMenu {target} /></div>
-</div>
+{:else if part === "line"}
+  <div class="header inline">
+    <div class="device"><DeviceMenu {target} /></div>
+    {@render tools()}
+  </div>
+{:else}
+  <div class="header">
+    <div class="namerow" {oncontextmenu} role="presentation">
+      {#if badge}<span class="badge">{badge}</span>{/if}
+      {#if editing}
+        {@render renameField("renamefield")}
+      {:else}
+        <span class="name" title="{label} — double-click to rename" role="heading" aria-level="3" ondblclick={rename}
+          >{label}</span
+        >
+        {@render tools()}
+      {/if}
+    </div>
+    <div class="device"><DeviceMenu {target} faders /></div>
+  </div>
+{/if}
 
 <style>
   .header {
@@ -137,6 +181,8 @@
     gap: 5px;
     min-width: 0;
   }
+  /* Mini rows: the title line's header part, at a fixed width so that what
+     follows it lines up from row to row (chapter 50 §3.4). */
   .header.inline {
     flex-direction: row;
     align-items: center;
@@ -150,10 +196,6 @@
     gap: 6px;
     height: 18px;
     min-width: 0;
-  }
-  .inline .namerow {
-    flex: 0 1 var(--row-head-w);
-    align-items: center;
   }
   .inline .device {
     flex: 1 1 0;
@@ -186,6 +228,9 @@
     margin-left: auto;
     align-self: center;
     flex: none;
+  }
+  .inline .tools {
+    margin-left: 0;
   }
   .reset {
     height: 16px;
@@ -241,6 +286,69 @@
     padding: 0 4px;
     font-size: 12px;
     font-weight: 600;
+    color: var(--text-1);
+    background: var(--bg-1);
+    border: 1px solid var(--accent);
+    border-radius: 2px;
+    outline: none;
+  }
+
+  /* The Mini row's own tab (chapter 50 §3.4): a small folder tab hanging from
+     the card's top edge, square where it hangs and rounded at its foot. */
+  .rowtab {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    align-self: flex-start;
+    box-sizing: border-box;
+    height: var(--row-name-tab-h);
+    min-width: 24px;
+    max-width: var(--row-head-w);
+    padding: 0 6px;
+    background: var(--bg-3);
+    border: 1px solid var(--border-0);
+    border-top: none;
+    border-radius: 0 0 4px 4px;
+    font-size: 10px;
+    line-height: 11px;
+    white-space: nowrap;
+    /* The name ellipsises itself; the rename field may cover the foot border. */
+    overflow: visible;
+  }
+  .rowtab.editing {
+    padding: 0;
+    /* The field is the full 132 px wide; the tab's side borders add to it. */
+    max-width: none;
+  }
+  .tabbadge {
+    flex: none;
+    font-family: var(--mono);
+    font-weight: 600;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+    color: var(--accent);
+  }
+  .tablabel {
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 11px;
+    color: var(--text-1);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .tabfield {
+    flex: none;
+    align-self: flex-start;
+    box-sizing: border-box;
+    width: var(--row-head-w);
+    height: 12px;
+    padding: 0 4px;
+    font-size: 10px;
+    font-weight: 600;
+    line-height: 10px;
     color: var(--text-1);
     background: var(--bg-1);
     border: 1px solid var(--accent);

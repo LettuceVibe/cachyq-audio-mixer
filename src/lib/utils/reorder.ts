@@ -65,6 +65,15 @@ function canGrab(item: HTMLElement, above: string | undefined, y: number): boole
   return inGrip(y, stop ? stop.getBoundingClientRect().top : null);
 }
 
+/** An item holding a `[data-grip]` element (a Mini row's tab) is picked up
+ *  only by a press on or inside that element, on top of every other rule
+ *  (chapter 60 §7.6). An item without one is unaffected, and so is an item
+ *  dragged by a `handle` (a group by its label), whose columns hold grips. */
+function onGrip(item: HTMLElement, target: Element): boolean {
+  const grip = item.querySelector("[data-grip]");
+  return !grip || grip.contains(target);
+}
+
 /** Class on the item under the pointer while it can be picked up there (for the grab cursor). */
 const GRABBABLE = "grabbable";
 
@@ -88,6 +97,7 @@ export function reorder(node: HTMLElement, options: ReorderOptions): { update(o:
     if (!opts.above || press || drag) return; // a press or drag has its own cursor
     if (!(e.target instanceof Element)) return setHot(null);
     const item = e.target.closest<HTMLElement>(opts.item);
+    if (item && !opts.handle && !onGrip(item, e.target)) return setHot(null);
     setHot(item && item.parentElement === node && !e.target.closest(CONTROLS) && canGrab(item, opts.above, e.clientY) ? item : null);
   }
 
@@ -219,6 +229,7 @@ export function reorder(node: HTMLElement, options: ReorderOptions): { update(o:
     if (opts.handle && !e.target.closest(opts.handle)) return;
     if (e.target.closest(CONTROLS)) return;
     if (!canGrab(item, opts.above, e.clientY)) return;
+    if (!opts.handle && !onGrip(item, e.target)) return;
     press = { item, id: e.pointerId, x: e.clientX, y: e.clientY };
     listen(true);
   }

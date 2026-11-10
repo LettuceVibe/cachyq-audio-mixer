@@ -56,19 +56,22 @@
   <FoldedColumn label={bus.label} badge={bus.id} offline={!bus.online} onrestore={() => mixer.setFolded({ bus: bus.id }, false)} />
 {:else if mixer.miniMode}
   <div class="strip row bus" class:offline={!bus.online} use:cssVars={vars}>
-    <div class="fadercol">
-      <div class="titleline">
-        <ColumnHeader {target} label={bus.label} badge={bus.id} inline more={() => busMenuFor(bus.id)} />
-        {@render mute(true)}
+    <ColumnHeader {target} label={bus.label} badge={bus.id} part="tab" more={() => busMenuFor(bus.id)} />
+    <div class="rowbody" data-faders>
+      <div class="fadercol">
+        <div class="titleline">
+          <ColumnHeader {target} label={bus.label} part="line" />
+          {@render mute(true)}
+        </div>
+        <FaderStack {target} title="GAIN" gainDb={bus.gainDb} {meterKey} />
       </div>
-      <FaderStack {target} title="GAIN" gainDb={bus.gainDb} {meterKey} />
+      <div class="knobcol">{@render limiter()}</div>
     </div>
-    <div class="knobcol">{@render limiter()}</div>
   </div>
 {:else}
   <div class="strip card bus" class:offline={!bus.online} use:cssVars={vars}>
     <ColumnHeader {target} label={bus.label} badge={bus.id} more={() => busMenuFor(bus.id)} />
-    <div class="faderarea" data-faders>
+    <div class="faderarea">
       <Meter key={meterKey} />
       <Scale />
       <Fader value={bus.gainDb} onchange={(db) => mixer.setGain(target, db)} oncommit={() => mixer.endGainDrag(target)} />
@@ -156,16 +159,27 @@
     height: var(--row-btn-h);
   }
 
+  /* Laid out exactly like an input row (chapter 50 §3.4): row tab on top,
+     row body under it, no top padding, with a selector no stronger than one
+     class so the rack's first-row padding still wins. */
   .row {
     display: flex;
-    align-items: center;
-    gap: var(--mini-gap);
+    flex-direction: column;
+    gap: var(--btn-gap);
     flex: 1 0 auto;
-    padding: var(--btn-gap) 8px;
     background: var(--bg-2);
     border: 1px solid var(--border-0);
     border-radius: 4px;
     box-shadow: inset 0 1px 0 var(--hl-top);
+  }
+  :where(.row) {
+    padding: 0 8px var(--btn-gap);
+  }
+  .rowbody {
+    display: flex;
+    align-items: center;
+    gap: var(--mini-gap);
+    flex: 1 1 auto;
   }
   .fadercol {
     display: flex;

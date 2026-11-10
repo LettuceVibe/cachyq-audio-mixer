@@ -73,17 +73,20 @@
   <FoldedColumn label={strip.label} offline={!strip.online} onrestore={() => mixer.setFolded({ strip: strip.id }, false)} />
 {:else if mixer.miniMode}
   <div class="strip row input" class:offline={!strip.online} use:cssVars={vars}>
-    <div class="fadercol">
-      <div class="titleline">
-        <ColumnHeader {target} label={strip.label} inline onreset={() => void mixer.resetStrip(strip.id)} more={nameMenu} />
-        <div class="rowbtns">
-          {#each pairOrder as b (b)}{@render route(b)}{/each}
-          {@render muteSolo()}
+    <ColumnHeader {target} label={strip.label} part="tab" more={nameMenu} />
+    <div class="rowbody" data-faders>
+      <div class="fadercol">
+        <div class="titleline">
+          <ColumnHeader {target} label={strip.label} part="line" onreset={() => void mixer.resetStrip(strip.id)} />
+          <div class="rowbtns">
+            {#each pairOrder as b (b)}{@render route(b)}{/each}
+            {@render muteSolo()}
+          </div>
         </div>
+        <FaderStack {target} title={strip.mini ? "MAIN" : "GAIN"} gainDb={strip.gainDb} {meterKey} apps={strip.mini} />
       </div>
-      <FaderStack {target} title={strip.mini ? "MAIN" : "GAIN"} gainDb={strip.gainDb} {meterKey} apps={strip.mini} />
+      <div class="knobcol"><KnobRow {strip} mini /></div>
     </div>
-    <div class="knobcol"><KnobRow {strip} mini /></div>
   </div>
 {:else}
   <div class="strip card input" class:offline={!strip.online} use:cssVars={vars}>
@@ -91,7 +94,7 @@
     {#if strip.mini}
       <div class="ministack"><FaderStack {target} title="MAIN" gainDb={strip.gainDb} {meterKey} apps /></div>
     {:else}
-      <div class="faderarea" data-faders>
+      <div class="faderarea">
         <Meter key={meterKey} />
         <Scale />
         <Fader value={strip.gainDb} onchange={(db) => mixer.setGain(target, db)} oncommit={() => mixer.endGainDrag(target)} />
@@ -232,17 +235,28 @@
     color: var(--btn-solo-ink, #1a1002);
   }
 
-  /* Mini rows (chapter 50 §3.4). */
+  /* Mini rows (chapter 50 §3.4): the row tab on top, the row body under it.
+     No top padding, so the tab hangs from the card's edge; set with a selector
+     no stronger than one class, so the rack's padding on a group's first row
+     still wins (chapter 60 §6.1). */
   .row {
     display: flex;
-    align-items: center;
-    gap: var(--mini-gap);
+    flex-direction: column;
+    gap: var(--btn-gap);
     flex: 1 0 auto;
-    padding: var(--btn-gap) 8px;
     background: var(--bg-2);
     border: 1px solid var(--border-0);
     border-radius: 4px;
     box-shadow: inset 0 1px 0 var(--hl-top);
+  }
+  :where(.row) {
+    padding: 0 8px var(--btn-gap);
+  }
+  .rowbody {
+    display: flex;
+    align-items: center;
+    gap: var(--mini-gap);
+    flex: 1 1 auto;
   }
   .fadercol {
     display: flex;

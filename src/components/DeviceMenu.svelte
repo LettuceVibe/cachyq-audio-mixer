@@ -3,14 +3,16 @@
    *  hardware strip and an A bus choose a device; a virtual strip and a B bus
    *  show the apps that could play or record there. Which list a column gets
    *  follows its kind only. Picking leaves the list open; the trigger, a
-   *  press outside or Escape closes it. */
+   *  press outside or Escape closes it. In the full layout its root carries
+   *  the column's `data-faders` marker (chapter 50 §3.7), so the column is
+   *  picked up only above the menu's top edge. */
   import { busNode, mixer, stripNode } from "../lib/state/mixer.svelte";
   import { kindOf } from "../lib/utils/buses";
   import { applyPlacement } from "../lib/utils/placeMenu";
   import { appMenu } from "../lib/utils/streams";
   import type { StreamKind, Target } from "../lib/types";
 
-  let { target }: { target: Target } = $props();
+  let { target, faders = false }: { target: Target; faders?: boolean } = $props();
 
   interface Option {
     key: string;
@@ -84,7 +86,7 @@
 
 <svelte:window onpointerdown={onWindowPointerDown} onkeydown={onWindowKeydown} />
 
-<div class="devicemenu" bind:this={root}>
+<div class="devicemenu" data-faders={faders ? "" : undefined} bind:this={root}>
   <button
     bind:this={trigger}
     class="trigger"

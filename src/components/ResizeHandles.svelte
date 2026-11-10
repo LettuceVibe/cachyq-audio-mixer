@@ -1,29 +1,33 @@
 <script lang="ts">
-  /** Invisible edge/corner grips for the frameless window. Each asks the
-   *  compositor to start a resize (same mechanism the top bar uses to move),
-   *  and shows the matching resize cursor so the edges are discoverable.
-   *  Hidden while maximized, and outside Tauri (browser mock). */
-  import { onMount } from "svelte";
+  /** The frameless window's resize grips (chapter 50 §5.13): eight invisible
+   *  grips in a 3 px band at the window's outer edge, L-shaped at the corners
+   *  and over the middle third of each side. A left press on one asks the
+   *  compositor to start a resize from that edge. Mounted outside the zoom
+   *  root, so they are in real window px whatever the UI zoom. Not rendered
+   *  while the window is maximised, nor outside the desktop shell. */
   import { IS_TAURI } from "../lib/ipc";
+  import { gripRects } from "../lib/utils/grips";
   import { startResizeDragging, watchMaximized, type ResizeEdge } from "../lib/window";
 
   let maximized = $state(false);
-  onMount(() => {
-    let stop: (() => void) | undefined;
-    void watchMaximized((m) => (maximized = m)).then((s) => (stop = s));
-    return () => stop?.();
+  $effect(() => {
+    let stop: (() => void) | null = null;
+    let gone = false;
+    void watchMaximized((m) => (maximized = m)).then((s) => (gone ? s() : (stop = s)));
+    return () => {
+      gone = true;
+      stop?.();
+    };
   });
 
-  const GRIPS: { edge: ResizeEdge; cls: string }[] = [
-    { edge: "North", cls: "n" },
-    { edge: "South", cls: "s" },
-    { edge: "East", cls: "e" },
-    { edge: "West", cls: "w" },
-    { edge: "NorthEast", cls: "ne" },
-    { edge: "NorthWest", cls: "nw" },
-    { edge: "SouthEast", cls: "se" },
-    { edge: "SouthWest", cls: "sw" },
-  ];
+  let width = $state(typeof window === "undefined" ? 0 : window.innerWidth);
+  let height = $state(typeof window === "undefined" ? 0 : window.innerHeight);
+  const grips = $derived(gripRects(width, height));
+
+  function onresize() {
+    width = window.innerWidth;
+    height = window.innerHeight;
+  }
 
   function onmousedown(e: MouseEvent, edge: ResizeEdge) {
     if (e.button !== 0) return;
@@ -33,72 +37,31 @@
   }
 </script>
 
+<svelte:window {onresize} />
+
 {#if IS_TAURI && !maximized}
-  {#each GRIPS as g (g.edge)}
-    <!-- svelte-ignore a11y_no_static_element_interactions -- pointer-only window chrome -->
-    <div class="grip {g.cls}" data-no-drag onmousedown={(e) => onmousedown(e, g.edge)}></div>
+  {#each grips as g (g.edge)}
+    {#each g.rects as r, i (i)}
+      <!-- svelte-ignore a11y_no_static_element_interactions -- pointer-only window chrome -->
+      <div
+        class="grip"
+        data-edge={g.edge}
+        data-no-drag
+        style:left="{r.x}px"
+        style:top="{r.y}px"
+        style:width="{r.width}px"
+        style:height="{r.height}px"
+        style:cursor={g.cursor}
+        onmousedown={(e) => onmousedown(e, g.edge)}
+      ></div>
+    {/each}
   {/each}
 {/if}
 
 <style>
   .grip {
     position: fixed;
-    z-index: 1000; /* above panels and menus: the window edge always resizes */
-    /* Outside the scaled .zoomroot: real window px whatever the UI zoom. */
-    --edge: 6px;
-    --corner: 12px;
-  }
-  .n,
-  .s {
-    left: var(--corner);
-    right: var(--corner);
-    height: var(--edge);
-    cursor: ns-resize;
-  }
-  .n {
-    top: 0;
-  }
-  .s {
-    bottom: 0;
-  }
-  .e,
-  .w {
-    top: var(--corner);
-    bottom: var(--corner);
-    width: var(--edge);
-    cursor: ew-resize;
-  }
-  .e {
-    right: 0;
-  }
-  .w {
-    left: 0;
-  }
-  .ne,
-  .nw,
-  .se,
-  .sw {
-    width: var(--corner);
-    height: var(--corner);
-  }
-  .nw {
-    top: 0;
-    left: 0;
-    cursor: nwse-resize;
-  }
-  .se {
-    bottom: 0;
-    right: 0;
-    cursor: nwse-resize;
-  }
-  .ne {
-    top: 0;
-    right: 0;
-    cursor: nesw-resize;
-  }
-  .sw {
-    bottom: 0;
-    left: 0;
-    cursor: nesw-resize;
+    /* Above panels and menus: the window's edge always resizes. */
+    z-index: 1000;
   }
 </style>
