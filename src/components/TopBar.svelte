@@ -2,10 +2,18 @@
   /** The top bar (chapter 50 §4.1, §5.13): wordmark, profile chip, settings
    *  and the window buttons. Every left press on its bare surface moves the
    *  window, whatever its click count: the bar has no double-click action.
-   *  The maximise button shows the window's state as the watcher reports it. */
+   *  The maximise button shows the window's state as the watcher reports it.
+   *
+   *  The move is started by the shell's own press handler (Linux), which the
+   *  page prepares by keeping the "pointer is over the window-move handle"
+   *  flag current (`setMoveHandle`, below). `startWindowDrag` and its retries
+   *  below are the fallback for a press the shell did not take. */
   import { APP } from "../lib/product";
+  import { IS_TAURI } from "../lib/ipc";
+  import { ui } from "../lib/state/ui.svelte";
   import { DragStarter } from "../lib/utils/dragStart";
-  import { closeWindow, minimizeWindow, startWindowDrag, toggleMaximize, watchMaximized } from "../lib/window";
+  import { bringsOverlay, onBareBar, OVERLAY_SELECTOR } from "../lib/utils/moveHandle";
+  import { closeWindow, minimizeWindow, setMoveHandle, startWindowDrag, toggleMaximize, watchMaximized } from "../lib/window";
   import ProfileMenu from "./ProfileMenu.svelte";
   import SettingsMenu from "./SettingsMenu.svelte";
 
@@ -30,16 +38,75 @@
     if (t?.closest("button, input, textarea, select, a, [data-no-drag]")) return;
     drag.press();
   }
-  const onpointermove = (e: PointerEvent) => drag.move(e.buttons);
+
+  // ---- the move-handle flag (chapter 50 §5.13) ------------------------------
+  let bar = $state<HTMLElement>();
+
+  const panelOpen = () => ui.menu !== null || ui.eqStrip !== null || ui.dynStrip !== null || ui.colorStrip !== null || ui.colorsOpen;
+  const overlayOpen = () => panelOpen() || document.querySelector(OVERLAY_SELECTOR) !== null;
+
+  /** The value last handed to `setMoveHandle`: only changes are passed on. */
+  let flag = false;
+  function put(over: boolean) {
+    if (!IS_TAURI || over === flag) return;
+    flag = over;
+    setMoveHandle(over);
+  }
+  /** Worked out on every pointer movement, from the element under the pointer,
+   *  so the shell knows before the press. */
+  function track(e: Event) {
+    put(onBareBar(e.target, bar) && !overlayOpen() && document.hasFocus() && !document.hidden);
+  }
+  /** Cleared at once, without waiting for a movement. */
+  const clear = () => put(false);
+
+  const onpointermove = (e: PointerEvent) => {
+    track(e);
+    drag.move(e.buttons);
+  };
   const onrelease = () => drag.end();
+  const onblur = () => {
+    clear();
+    onrelease();
+  };
+  // Leaving the window: the document's pointer-leave, or a pointer-out with no
+  // element it went to.
+  const onpointerout = (e: PointerEvent) => {
+    if (e.relatedTarget === null) clear();
+  };
+
+  // A menu or panel opening over the bar clears the flag; closing one leaves
+  // it cleared until the next movement works it out again.
+  $effect(() => {
+    if (panelOpen()) clear();
+  });
+  $effect(() => {
+    if (!IS_TAURI) return;
+    const watch = new MutationObserver((records) => {
+      for (const r of records) {
+        for (const n of r.addedNodes) if (bringsOverlay(n)) return clear();
+      }
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    const onleave = () => clear();
+    const onvisibility = () => document.hidden && clear();
+    document.documentElement.addEventListener("pointerleave", onleave);
+    document.addEventListener("visibilitychange", onvisibility);
+    return () => {
+      watch.disconnect();
+      document.documentElement.removeEventListener("pointerleave", onleave);
+      document.removeEventListener("visibilitychange", onvisibility);
+      clear();
+    };
+  });
 </script>
 
-<svelte:window {onpointermove} onpointerup={onrelease} onpointercancel={onrelease} onblur={onrelease} />
+<svelte:window {onpointermove} {onpointerout} onpointerup={onrelease} onpointercancel={onrelease} {onblur} />
 
 <!-- The bar's bare surface is the window's move handle; its controls are
      ordinary buttons. -->
 <!-- svelte-ignore a11y_no_static_element_interactions -->
-<header class="topbar" {onpointerdown}>
+<header class="topbar" bind:this={bar} {onpointerdown}>
   <div class="wordmark"><i></i>{APP.toUpperCase()}</div>
   <div class="profile"><ProfileMenu /></div>
   <SettingsMenu />

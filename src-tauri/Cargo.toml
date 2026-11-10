@@ -36,3 +36,11 @@ signal-hook = "0.3"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 
 [dev-dependencies]
+
+# The window-move press handler (chapter 30 §7.15) names the toolkit's Rust
+# bindings itself. Same versions as the ones Tauri resolves, so that the lock
+# file keeps one copy of each and the web view type is Tauri's; nothing beyond
+# the default API is needed (MIT; already in the binary through Tauri).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { version = "0.18", default-features = false }
+webkit2gtk = { version = "2", default-features = false }

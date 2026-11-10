@@ -450,6 +450,7 @@ dependencies = [
  "cachyq-engine",
  "cachyq-protocol",
  "env_logger",
+ "gtk",
  "ksni",
  "log",
  "serde",
@@ -459,6 +460,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "toml 0.8.23",
+ "webkit2gtk",
 ]
 
 [[package]]

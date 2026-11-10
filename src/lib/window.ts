@@ -1,5 +1,6 @@
 /** The frameless window's controls (chapter 60 §5.3; chapter 50 §5.13).
  *  Outside the shell they do nothing. */
+import { invoke } from "@tauri-apps/api/core";
 import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
 import { APP } from "./product";
 import { IS_TAURI } from "./ipc";
@@ -77,9 +78,31 @@ export function currentUiZoom(): number {
 
 // ---- the title bar's buttons and surface ----------------------------------------
 
-/** Asks the compositor to start moving the window. */
+/** Asks the compositor to start moving the window. This is the *fallback* of
+ *  the top-bar move: the shell's own press handler does the move when it can
+ *  (chapter 30 §7.15). */
 export async function startWindowDrag(): Promise<void> {
   if (IS_TAURI) await getCurrentWindow().startDragging();
+}
+
+/** The shell's command that stores the move-handle flag (chapter 30 §7.2). */
+export const MOVE_HANDLE_COMMAND = "set_window_move_handle";
+/** The value last sent; the shell's flag starts `false`. */
+let moveHandleSent = false;
+
+/** Tells the shell whether the pointer is over the top bar's bare surface
+ *  (chapter 50 §5.13). Fire-and-forget: returns at once, ignores the answer
+ *  and any error, never throws. Sends only when the value differs from the
+ *  last one sent, so a pointer sweeping across the bar costs two commands.
+ *  Does nothing outside the shell. */
+export function setMoveHandle(over: boolean): void {
+  if (!IS_TAURI || over === moveHandleSent) return;
+  moveHandleSent = over;
+  try {
+    invoke(MOVE_HANDLE_COMMAND, { over }).catch(() => undefined);
+  } catch {
+    // Nothing to do: the page's own move request still works.
+  }
 }
 export async function toggleMaximize(): Promise<void> {
   if (IS_TAURI) await getCurrentWindow().toggleMaximize();
