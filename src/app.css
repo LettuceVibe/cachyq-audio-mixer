@@ -96,7 +96,9 @@ html,
 body {
   margin: 0;
   overflow: hidden;
-  background: var(--bg-0);
+  /* Transparent (chapter 50 §1.6): the window is transparent, and only the
+     mixer layer paints --bg-0, so the outer margin shows the desktop. */
+  background: transparent;
   color: var(--text-1);
   font-family: var(--ui);
   font-size: 13px;

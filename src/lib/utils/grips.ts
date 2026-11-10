@@ -1,16 +1,22 @@
-/** Where the window's resize grips lie (chapter 50 §5.13): a 3 px band at the
- *  outer edge, L-shaped at the corners with 16 px arms, and over the middle
- *  third of each side (never shorter than 48 px). Everything else near the
- *  edge belongs to the content. A pure function of the page's inner size in
- *  CSS px, so it can be tested without a layout engine (chapter 90 P-12). */
+/** The outer margin and where the window's resize grips lie (chapter 50 §2,
+ *  §5.13). The window is transparent and the mixer is drawn inset by an 8 px
+ *  margin on every side; the grips lie in that margin and nowhere else, so no
+ *  press on the visible mixer ever resizes the window: L-shaped corners with
+ *  32 px arms and the middle third of each side (never shorter than 48 px).
+ *  The rest of the margin is a dead zone. Everything here is a pure function
+ *  of the page's inner size in CSS px, so it can be tested without a layout
+ *  engine (chapter 90 P-12). */
 import type { ResizeEdge } from "../window";
 
-/** Thickness of the band the grips lie in. */
-export const GRIP_BAND = 3;
-/** Length of each arm of a corner's L, measured from the corner. */
-export const GRIP_ARM = 16;
+/** Width of the outer margin M while the window is not maximised, inside the shell. */
+export const OUTER_MARGIN = 8;
+/** Length of each arm of a corner's L, measured from the window's corner. */
+export const GRIP_ARM = 32;
 /** The shortest a side grip may be. */
 export const GRIP_SIDE_MIN = 48;
+/** The mixer's own minimum size, and the window's (the mixer plus the margin on each side). */
+export const MIXER_MIN = { width: 320, height: 240 } as const;
+export const WINDOW_MIN = { width: MIXER_MIN.width + 2 * OUTER_MARGIN, height: MIXER_MIN.height + 2 * OUTER_MARGIN } as const;
 
 export interface GripRect {
   x: number;
@@ -28,21 +34,35 @@ export interface Grip {
 
 const rect = (x: number, y: number, width: number, height: number): GripRect => ({ x, y, width, height });
 
-/** The eight grips of a W × H window, as in the table of chapter 50 §5.13. */
+/** The margin in force: 8 px, or 0 while maximised and outside the shell
+ *  (chapter 50 §2). */
+export const marginFor = (maximized: boolean, inShell: boolean): number => (inShell && !maximized ? OUTER_MARGIN : 0);
+
+/** The mixer area of a W × H window with margin `m`: where the visible mixer is. */
+export function mixerAreaFor(W: number, H: number, m: number): GripRect {
+  return rect(m, m, Math.max(0, W - 2 * m), Math.max(0, H - 2 * m));
+}
+
+/** The mixer area of a W × H window, maximised or not, inside the shell. */
+export const mixerArea = (W: number, H: number, maximized: boolean): GripRect => mixerAreaFor(W, H, marginFor(maximized, true));
+
+/** The eight grips of a W × H window (not maximised, inside the shell), as in
+ *  the table of chapter 50 §5.13. The corners come first: in a window too
+ *  small for the minimum, where a corner and a side overlap, the corner wins. */
 export function gripRects(W: number, H: number): Grip[] {
-  const t = GRIP_BAND;
+  const m = OUTER_MARGIN;
   const a = GRIP_ARM;
   const lx = Math.max(GRIP_SIDE_MIN, W / 3);
   const ly = Math.max(GRIP_SIDE_MIN, H / 3);
   return [
-    { edge: "North", cursor: "ns-resize", rects: [rect((W - lx) / 2, 0, lx, t)] },
-    { edge: "South", cursor: "ns-resize", rects: [rect((W - lx) / 2, H - t, lx, t)] },
-    { edge: "West", cursor: "ew-resize", rects: [rect(0, (H - ly) / 2, t, ly)] },
-    { edge: "East", cursor: "ew-resize", rects: [rect(W - t, (H - ly) / 2, t, ly)] },
-    { edge: "NorthWest", cursor: "nwse-resize", rects: [rect(0, 0, a, t), rect(0, 0, t, a)] },
-    { edge: "NorthEast", cursor: "nesw-resize", rects: [rect(W - a, 0, a, t), rect(W - t, 0, t, a)] },
-    { edge: "SouthWest", cursor: "nesw-resize", rects: [rect(0, H - t, a, t), rect(0, H - a, t, a)] },
-    { edge: "SouthEast", cursor: "nwse-resize", rects: [rect(W - a, H - t, a, t), rect(W - t, H - a, t, a)] },
+    { edge: "NorthWest", cursor: "nwse-resize", rects: [rect(0, 0, a, m), rect(0, 0, m, a)] },
+    { edge: "NorthEast", cursor: "nesw-resize", rects: [rect(W - a, 0, a, m), rect(W - m, 0, m, a)] },
+    { edge: "SouthWest", cursor: "nesw-resize", rects: [rect(0, H - m, a, m), rect(0, H - a, m, a)] },
+    { edge: "SouthEast", cursor: "nwse-resize", rects: [rect(W - a, H - m, a, m), rect(W - m, H - a, m, a)] },
+    { edge: "North", cursor: "ns-resize", rects: [rect((W - lx) / 2, 0, lx, m)] },
+    { edge: "South", cursor: "ns-resize", rects: [rect((W - lx) / 2, H - m, lx, m)] },
+    { edge: "West", cursor: "ew-resize", rects: [rect(0, (H - ly) / 2, m, ly)] },
+    { edge: "East", cursor: "ew-resize", rects: [rect(W - m, (H - ly) / 2, m, ly)] },
   ];
 }
 
@@ -51,7 +71,20 @@ export function inRect(r: GripRect, x: number, y: number): boolean {
   return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
 }
 
-/** The grip a press at (x, y) would land on, or null when it belongs to the content. */
+/** The grip a press at (x, y) would land on, or null when it lands in the dead
+ *  zone of the margin or on the mixer. */
 export function gripAt(grips: readonly Grip[], x: number, y: number): ResizeEdge | null {
   return grips.find((g) => g.rects.some((r) => inRect(r, x, y)))?.edge ?? null;
+}
+
+/** The size to restore at start-up from what was stored (the window's size in
+ *  logical px, margin included): both dimensions must be positive, and each is
+ *  raised to the window minimum. A size stored before the margin existed is a
+ *  window without one and is applied the same way (chapter 50 §5.13). */
+export function restoredSize(saved: unknown): { width: number; height: number } | null {
+  if (typeof saved !== "object" || saved === null) return null;
+  const w = Number((saved as { width?: unknown }).width);
+  const h = Number((saved as { height?: unknown }).height);
+  if (!(w > 0) || !(h > 0) || !Number.isFinite(w) || !Number.isFinite(h)) return null;
+  return { width: Math.max(WINDOW_MIN.width, w), height: Math.max(WINDOW_MIN.height, h) };
 }

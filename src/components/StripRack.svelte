@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { mixer } from "../lib/state/mixer.svelte";
-  import { logicalWindowSize, setUiZoom } from "../lib/window";
+  import { logicalWindowSize, outerMargin, setUiZoom } from "../lib/window";
   import { MIN_ZOOM, fitZoom, rackMinWidth, shouldCompact } from "../lib/utils/fit";
   import { busAddItems } from "../lib/utils/buses";
   import { reorder } from "../lib/utils/reorder";
@@ -185,7 +185,10 @@
       bottom = Math.max(bottom, r.bottom);
       right = Math.max(right, r.right);
     }
-    return Math.max(bottom / (window.innerHeight - pad), right / (window.innerWidth - pad));
+    // The mixer area's far edges, as `logicalWindowSize` reports them (chapter 50 §3.6):
+    // the cards end inside the mixer, never in the outer margin.
+    const m = outerMargin();
+    return Math.max(bottom / (window.innerHeight - m - pad), right / (window.innerWidth - m - pad));
   }
   function remeasure() {
     if (!rack) return;

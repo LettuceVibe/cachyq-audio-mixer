@@ -1,7 +1,8 @@
 <script lang="ts">
-  /** The root (chapter 50 §2; chapter 60 §6.3): the zoom root holding the top
-   *  bar, the rack (or "connecting…") and the floating panels; then, in real
-   *  window coordinates, the right-click menu and the resize grips. */
+  /** The root (chapter 50 §2; chapter 60 §6.3): the frame's mixer layer holds
+   *  the zoom root (the top bar, the rack or "connecting…", and the floating
+   *  panels) and, in real window coordinates, the right-click menu; the margin
+   *  dead zone and the resize grips lie outside it. */
   import { onMount } from "svelte";
   import { startMeters } from "./lib/state/meterLoop";
   import { mixer } from "./lib/state/mixer.svelte";
@@ -14,7 +15,7 @@
   import ContextMenu from "./components/ContextMenu.svelte";
   import DynamicsPanel from "./components/DynamicsPanel.svelte";
   import EqPanel from "./components/EqPanel.svelte";
-  import ResizeHandles from "./components/ResizeHandles.svelte";
+  import Frame from "./components/Frame.svelte";
   import StripRack from "./components/StripRack.svelte";
   import TopBar from "./components/TopBar.svelte";
   import VoiceColorPanel from "./components/VoiceColorPanel.svelte";
@@ -51,36 +52,30 @@
   });
 </script>
 
-<div class="zoomroot">
-  <div class="appcol">
-    <TopBar />
-    {#if mixer.connected}
-      <StripRack />
-    {:else}
-      <div class="connecting">
-        <div>connecting…</div>
-        {#if status}<div class="status">{status}</div>{/if}
-      </div>
-    {/if}
-  </div>
-  {#if ui.eqStrip !== null}<EqPanel strip={ui.eqStrip} />{/if}
-  {#if ui.dynStrip !== null}<DynamicsPanel strip={ui.dynStrip} />{/if}
-  {#if ui.colorStrip !== null}<VoiceColorPanel strip={ui.colorStrip} />{/if}
-  {#if ui.colorsOpen}<ColorsPanel />{/if}
-</div>
-<ContextMenu />
-<ResizeHandles />
+<Frame>
+  {#snippet zoom()}
+    <div class="appcol">
+      <TopBar />
+      {#if mixer.connected}
+        <StripRack />
+      {:else}
+        <div class="connecting">
+          <div>connecting…</div>
+          {#if status}<div class="status">{status}</div>{/if}
+        </div>
+      {/if}
+    </div>
+    {#if ui.eqStrip !== null}<EqPanel strip={ui.eqStrip} />{/if}
+    {#if ui.dynStrip !== null}<DynamicsPanel strip={ui.dynStrip} />{/if}
+    {#if ui.colorStrip !== null}<VoiceColorPanel strip={ui.colorStrip} />{/if}
+    {#if ui.colorsOpen}<ColorsPanel />{/if}
+  {/snippet}
+  {#snippet layer()}
+    <ContextMenu />
+  {/snippet}
+</Frame>
 
 <style>
-  .zoomroot {
-    position: fixed;
-    left: 0;
-    top: 0;
-    width: calc(100vw / var(--ui-zoom, 1));
-    height: calc(100vh / var(--ui-zoom, 1));
-    transform: scale(var(--ui-zoom, 1));
-    transform-origin: 0 0;
-  }
   .appcol {
     display: flex;
     flex-direction: column;

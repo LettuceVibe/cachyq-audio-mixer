@@ -1,23 +1,20 @@
 // @vitest-environment jsdom
-/** Chapter 90 P-13, P-14 and P-15: the window chrome (chapter 50 §4.1,
+/** Chapter 90 P-14 and P-15: the top bar's window chrome (chapter 50 §4.1,
  *  §5.13) against a fake window module. The fake records the shell requests
  *  and hands the test the maximise watcher's callback, so the test decides
- *  when the "shell" reports; `IS_TAURI` is switchable.
+ *  when the "shell" reports; `IS_TAURI` is switchable. (P-13, the margin and
+ *  the grips, is in frame.test.ts; P-12 in utils/grips.test.ts.)
  *
- *  DOM contract these tests rely on: every grip is an element carrying
- *  `data-no-drag` and `data-edge` (its `ResizeEdge`), its cursor set inline;
- *  the top bar is `.topbar`; the maximise button is the button labelled
- *  "Maximize" or "Restore". */
+ *  DOM contract these tests rely on: the top bar is `.topbar`; the maximise
+ *  button is the button labelled "Maximize" or "Restore". */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, unmount, type Component } from "svelte";
-import ResizeHandles from "./ResizeHandles.svelte";
 import TopBar from "./TopBar.svelte";
 
 const fake = vi.hoisted(() => ({
   tauri: true,
   /** The watcher's callback while subscribed; the "shell" calls it. */
   report: null as ((maximized: boolean) => void) | null,
-  startResizeDragging: vi.fn(),
   startWindowDrag: vi.fn(),
   toggleMaximize: vi.fn(),
 }));
@@ -31,7 +28,6 @@ vi.mock("../lib/ipc", async (original) => ({
 
 vi.mock("../lib/window", async (original) => ({
   ...(await original<typeof import("../lib/window")>()),
-  startResizeDragging: async (edge: string) => void fake.startResizeDragging(edge),
   startWindowDrag: async () => void fake.startWindowDrag(),
   toggleMaximize: async () => void fake.toggleMaximize(),
   // Like the real one outside the shell, it does not call back by itself.
@@ -71,7 +67,6 @@ const press = (el: Element, type: string, init: MouseEventInit = {}) => {
 beforeEach(() => {
   fake.tauri = true;
   fake.report = null;
-  fake.startResizeDragging.mockClear();
   fake.startWindowDrag.mockClear();
   fake.toggleMaximize.mockClear();
 });
@@ -79,55 +74,6 @@ beforeEach(() => {
 afterEach(() => {
   while (mounted.length) unmount(mounted.pop()!);
   document.body.innerHTML = "";
-});
-
-describe("P-13 the resize grips follow the window", () => {
-  const CURSORS: Record<string, string> = {
-    North: "ns-resize",
-    South: "ns-resize",
-    West: "ew-resize",
-    East: "ew-resize",
-    NorthWest: "nwse-resize",
-    NorthEast: "nesw-resize",
-    SouthWest: "nesw-resize",
-    SouthEast: "nwse-resize",
-  };
-  const grips = () => [...document.querySelectorAll<HTMLElement>("[data-edge]")];
-
-  it("are drawn while not maximised, marked no-drag, with their cursors, and resize on a left press", async () => {
-    render(ResizeHandles);
-    await report(false);
-    const all = grips();
-    // Four sides, and two arms for each of the four corners.
-    expect(all).toHaveLength(12);
-    for (const g of all) {
-      expect(g.hasAttribute("data-no-drag"), `${g.dataset.edge} grip is no-drag`).toBe(true);
-      expect(g.style.cursor, `${g.dataset.edge} cursor`).toBe(CURSORS[g.dataset.edge!]);
-    }
-    expect(new Set(all.map((g) => g.dataset.edge))).toEqual(new Set(Object.keys(CURSORS)));
-
-    const north = all.find((g) => g.dataset.edge === "North")!;
-    press(north, "mousedown", { button: 0 });
-    expect(fake.startResizeDragging).toHaveBeenCalledTimes(1);
-    expect(fake.startResizeDragging).toHaveBeenCalledWith("North");
-    press(north, "mousedown", { button: 2 });
-    expect(fake.startResizeDragging).toHaveBeenCalledTimes(1);
-
-    await report(true);
-    expect(grips(), "no grip while maximised").toHaveLength(0);
-    await report(false);
-    expect(grips()).toHaveLength(12);
-  });
-
-  it("are never drawn outside the desktop shell", async () => {
-    fake.tauri = false;
-    render(ResizeHandles);
-    await settle();
-    expect(grips()).toHaveLength(0);
-    fake.report?.(false);
-    flushSync();
-    expect(grips()).toHaveLength(0);
-  });
 });
 
 describe("P-14 the maximise button shows the window's state", () => {
@@ -211,6 +157,31 @@ describe("P-15 the top bar has no double-click maximise", () => {
     expect(noDrag, "an element marked data-no-drag in the bar").toBeTruthy();
     press(noDrag!, "pointerdown", { detail: 1 });
     expect(fake.startWindowDrag).toHaveBeenCalledTimes(2);
+    expect(fake.toggleMaximize).not.toHaveBeenCalled();
+  });
+});
+
+describe("P-15b a top-bar press that is not honoured is asked again", () => {
+  it("re-sends the move request while the left button stays down and events keep coming, never after release", async () => {
+    let now = 5000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const root = render(TopBar);
+    await report(false);
+    const bar = root.querySelector<HTMLElement>(".topbar")!;
+
+    press(bar, "pointerdown");
+    expect(fake.startWindowDrag).toHaveBeenCalledTimes(1);
+    now += 10;
+    window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1 }));
+    expect(fake.startWindowDrag, "a quick move does not repeat the request").toHaveBeenCalledTimes(1);
+    now += 100;
+    window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1 }));
+    expect(fake.startWindowDrag).toHaveBeenCalledTimes(2);
+
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    now += 500;
+    window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1 }));
+    expect(fake.startWindowDrag, "no retry after the release").toHaveBeenCalledTimes(2);
     expect(fake.toggleMaximize).not.toHaveBeenCalled();
   });
 });
