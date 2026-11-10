@@ -4,6 +4,7 @@
    *  window, whatever its click count: the bar has no double-click action.
    *  The maximise button shows the window's state as the watcher reports it. */
   import { APP } from "../lib/product";
+  import { DragStarter } from "../lib/utils/dragStart";
   import { closeWindow, minimizeWindow, startWindowDrag, toggleMaximize, watchMaximized } from "../lib/window";
   import ProfileMenu from "./ProfileMenu.svelte";
   import SettingsMenu from "./SettingsMenu.svelte";
@@ -19,13 +20,21 @@
     };
   });
 
+  // The move request has no answer, so a press that keeps getting pointer
+  // events is asked again (utils/dragStart.ts).
+  const drag = new DragStarter(() => void startWindowDrag());
+
   function onpointerdown(e: PointerEvent) {
     if (e.button !== 0) return;
     const t = e.target as Element | null;
     if (t?.closest("button, input, textarea, select, a, [data-no-drag]")) return;
-    void startWindowDrag();
+    drag.press();
   }
+  const onpointermove = (e: PointerEvent) => drag.move(e.buttons);
+  const onrelease = () => drag.end();
 </script>
+
+<svelte:window {onpointermove} onpointerup={onrelease} onpointercancel={onrelease} onblur={onrelease} />
 
 <!-- The bar's bare surface is the window's move handle; its controls are
      ordinary buttons. -->
