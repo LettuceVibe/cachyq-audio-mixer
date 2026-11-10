@@ -72,7 +72,7 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
 | W-02 | WebKitGTK: `:empty`, `color-mix()`, `cqi` | | | | |
 | W-03 | Window drag, grips and maximise, packaged | | | | |
-| D-01 | Autostart on, then a real login | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 5e5a0c8 | Step 1 pass; login pending | Autostart on writes `~/.config/autostart/io.github.LettuceVibe.CachyQ.desktop` with `Exec=flatpak run io.github.LettuceVibe.CachyQ --minimized` and `X-Flatpak=io.github.LettuceVibe.CachyQ`. Steps 2–4 (log out and in, turn off) to do. |
+| D-01 | Autostart on, then a real login | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 5e5a0c8 | Pass (steps 1–3) | Autostart on writes `~/.config/autostart/io.github.LettuceVibe.CachyQ.desktop` with `Exec=flatpak run io.github.LettuceVibe.CachyQ --minimized` and `X-Flatpak=io.github.LettuceVibe.CachyQ`. After log out and in the app was running hidden in the tray (`cachyq-audio-mixer --minimized`, pid 306620) and the owner confirmed it works as it should. Step 4 (turn off, file disappears) not yet seen: autostart was left on. |
 | D-02 | Native Wayland look and input | | | | |
 | D-03 | WebKitGTK cache (item 10) | | | | |
 
