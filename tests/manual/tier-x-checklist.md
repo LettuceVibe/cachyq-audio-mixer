@@ -56,13 +56,13 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | X-03 | Mono mic reaches both channels of a B bus | | | | |
 | X-04 | Profile switches and a playing browser | | | | |
 | X-05 | Rename a strip a program plays into | | | | |
-| X-06 | App assignment survives restarts | | | | |
-| X-07 | Unplug and replug the headset | | | | |
-| X-08 | Patchbay cut is healed | | | | |
-| X-09 | Default-output takeover | | | | |
-| X-10 | Hidden in the tray for 10 minutes | | | | |
-| X-11 | Listening test of the DSP | | | | |
-| X-12 | Knob with the pointer locked | | | | |
+| X-06 | App assignment survives restarts | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak bd69df4 | Pass | Brave assigned to strip 3; after restart and in a new tab, both streams land on strip 3. Flatpak profile is under ~/.var/app. |
+| X-07 | Unplug and replug the headset | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak bd69df4 | Pass | HyperX dongle pulled at 21:42:44, back at 21:42:53; owner saw the bus go offline and sound return unprompted; both A buses linked to the HyperX again. No unplugged snapshot taken. |
+| X-08 | Patchbay cut is healed | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak bd69df4 | Pass | Cut strip.3.out FL → bus.a1.in with `pw-link -d` (no patchbay installed); link recreated within about 11 ms (id 191 → 175), still there at 2 s. |
+| X-09 | Default-output takeover | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak 44aaf19 | Pass | Before: HyperX. On: default is cachyq.strip.2 ("CachyQ System"). Off: HyperX again. Default read with pactl (what Plasma shows), not by eye. |
+| X-10 | Hidden in the tray for 10 minutes | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak 44aaf19 | Pass | Hidden 23:17–23:27 with Brave playing. Webview 0.0 % CPU over 60 s; app 2.2 % = data-loop (DSP) 1.8 + engine 0.6, meter pump 0. On Show mixer: live meters, no blank canvas, holds at current levels (screenshot after-show.png). Mic clip lamp lit: a latch by design (ch 40), not a stale peak. |
+| X-11 | Listening test of the DSP | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 44aaf19 | Partial | Limiter held peaks at exactly −1.00 dBFS (strip reached +10.2) and left quiet speech untouched; no clicks while turning COMP. Gate not shown: room noise after the strip (−32 dBFS) stayed above the −40 dB threshold. Open: Mic (hardware) strip output 8–12 dB above the raw mic with all gains at unity; tier A (virtual strips) passes. Evidence x11-take2-*. |
+| X-12 | Knob with the pointer locked | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 9a2bd72 | Pass (Wayland, Flatpak) | Cursor hidden and still while turning, value follows movement to the knob ends, cursor back on release, Esc restores. Before 9a2bd72 the knob turned only after release (cancelled pointerdown suppressed the press's mouse events). Native build and X11 not tried. |
 | X-13 | Flatpak tray, NVIDIA/Wayland and GNOME | | | | |
 | X-14 | PipeWire stopped at launch | | | | |
 | X-15 | Layout in the packaged window | | | | |
