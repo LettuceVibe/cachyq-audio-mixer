@@ -100,7 +100,7 @@ export function applyTheme(theme: Theme): void {
   if (typeof document !== "undefined") {
     const style = document.documentElement.style;
     const vars = lookVars(theme);
-    // Unset leaves the stylesheet's `var(--knob-color, var(--accent))` fallback in charge.
+    // Unset leaves the stylesheet's `var(--knob-color, var(--look-lit))` fallback in charge.
     for (const name of LOOK_VARS) {
       if (vars[name]) style.setProperty(name, vars[name]);
       else style.removeProperty(name);

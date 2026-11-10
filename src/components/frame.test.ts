@@ -81,14 +81,14 @@ function clipOf(W: number, H: number) {
 }
 
 const CURSORS: Record<string, string> = {
-  North: "ns-resize",
-  South: "ns-resize",
-  West: "ew-resize",
-  East: "ew-resize",
-  NorthWest: "nwse-resize",
-  NorthEast: "nesw-resize",
-  SouthWest: "nesw-resize",
-  SouthEast: "nwse-resize",
+  North: "s-resize",
+  South: "n-resize",
+  West: "e-resize",
+  East: "w-resize",
+  NorthWest: "se-resize",
+  NorthEast: "sw-resize",
+  SouthWest: "ne-resize",
+  SouthEast: "nw-resize",
 };
 
 beforeEach(() => {

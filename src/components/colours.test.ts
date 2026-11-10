@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-/** Chapter 90 P-18 and P-19: the new stock look and the colours of DYN, EQ and
- *  COLOR (chapter 10 §9.5; chapter 30 §5.6; chapter 50 §1.1, §1.7, §6.5;
+/** Chapter 90 P-18, P-19 and P-20: the new stock look, the colours of DYN, EQ and
+ *  COLOR, and M and S lighting like every other button (chapter 10 §9.5; chapter 30 §5.6; chapter 50 §1.1, §1.7, §6.5;
  *  chapter 60 §7.7).
  *
  *  jsdom does not lay out or apply the components' own style blocks, so what
@@ -18,7 +18,7 @@ import { prefs } from "../lib/state/prefs.svelte";
 import { applyTheme, ledColors, stockPalette } from "../lib/state/theme";
 import { ui } from "../lib/state/ui.svelte";
 import { LED_COUNT, classicPalette } from "../lib/utils/led";
-import { BUTTON_FIELDS, COLOR_FIELDS, columnVars, inkFor, lookOf, lookVars, stockTheme, withColor } from "../lib/utils/looks";
+import { BUTTON_FIELDS, COLOR_FIELDS, columnVars, lookOf, lookVars, stockTheme, withColor } from "../lib/utils/looks";
 import type { Theme, UiPrefs } from "../lib/types";
 import ColorsPanel from "./ColorsPanel.svelte";
 import knobSrc from "./Knob.svelte?raw";
@@ -26,6 +26,8 @@ import inputStripSrc from "./InputStrip.svelte?raw";
 import busStripSrc from "./BusStrip.svelte?raw";
 import knobRowSrc from "./KnobRow.svelte?raw";
 import colorsPanelSrc from "./ColorsPanel.svelte?raw";
+import contextMenuSrc from "./ContextMenu.svelte?raw";
+import topBarSrc from "./TopBar.svelte?raw";
 
 const SOURCES: Record<string, string> = {
   "components/Knob.svelte": knobSrc,
@@ -33,6 +35,8 @@ const SOURCES: Record<string, string> = {
   "components/BusStrip.svelte": busStripSrc,
   "components/KnobRow.svelte": knobRowSrc,
   "components/ColorsPanel.svelte": colorsPanelSrc,
+  "components/ContextMenu.svelte": contextMenuSrc,
+  "components/TopBar.svelte": topBarSrc,
 };
 const src = (path: string): string => SOURCES[path] ?? "";
 
@@ -157,18 +161,20 @@ describe("P-18 the new stock look", () => {
     }
   });
 
-  it("writes the stock ink of M and S as what the looks module computes for #00BA69", () => {
-    const ink = inkFor("#00BA69");
-    expect(ink).toBe("#141414");
-    for (const file of ["components/InputStrip.svelte", "components/BusStrip.svelte", "components/ColorsPanel.svelte"]) {
+  it("lights M and S in the lit-routing recipe, with no stock ink and no solid fill", () => {
+    // Every file that styles a lit M or S: the same recipe as the lit A1 (chapter 50 §1.5, §4.8).
+    const recipe = ["color-mix(in srgb, var(--lit) 14%, transparent)", "color: var(--lit);", "border-color: var(--lit);"];
+    for (const file of ["components/InputStrip.svelte", "components/BusStrip.svelte"]) {
       const text = src(file);
-      expect(text, file).toContain(`var(--btn-mute-ink, ${ink.toLowerCase()})`);
-      if (file !== "components/BusStrip.svelte") expect(text, file).toContain(`var(--btn-solo-ink, ${ink.toLowerCase()})`);
+      const rule = text.match(/\.mute\.lit[^{]*\{[^}]*\}/)?.[0] ?? "";
+      for (const r of recipe) expect(rule, `${file} lit M uses ${r}`).toContain(r);
+      expect(text, file).toMatch(/\.mute\.lit\s*\{[^}]*--lit: var\(--btn-mute, var\(--look-lit\)\);/);
     }
-    // An explicit #00BA69 gives the same ink and the same colour as the stock.
+    expect(src("components/InputStrip.svelte")).toMatch(/\.solo\.lit\s*\{[^}]*--lit: var\(--btn-solo, var\(--look-lit\)\);/);
+    // The stock M, with nothing set, and an explicit #00BA69 M look the same: the same colour, no ink to differ by.
     const explicit = lookVars({ ...stockTheme(), buttonMute: "#00BA69" });
     expect(explicit["--btn-mute"]).toBe("#00BA69");
-    expect(explicit["--btn-mute-ink"]).toBe(ink);
+    expect(lookVars(stockTheme())["--btn-mute"]).toBeUndefined();
   });
 
   it("lights COLOR, EQ and DYN in the lit-routing recipe", () => {
@@ -342,5 +348,68 @@ describe("P-19 DYN, EQ and COLOR colours in the Colors panel", () => {
     expect(withColor(set, "in:Gone", "buttonEq", null).columns["in:Gone"]).toBeUndefined();
     // A look whose only colour is a new one is kept.
     expect(withColor(theme, "bus:Main", "buttonColor", "#8844ff").columns["bus:Main"]!.buttonColor).toBe("#8844FF");
+  });
+});
+
+describe("P-20 M and S light like every other button", () => {
+  /** The declarations of the first rule in `text` whose selector matches `selector`. */
+  const rule = (text: string, selector: RegExp): string =>
+    [...text.matchAll(new RegExp(`${selector.source}\\s*\\{([^}]*)\\}`, "g"))].map((m) => m[1]).join("\n");
+
+  it("gives a lit M and S the fill, border and text rules of a lit A1, in the column and the bus", () => {
+    const input = src("components/InputStrip.svelte");
+    const bus = src("components/BusStrip.svelte");
+    // The lit A1 recipe: fill 14 % of the lit colour, text and border the lit colour.
+    const a1 = rule(input, /\.route\.lit/);
+    expect(a1).toContain("background: color-mix(in srgb, var(--lit) 14%, transparent);");
+    expect(a1).toContain("color: var(--lit);");
+    expect(a1).toContain("border-color: var(--lit);");
+    // M and S share those three declarations with A1 (a shared or an identical rule).
+    const mAndS = rule(input, /\.mute\.lit,\s*\.solo\.lit/);
+    for (const d of ["background: color-mix(in srgb, var(--lit) 14%, transparent);", "color: var(--lit);", "border-color: var(--lit);"]) expect(mAndS, d).toContain(d);
+    expect(rule(input, /\.mute\.lit/)).toContain("--lit: var(--btn-mute, var(--look-lit));");
+    expect(rule(input, /\.solo\.lit/)).toContain("--lit: var(--btn-solo, var(--look-lit));");
+    // The bus column's M, in the full layout and as the Mini row's button.
+    const busM = rule(bus, /\.mute\.lit/);
+    expect(busM).toContain("--lit: var(--btn-mute, var(--look-lit));");
+    expect(busM).toContain("background: color-mix(in srgb, var(--lit) 14%, transparent);");
+    expect(busM).toContain("color: var(--lit);");
+    expect(busM).toContain("border-color: var(--lit);");
+    // The Colors panel's demo M and S follow the same recipe, alongside DYN, EQ and COLOR.
+    const panel = src("components/ColorsPanel.svelte");
+    const demo = rule(panel, /\.dbtn\.m\.active,\s*\.dbtn\.s\.active,[^{]*/);
+    expect(demo).toContain("background: color-mix(in srgb, var(--lit) 14%, transparent);");
+    expect(demo).toContain("border-color: var(--lit);");
+    expect(demo).toContain("color: var(--lit);");
+    expect(rule(panel, /\.dbtn\.m\.active/)).toContain("--lit: var(--btn-mute, var(--look-lit));");
+    expect(rule(panel, /\.dbtn\.s\.active/)).toContain("--lit: var(--btn-solo, var(--look-lit));");
+  });
+
+  it("has no lit-solid fill and reads no ink property in any rebuilt component or stylesheet", () => {
+    for (const [file, text] of Object.entries(SOURCES)) {
+      expect(text, `${file} reads no ink`).not.toMatch(/--btn-(?:mute|solo)-ink/);
+      expect(text, `${file}: no stock-ink literal`).not.toMatch(/#1A0506|#1A1002/i);
+      expect(text, `${file}: no lit-solid fill`).not.toMatch(/background: var\(--btn-(?:mute|solo)[,)]/);
+    }
+  });
+
+  it("is not moved by the ink properties, which only the kept looks module sets", () => {
+    // A set M colour still sets its own property and (kept code, unchanged) its ink; nothing rebuilt reads the ink.
+    const vars = lookVars({ ...stockTheme(), buttonMute: "#FF0000" });
+    expect(vars["--btn-mute"]).toBe("#FF0000");
+    document.documentElement.style.setProperty("--btn-mute-ink", "#00FF00");
+    document.documentElement.style.setProperty("--btn-solo-ink", "#00FF00");
+    try {
+      expect(Object.values(SOURCES).some((t) => t.includes("-ink"))).toBe(false);
+    } finally {
+      document.documentElement.style.removeProperty("--btn-mute-ink");
+      document.documentElement.style.removeProperty("--btn-solo-ink");
+    }
+  });
+
+  it("leaves --mute and --solo to their other roles", () => {
+    // The tokens themselves (`--mute` #E5484D, `--solo` #FFB224) are in app.css, which vitest stubs to empty: checked by hand.
+    expect(src("components/TopBar.svelte")).toMatch(/\.win\.close:hover\s*\{[^}]*background: var\(--mute\)/);
+    expect(src("components/ContextMenu.svelte")).toContain("color: var(--mute);");
   });
 });

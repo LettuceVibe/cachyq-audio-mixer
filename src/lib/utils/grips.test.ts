@@ -41,6 +41,28 @@ describe("P-12 the resize grips' geometry", () => {
     expect(WINDOW_MIN).toEqual({ width: 336, height: 256 });
   });
 
+  it("gives each grip the single-direction cursor whose arrow points into the window", () => {
+    const want: Record<string, string> = {
+      North: "s-resize",
+      South: "n-resize",
+      West: "e-resize",
+      East: "w-resize",
+      NorthWest: "se-resize",
+      NorthEast: "sw-resize",
+      SouthWest: "ne-resize",
+      SouthEast: "nw-resize",
+    };
+    for (const size of [[1152, 816], [336, 256], [120, 120]] as [number, number][]) {
+      const grips = gripRects(...size);
+      expect(grips).toHaveLength(8);
+      for (const g of grips) {
+        expect(g.cursor, `${g.edge} at ${size.join("x")}`).toBe(want[g.edge]);
+        // Never one of the double-headed cursors the grips used before 2026-11-10.
+        expect(["ns-resize", "ew-resize", "nwse-resize", "nesw-resize"]).not.toContain(g.cursor);
+      }
+    }
+  });
+
   it("leaves the mixer's outermost pixels to the mixer", () => {
     for (const [x, y] of [
       [8, 8],

@@ -25,9 +25,17 @@ export interface GripRect {
   height: number;
 }
 
+/** The eight single-direction resize cursors; the double-headed ones are not admitted. */
+export type GripCursor = "n-resize" | "s-resize" | "e-resize" | "w-resize" | "ne-resize" | "nw-resize" | "se-resize" | "sw-resize";
+
 export interface Grip {
   edge: ResizeEdge;
-  cursor: "ns-resize" | "ew-resize" | "nwse-resize" | "nesw-resize";
+  /** The single-direction cursor whose arrow points into the window, towards
+   *  the mixer (owner decision, 2026-11-10; chapter 50 §5.13). The names are
+   *  those of the *opposite* edge: themes draw each one as an arrow pointing at
+   *  the edge it names, so the top grip takes `s-resize`. The resize itself
+   *  still starts from the grip's own `edge`. */
+  cursor: GripCursor;
   /** One rectangle for a side, two (the arms of the L) for a corner. */
   rects: GripRect[];
 }
@@ -55,14 +63,14 @@ export function gripRects(W: number, H: number): Grip[] {
   const lx = Math.max(GRIP_SIDE_MIN, W / 3);
   const ly = Math.max(GRIP_SIDE_MIN, H / 3);
   return [
-    { edge: "NorthWest", cursor: "nwse-resize", rects: [rect(0, 0, a, m), rect(0, 0, m, a)] },
-    { edge: "NorthEast", cursor: "nesw-resize", rects: [rect(W - a, 0, a, m), rect(W - m, 0, m, a)] },
-    { edge: "SouthWest", cursor: "nesw-resize", rects: [rect(0, H - m, a, m), rect(0, H - a, m, a)] },
-    { edge: "SouthEast", cursor: "nwse-resize", rects: [rect(W - a, H - m, a, m), rect(W - m, H - a, m, a)] },
-    { edge: "North", cursor: "ns-resize", rects: [rect((W - lx) / 2, 0, lx, m)] },
-    { edge: "South", cursor: "ns-resize", rects: [rect((W - lx) / 2, H - m, lx, m)] },
-    { edge: "West", cursor: "ew-resize", rects: [rect(0, (H - ly) / 2, m, ly)] },
-    { edge: "East", cursor: "ew-resize", rects: [rect(W - m, (H - ly) / 2, m, ly)] },
+    { edge: "NorthWest", cursor: "se-resize", rects: [rect(0, 0, a, m), rect(0, 0, m, a)] },
+    { edge: "NorthEast", cursor: "sw-resize", rects: [rect(W - a, 0, a, m), rect(W - m, 0, m, a)] },
+    { edge: "SouthWest", cursor: "ne-resize", rects: [rect(0, H - m, a, m), rect(0, H - a, m, a)] },
+    { edge: "SouthEast", cursor: "nw-resize", rects: [rect(W - a, H - m, a, m), rect(W - m, H - a, m, a)] },
+    { edge: "North", cursor: "s-resize", rects: [rect((W - lx) / 2, 0, lx, m)] },
+    { edge: "South", cursor: "n-resize", rects: [rect((W - lx) / 2, H - m, lx, m)] },
+    { edge: "West", cursor: "e-resize", rects: [rect(0, (H - ly) / 2, m, ly)] },
+    { edge: "East", cursor: "w-resize", rects: [rect(W - m, (H - ly) / 2, m, ly)] },
   ];
 }
 
