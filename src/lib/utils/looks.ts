@@ -11,12 +11,31 @@ import type { Look, Theme } from "../types";
 import { normalizeHex } from "./led";
 
 /** The single-colour fields of a look (the palette is `ledColors`). */
-export type ColorField = "knobColor" | "knobPointer" | "buttonA" | "buttonB" | "buttonMute" | "buttonSolo";
-export const COLOR_FIELDS: readonly ColorField[] = ["knobColor", "knobPointer", "buttonA", "buttonB", "buttonMute", "buttonSolo"];
+export type ColorField =
+  | "knobColor"
+  | "knobPointer"
+  | "buttonA"
+  | "buttonB"
+  | "buttonMute"
+  | "buttonSolo"
+  | "buttonDyn"
+  | "buttonEq"
+  | "buttonColor";
+export const COLOR_FIELDS: readonly ColorField[] = [
+  "knobColor",
+  "knobPointer",
+  "buttonA",
+  "buttonB",
+  "buttonMute",
+  "buttonSolo",
+  "buttonDyn",
+  "buttonEq",
+  "buttonColor",
+];
 
 /** Which fields each tab of the Colors panel owns (what its RESET clears). */
 export const KNOB_FIELDS: readonly ColorField[] = ["knobColor", "knobPointer"];
-export const BUTTON_FIELDS: readonly ColorField[] = ["buttonA", "buttonB", "buttonMute", "buttonSolo"];
+export const BUTTON_FIELDS: readonly ColorField[] = ["buttonA", "buttonB", "buttonMute", "buttonSolo", "buttonDyn", "buttonEq", "buttonColor"];
 
 export const emptyLook = (): Look => ({
   knobColor: null,
@@ -26,6 +45,9 @@ export const emptyLook = (): Look => ({
   buttonB: null,
   buttonMute: null,
   buttonSolo: null,
+  buttonDyn: null,
+  buttonEq: null,
+  buttonColor: null,
 });
 
 export const stockTheme = (): Theme => ({ ...emptyLook(), meterBottom: null, meterTop: null, columns: {} });
@@ -41,14 +63,15 @@ export function columnKey(kind: "strip" | "bus", label: string): string {
   return `${kind === "strip" ? "in" : "bus"}:${label}`;
 }
 
-const isEmpty = (l: Look) => COLOR_FIELDS.every((f) => l[f] === null) && l.ledColors.length === 0;
+// A field a kept literal or an older record leaves out (`undefined`) is unset, like `null`.
+const isEmpty = (l: Look) => COLOR_FIELDS.every((f) => l[f] == null) && l.ledColors.length === 0;
 
 /** The colours set for `key` (null = app-wide), each field falling back to
  *  the app-wide one. Still null / empty where nothing is set at all. */
 export function lookOf(theme: Theme, key: string | null): Look {
   const own = key === null ? undefined : theme.columns[key];
   const out = emptyLook();
-  for (const f of COLOR_FIELDS) out[f] = own?.[f] ?? theme[f];
+  for (const f of COLOR_FIELDS) out[f] = own?.[f] ?? theme[f] ?? null;
   out.ledColors = own && own.ledColors.length > 0 ? own.ledColors : theme.ledColors;
   return out;
 }
@@ -57,7 +80,7 @@ export function lookOf(theme: Theme, key: string | null): Look {
 export function hasOwn(theme: Theme, key: string, field: ColorField | "ledColors"): boolean {
   const own = theme.columns[key];
   if (!own) return false;
-  return field === "ledColors" ? own.ledColors.length > 0 : own[field] !== null;
+  return field === "ledColors" ? own.ledColors.length > 0 : own[field] != null;
 }
 
 /** Whether column `key` has any colour of its own. */
@@ -118,11 +141,11 @@ export function inkFor(hex: string): string {
 
 /** CSS variables for the colours of `look` that are set: on `:root` for the
  *  app-wide look, on a column's element for its own. Unset ones are absent,
- *  so the stylesheet's fallbacks (the accent, the stock red / amber) apply. */
+ *  so the stylesheet's fallbacks (the stock `--look-lit` and `--look-pointer`) apply. */
 export function lookVars(look: Look): Record<string, string> {
   const vars: Record<string, string> = {};
-  const put = (name: string, hex: string | null, ink?: string) => {
-    if (hex === null) return;
+  const put = (name: string, hex: string | null | undefined, ink?: string) => {
+    if (hex == null) return;
     vars[name] = hex;
     if (ink) vars[ink] = inkFor(hex);
   };
@@ -132,11 +155,27 @@ export function lookVars(look: Look): Record<string, string> {
   put("--btn-b", look.buttonB);
   put("--btn-mute", look.buttonMute, "--btn-mute-ink");
   put("--btn-solo", look.buttonSolo, "--btn-solo-ink");
+  // DYN, EQ and COLOR use the lit-routing recipe, whose text is the lit colour: no ink.
+  put("--btn-dyn", look.buttonDyn);
+  put("--btn-eq", look.buttonEq);
+  put("--btn-color", look.buttonColor);
   return vars;
 }
 
 /** Every variable `lookVars` may set (to clear the ones a look no longer sets). */
-export const LOOK_VARS = ["--knob-color", "--knob-pointer", "--btn-a", "--btn-b", "--btn-mute", "--btn-mute-ink", "--btn-solo", "--btn-solo-ink"] as const;
+export const LOOK_VARS = [
+  "--knob-color",
+  "--knob-pointer",
+  "--btn-a",
+  "--btn-b",
+  "--btn-mute",
+  "--btn-mute-ink",
+  "--btn-solo",
+  "--btn-solo-ink",
+  "--btn-dyn",
+  "--btn-eq",
+  "--btn-color",
+] as const;
 
 /** `lookVars` for a column: only what it sets itself, so it inherits the
  *  app-wide variables from `:root` for the rest. */

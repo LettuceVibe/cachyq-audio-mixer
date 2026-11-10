@@ -49,6 +49,11 @@
   --mute: #e5484d;
   --solo: #ffb224;
   --focus-outline: var(--accent);
+  /* The stock column look (chapter 50 §1.1, §1.7; owner decision 2026-11-10):
+     the fallback of the knob ring and every lit look button, and the stock
+     knob pointer. `--accent`, `--mute` and `--solo` keep their other roles. */
+  --look-lit: #00ba69;
+  --look-pointer: #b4b4b4;
 
   --scrim: rgba(10, 11, 13, 0.7);
   --float-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);

@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { LED_COUNT, classicPalette, solidPalette, withAlpha } from "../utils/led";
-import { UNLIT_ALPHA, applyTheme, ledColors, ledDimColors, onPaletteChange, setLedPalette, setMeterColumns } from "./theme";
+import { LED_COUNT, solidPalette, withAlpha } from "../utils/led";
+import { UNLIT_ALPHA, applyTheme, ledColors, ledDimColors, onPaletteChange, setLedPalette, setMeterColumns, stockPalette } from "./theme";
 import { emptyLook, stockTheme } from "../utils/looks";
 
 describe("the meters' palette", () => {
-  it("starts as the classic green / amber / red", () => {
-    expect(ledColors()).toEqual(classicPalette());
+  it("starts as the stock blend from green to purple", () => {
+    expect(ledColors()).toEqual(stockPalette());
     expect(ledDimColors()).toHaveLength(LED_COUNT);
   });
 
@@ -27,23 +27,23 @@ describe("the meters' palette", () => {
   });
 
   /** A hand-edited or damaged palette must never reach the canvases. */
-  it("falls back to classic for anything that is not 75 valid colours", () => {
+  it("falls back to the stock palette for anything that is not 75 valid colours", () => {
     setLedPalette(solidPalette("#33CCFF"));
     setLedPalette(["#FF0000"]);
-    expect(ledColors()).toEqual(classicPalette());
+    expect(ledColors()).toEqual(stockPalette());
     setLedPalette(solidPalette("#33CCFF"));
     setLedPalette(null);
-    expect(ledColors()).toEqual(classicPalette());
+    expect(ledColors()).toEqual(stockPalette());
     setLedPalette(solidPalette("#33CCFF"));
     setLedPalette([...solidPalette("#33CCFF").slice(1), "not a colour"]);
-    expect(ledColors()).toEqual(classicPalette());
+    expect(ledColors()).toEqual(stockPalette());
   });
 
   it("applyTheme works without a document (no CSS variables to set) and still sets the lights", () => {
     expect(() => applyTheme({ ...stockTheme(), knobColor: "#FF00FF", ledColors: solidPalette("#123456") })).not.toThrow();
     expect(ledColors()[0]).toBe("#123456");
     applyTheme(stockTheme());
-    expect(ledColors()).toEqual(classicPalette());
+    expect(ledColors()).toEqual(stockPalette());
   });
 });
 

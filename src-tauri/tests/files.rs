@@ -180,6 +180,72 @@ fn f23_an_older_theme_loads() {
     assert_eq!(prefs::from_toml("").unwrap(), prefs::stock());
 }
 
+/// F-27: a `ui.toml` written before 2026-11-10 loads exactly as written, and a
+/// save writes the same values back with no key for the three new buttons.
+/// The text is inline: no test reads a real configuration directory.
+#[test]
+fn f27_an_older_file_keeps_every_colour() {
+    let file = PrefsFile::at(scratch("f27"));
+    let classic: Vec<String> = (0..75).map(|i| format!("\"#{:02X}{:02X}{:02X}\"", i, 2 * i, 3 * i)).collect();
+    let text = format!(
+        "[theme]\nknobColor = \"#FFB020\"\nbuttonMute = \"#E5484D\"\nmeterTop = \"#FF3399\"\nledColors = [{}]\n\n\
+         [theme.columns.\"in:Mic\"]\nbuttonSolo = \"#0000FF\"\nledColors = []\n",
+        classic.join(", ")
+    );
+    fs::write(file.path(), &text).unwrap();
+    let loaded = file.load();
+    assert_eq!(loaded.theme.knob_color, some("#FFB020"));
+    assert_eq!(loaded.theme.button_mute, some("#E5484D"));
+    assert_eq!(loaded.theme.meter_top, some("#FF3399"));
+    assert_eq!(loaded.theme.led_colors.len(), 75);
+    assert_eq!(loaded.theme.led_colors[2], "#020406");
+    let mic = &loaded.theme.columns["in:Mic"];
+    assert_eq!(mic.button_solo, some("#0000FF"));
+    for c in [&loaded.theme.button_dyn, &loaded.theme.button_eq, &loaded.theme.button_color] {
+        assert_eq!(*c, None, "app-wide new keys are unset");
+    }
+    for c in [&mic.button_dyn, &mic.button_eq, &mic.button_color] {
+        assert_eq!(*c, None, "in:Mic new keys are unset");
+    }
+    let saved = file.save(loaded.clone()).unwrap();
+    assert_eq!(saved, loaded);
+    let written = fs::read_to_string(file.path()).unwrap();
+    for key in ["buttonDyn", "buttonEq", "buttonColor"] {
+        assert!(!written.contains(key), "{key} must not be written when unset: {written}");
+    }
+    assert_eq!(file.load(), loaded);
+}
+
+/// F-28: the three new colours are cleaned like the others.
+#[test]
+fn f28_the_new_button_colours_are_cleaned() {
+    let file = PrefsFile::at(scratch("f28"));
+    let mut columns = BTreeMap::new();
+    columns.insert("bus:Main".to_string(), Look { button_dyn: some("#00f"), ..Look::default() });
+    columns.insert("in:Vox".to_string(), Look { button_color: some("#8844ff"), ..Look::default() });
+    columns.insert("in:Gone".to_string(), Look { button_eq: some("#12"), ..Look::default() });
+    let request = UiPrefs {
+        theme: Theme {
+            button_dyn: some(" #0f0 "),
+            button_eq: some("#12"),
+            button_color: some("#8844ff"),
+            columns,
+            ..Theme::default()
+        },
+        eq_presets: vec![],
+    };
+    let saved = file.save(request).unwrap();
+    assert_eq!(saved.theme.button_dyn, some("#00FF00"));
+    assert_eq!(saved.theme.button_eq, None);
+    assert_eq!(saved.theme.button_color, some("#8844FF"));
+    assert_eq!(saved.theme.columns["bus:Main"].button_dyn, some("#0000FF"));
+    // A look with only buttonColor is kept; one whose only colour was invalid is dropped.
+    assert_eq!(saved.theme.columns["in:Vox"].button_color, some("#8844FF"));
+    assert!(!saved.theme.columns.contains_key("in:Gone"));
+    assert_eq!(file.load(), saved);
+    assert_eq!(PrefsFile::at(scratch("f28-none")).load().theme.button_dyn, None, "no file: all three unset");
+}
+
 #[test]
 fn f25_exec_quoting() {
     let usr = format!("/usr/bin/{APP}");

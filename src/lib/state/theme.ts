@@ -11,8 +11,33 @@
  *  `setMeterColumns` (meter keys carry ids, column colours are keyed by name).
  */
 import type { Theme } from "../types";
-import { classicPalette, ensurePalette, withAlpha } from "../utils/led";
+import { ensurePalette, withAlpha } from "../utils/led";
 import { LOOK_VARS, lookVars } from "../utils/looks";
+
+/** The stock meter palette (chapter 40 §10.3, owner decision 2026-11-10): an
+ *  even blend from #00BA69 (light 0) to #8D00B8 (light 74), per channel,
+ *  rounded to nearest with halves up. What a meter shows when neither its
+ *  column nor the app-wide colours set a palette, and what anything that is
+ *  not 75 valid colours falls back to. The classic pattern (`led.ts`) stays
+ *  available as a pattern. */
+const STOCK_PALETTE: readonly string[] = Object.freeze([
+  "#00BA69", "#02B76A", "#04B56B", "#06B26C", "#08B06D",
+  "#0AAD6E", "#0BAB6F", "#0DA870", "#0FA672", "#11A373",
+  "#13A174", "#159E75", "#179C76", "#199977", "#1B9778",
+  "#1D9479", "#1E927A", "#208F7B", "#228D7C", "#248A7D",
+  "#26887E", "#28857F", "#2A8380", "#2C8082", "#2E7E83",
+  "#307B84", "#327985", "#337686", "#357487", "#377188",
+  "#396F89", "#3B6C8A", "#3D6A8B", "#3F678C", "#41658D",
+  "#43628E", "#45608F", "#475D91", "#485A92", "#4A5893",
+  "#4C5594", "#4E5395", "#505096", "#524E97", "#544B98",
+  "#564999", "#58469A", "#5A449B", "#5B419C", "#5D3F9D",
+  "#5F3C9E", "#613A9F", "#6337A1", "#6535A2", "#6732A3",
+  "#6930A4", "#6B2DA5", "#6D2BA6", "#6F28A7", "#7026A8",
+  "#7223A9", "#7421AA", "#761EAB", "#781CAC", "#7A19AD",
+  "#7C17AE", "#7E14AF", "#8012B1", "#820FB2", "#830DB3",
+  "#850AB4", "#8708B5", "#8905B6", "#8B03B7", "#8D00B8"
+]);
+export const stockPalette = (): string[] => [...STOCK_PALETTE];
 
 /** How bright an unlit light is next to a lit one. */
 export const UNLIT_ALPHA = 0.16;
@@ -22,7 +47,7 @@ interface Palette {
   dim: readonly string[];
 }
 const paletteOf = (colors: readonly string[] | null | undefined): Palette => {
-  const lit = ensurePalette(colors, classicPalette());
+  const lit = ensurePalette(colors, stockPalette());
   return { lit, dim: lit.map((c) => withAlpha(c, UNLIT_ALPHA)) };
 };
 
@@ -56,7 +81,7 @@ const changed = () => {
   for (const cb of listeners) cb();
 };
 
-/** Show `colors` on the meters (or classic when they are not a full valid palette). */
+/** Show `colors` on the meters (or the stock palette when they are not a full valid palette). */
 export function setLedPalette(colors: readonly string[] | null | undefined): void {
   base = paletteOf(colors);
   changed();

@@ -149,9 +149,9 @@
     color: var(--text-2);
   }
   .mute.lit {
-    background: var(--btn-mute, var(--mute));
-    border-color: var(--btn-mute, var(--mute));
-    color: var(--btn-mute-ink, #1a0506);
+    background: var(--btn-mute, var(--look-lit));
+    border-color: var(--btn-mute, var(--look-lit));
+    color: var(--btn-mute-ink, #141414);
   }
   .mute.rowbtn {
     flex: none;

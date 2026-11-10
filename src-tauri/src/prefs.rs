@@ -58,6 +58,9 @@ fn clean_look(look: Look) -> Look {
         button_b: clean_opt(look.button_b),
         button_mute: clean_opt(look.button_mute),
         button_solo: clean_opt(look.button_solo),
+        button_dyn: clean_opt(look.button_dyn),
+        button_eq: clean_opt(look.button_eq),
+        button_color: clean_opt(look.button_color),
         led_colors: clean_palette(&look.led_colors),
     }
 }
@@ -140,6 +143,9 @@ pub fn clean(prefs: UiPrefs) -> UiPrefs {
             button_b: clean_opt(t.button_b),
             button_mute: clean_opt(t.button_mute),
             button_solo: clean_opt(t.button_solo),
+            button_dyn: clean_opt(t.button_dyn),
+            button_eq: clean_opt(t.button_eq),
+            button_color: clean_opt(t.button_color),
             led_colors: clean_palette(&t.led_colors),
             meter_bottom: clean_opt(t.meter_bottom),
             meter_top: clean_opt(t.meter_top),

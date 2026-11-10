@@ -150,6 +150,11 @@ export interface Look {
   buttonB: string | null;
   buttonMute: string | null;
   buttonSolo: string | null;
+  /** Lit DYN, EQ and COLOR buttons (since 2026-11-10). Optional so that older
+   *  literals compile; absent and `null` both mean unset (chapter 60 §5.1). */
+  buttonDyn?: string | null;
+  buttonEq?: string | null;
+  buttonColor?: string | null;
   ledColors: string[];
 }
 

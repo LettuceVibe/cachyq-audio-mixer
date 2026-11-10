@@ -216,23 +216,23 @@
     color: var(--text-2);
   }
   .route.lit {
-    --lit: var(--btn-a, var(--accent));
+    --lit: var(--btn-a, var(--look-lit));
     background: color-mix(in srgb, var(--lit) 14%, transparent);
     color: var(--lit);
     border-color: var(--lit);
   }
   .route.b.lit {
-    --lit: var(--btn-b, var(--accent));
+    --lit: var(--btn-b, var(--look-lit));
   }
   .mute.lit {
-    background: var(--btn-mute, var(--mute));
-    border-color: var(--btn-mute, var(--mute));
-    color: var(--btn-mute-ink, #1a0506);
+    background: var(--btn-mute, var(--look-lit));
+    border-color: var(--btn-mute, var(--look-lit));
+    color: var(--btn-mute-ink, #141414);
   }
   .solo.lit {
-    background: var(--btn-solo, var(--solo));
-    border-color: var(--btn-solo, var(--solo));
-    color: var(--btn-solo-ink, #1a1002);
+    background: var(--btn-solo, var(--look-lit));
+    border-color: var(--btn-solo, var(--look-lit));
+    color: var(--btn-solo-ink, #141414);
   }
 
   /* Mini rows (chapter 50 §3.4): the row tab on top, the row body under it.

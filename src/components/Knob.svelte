@@ -267,7 +267,7 @@
     stroke: var(--border-1);
   }
   .valuearc {
-    stroke: var(--knob-color, var(--accent));
+    stroke: var(--knob-color, var(--look-lit));
   }
   .bypassed .valuearc {
     stroke: var(--text-3);
@@ -278,10 +278,10 @@
     stroke-width: 1;
   }
   .turning .cap {
-    stroke: var(--knob-color, var(--accent));
+    stroke: var(--knob-color, var(--look-lit));
   }
   .pointer {
-    stroke: var(--knob-pointer, var(--text-1));
+    stroke: var(--knob-pointer, var(--look-pointer));
     stroke-width: 2;
     stroke-linecap: round;
   }
@@ -305,7 +305,7 @@
     border-radius: 2px;
   }
   .toggle.enabled {
-    color: var(--knob-color, var(--accent));
+    color: var(--knob-color, var(--look-lit));
   }
   .toggle:hover {
     background: var(--bg-4);
