@@ -56,13 +56,15 @@
   {#snippet trigger()}
     <button class="gear iconbtn" title="Settings" aria-label="Settings" aria-haspopup="menu" aria-expanded={open} onclick={() => (open = !open)}>
       <svg viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
-        <circle cx="7" cy="7" r="2.6" fill="none" stroke="currentColor" stroke-width="1.25" />
+        <!-- A gear outline: eight flat-topped teeth around a small round hole. -->
         <path
-          d="M7 1.2v2M7 10.8v2M1.2 7h2M10.8 7h2M2.9 2.9l1.4 1.4M9.7 9.7l1.4 1.4M2.9 11.1l1.4-1.4M9.7 4.3l1.4-1.4"
+          d="M6.05 2.6L6.19 0.95L7.81 0.95L7.95 2.6A4.5 4.5 0 0 1 9.44 3.22L10.7 2.15L11.85 3.3L10.78 4.56A4.5 4.5 0 0 1 11.4 6.05L13.05 6.19L13.05 7.81L11.4 7.95A4.5 4.5 0 0 1 10.78 9.44L11.85 10.7L10.7 11.85L9.44 10.78A4.5 4.5 0 0 1 7.95 11.4L7.81 13.05L6.19 13.05L6.05 11.4A4.5 4.5 0 0 1 4.56 10.78L3.3 11.85L2.15 10.7L3.22 9.44A4.5 4.5 0 0 1 2.6 7.95L0.95 7.81L0.95 6.19L2.6 6.05A4.5 4.5 0 0 1 3.22 4.56L2.15 3.3L3.3 2.15L4.56 3.22A4.5 4.5 0 0 1 6.05 2.6Z"
+          fill="none"
           stroke="currentColor"
           stroke-width="1.25"
-          stroke-linecap="round"
+          stroke-linejoin="round"
         />
+        <circle cx="7" cy="7" r="1.9" fill="none" stroke="currentColor" stroke-width="1.25" />
       </svg>
     </button>
   {/snippet}
