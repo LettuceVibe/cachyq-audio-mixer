@@ -64,8 +64,8 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | X-11 | Listening test of the DSP | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 44aaf19 | Partial | Limiter held peaks at exactly −1.00 dBFS (strip reached +10.2) and left quiet speech untouched; no clicks while turning COMP. Gate not shown: room noise after the strip (−32 dBFS) stayed above the −40 dB threshold. Open: Mic (hardware) strip output 8–12 dB above the raw mic with all gains at unity; tier A (virtual strips) passes. Evidence x11-take2-*. |
 | X-12 | Knob with the pointer locked | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 9a2bd72 | Pass (Wayland, Flatpak) | Cursor hidden and still while turning, value follows movement to the knob ends, cursor back on release, Esc restores. Before 9a2bd72 the knob turned only after release (cancelled pointerdown suppressed the press's mouse events). Native build and X11 not tried. |
 | X-13 | Flatpak tray, NVIDIA/Wayland and GNOME | | | | |
-| X-14 | PipeWire stopped at launch | | | | |
-| X-15 | Layout in the packaged window | | | | |
+| X-14 | PipeWire stopped at launch | 2026-11-10 | KDE Plasma 6.8.2 Wayland, native 4872641 and Flatpak 9a2bd72 | Pass (native) | Native: retries every 15 s; PipeWire back at +20 s, mixer up at the next retry (+32 s). Flatpak, PipeWire never back: exits at 75.2 s. Flatpak cannot recover if PipeWire is down at launch: the sandbox only gets the socket if it exists at launch, so it retries until 75 s and exits. |
+| X-15 | Layout in the packaged window | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 9a2bd72 | Pass (full layout) | Minimum (320 × 240), medium and maximised: everything scales, nothing overflows or is cut at the bottom. Chat dragged before New Music, minimised and restored. A mini virtual strip shows MAIN at the top with empty space below, as ch 50 §3.3 says. Whole-window Mini (row) layout not checked. |
 | W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
 | W-02 | WebKitGTK: `:empty`, `color-mix()`, `cqi` | | | | |
 | W-03 | Window drag, grips and maximise, packaged | | | | |
