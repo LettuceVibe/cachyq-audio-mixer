@@ -52,7 +52,7 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | Id | Short | Date | Desktop and build | Result | Notes |
 |---|---|---|---|---|---|
 | X-01 | Quit paths leave nothing behind | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Pass | Tray Quit, SIGTERM, Ctrl-C and logout: no process and no cachyq nodes left (evidence x01-*). |
-| X-02 | Second launch, menu and autostart | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Pass, autostart pending | Second launch from the menu and while minimised shows the one window, one process (x02-*). The autostart step waits for D-01. |
+| X-02 | Second launch, menu and autostart | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Pass | Second launch from the menu and while minimised shows the one window, one process (x02-*). Step 4 (2026-11-10, Flatpak 5e5a0c8): ran the autostart entry's `Exec=flatpak run io.github.LettuceVibe.CachyQ --minimized` with the app running; exit 0, still one process (pid 304253), 24 cachyq nodes before and after, no duplicates. |
 | X-03 | Mono mic reaches both channels of a B bus | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Skipped | Owner skipped it (no spare USB mic for the test). |
 | X-04 | Profile switches and a playing browser | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Pass | Routing followed each profile; Brave pauses itself after the move (browser behaviour, not the app). |
 | X-05 | Rename a strip a program plays into | 2026-11-09 | KDE Plasma 6.8.2 Wayland, Flatpak (17:55 build) | Pass | Rename recreates the device; Brave pauses itself as in X-04. E-51 shows a playing client follows the renamed strip. Names now "CachyQ …" (bd69df4). |
@@ -72,7 +72,7 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
 | W-02 | WebKitGTK: `:empty`, `color-mix()`, `cqi` | | | | |
 | W-03 | Window drag, grips and maximise, packaged | | | | |
-| D-01 | Autostart on, then a real login | | | | |
+| D-01 | Autostart on, then a real login | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 5e5a0c8 | Step 1 pass; login pending | Autostart on writes `~/.config/autostart/io.github.LettuceVibe.CachyQ.desktop` with `Exec=flatpak run io.github.LettuceVibe.CachyQ --minimized` and `X-Flatpak=io.github.LettuceVibe.CachyQ`. Steps 2–4 (log out and in, turn off) to do. |
 | D-02 | Native Wayland look and input | | | | |
 | D-03 | WebKitGTK cache (item 10) | | | | |
 
