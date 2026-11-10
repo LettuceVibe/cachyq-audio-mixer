@@ -16,6 +16,7 @@ use tauri::State;
 
 use crate::app::Shell;
 use crate::autostart::{self, AutostartEnv};
+use crate::move_handle::MoveHandle;
 
 type Shared<'a> = State<'a, Arc<Shell>>;
 type Answer = Result<(), String>;
@@ -61,6 +62,13 @@ pub fn get_autostart() -> Result<bool, String> {
 #[tauri::command]
 pub fn set_autostart(on: bool) -> Answer {
     autostart::set(&AutostartEnv::from_process(), on)
+}
+
+/// Whether the pointer is over the top bar's bare surface (chapter 30 §7.15).
+/// Fire-and-forget: stores the flag, never fails, does nothing else.
+#[tauri::command]
+pub fn set_window_move_handle(handle: State<'_, MoveHandle>, over: bool) {
+    handle.set(over);
 }
 
 // ---- forwarded to the engine ------------------------------------------------

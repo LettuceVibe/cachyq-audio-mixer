@@ -11,6 +11,7 @@ import { ensurePalette, normalizeHex, samePalette } from "../utils/led";
 import { removePreset, renamePreset, savePreset } from "../utils/eqPresets";
 import { applyTheme, stockPalette } from "./theme";
 import {
+  COLOR_FIELDS,
   cleared,
   lookOf,
   normalizeTheme,
@@ -77,6 +78,16 @@ class PrefsStore {
    *  stock app-wide, back to the app-wide colours for a column. */
   reset(key: string | null, fields: readonly ColorField[], palette = false): void {
     this.theme = cleared(this.theme, key, fields, palette);
+    this.#themeChanged();
+  }
+
+  /** The Colors panel's RESET (chapter 60 §7.8): unset every app-wide colour
+   *  (all nine single colours and the meter palette) and put the two meter
+   *  brushes back to `bottom` and `top`, as one change: one write, one update
+   *  of the mixer. No column's own colours are touched. */
+  resetAllColors(bottom: string, top: string): void {
+    const unset = cleared(this.theme, null, COLOR_FIELDS, true);
+    this.theme = { ...unset, meterBottom: normalizeHex(bottom), meterTop: normalizeHex(top) };
     this.#themeChanged();
   }
 

@@ -66,9 +66,9 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | X-13 | Flatpak tray, NVIDIA/Wayland and GNOME | | | | |
 | X-14 | PipeWire stopped at launch | 2026-11-10 | KDE Plasma 6.8.2 Wayland, native 4872641 and Flatpak 9a2bd72 | Pass (native) | Native: retries every 15 s; PipeWire back at +20 s, mixer up at the next retry (+32 s). Flatpak, PipeWire never back: exits at 75.2 s. Flatpak cannot recover if PipeWire is down at launch: the sandbox only gets the socket if it exists at launch, so it retries until 75 s and exits. |
 | X-15 | Layout in the packaged window | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 9a2bd72 | Pass (full layout) | Minimum (320 × 240), medium and maximised: everything scales, nothing overflows or is cut at the bottom. Chat dragged before New Music, minimised and restored. A mini virtual strip shows MAIN at the top with empty space below, as ch 50 §3.3 says. Whole-window Mini (row) layout not checked. |
-| X-16 | Transparent margin, grips, top bar and maximise button | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a | Fail (top-bar move) | Margin grips resize with inward-pointing arrows; pressing and dragging on the mixer up to its edge resizes nothing; double-click on the bar does nothing; maximise shows the restore icon and tooltip. **Fails:** pressing the top bar to drag while the pointer is already moving does not grab the window (it stays in place), also with the retry of 46efa48. Not recorded: snapped-window gaps, evidence recording. |
-| X-17 | Mini rows: row tabs and alignment | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a | Pass | Works as intended. Change requested: the minimise and reset-strip buttons belong next to the strip name (on the row tab), not beside the device menu. |
-| X-18 | New stock colours; DYN, EQ and COLOR swatches; M and S lit like the other buttons | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a | Pass | Owner: "perfect". Change requested: every reset button in the Colors panel resets all colours, not just the open category. |
+| X-16 | Transparent margin, grips, top bar and maximise button; the window move with the pointer in motion | | | | Earlier pass (2026-11-10, KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a): Fail (top-bar move). Margin grips resize with inward-pointing arrows; pressing and dragging on the mixer up to its edge resizes nothing; double-click on the bar does nothing; maximise shows the restore icon and tooltip. Pressing the top bar to drag while the pointer is already moving did not grab the window, also with the retry of 46efa48. Not recorded then: snapped-window gaps, evidence recording. **To do again after spec 61032ac: step 10 (new), with `RUST_LOG=debug`.** |
+| X-17 | Mini rows: row tabs, their buttons and alignment | | | | Earlier pass (2026-11-10, Flatpak 0726d9a): Pass; the owner asked for the minimise and reset-strip buttons on the row tab, next to the name. **To do again after spec 61032ac: step 6 (new) and the changed steps 2 and 4.** |
+| X-18 | New stock colours; DYN, EQ and COLOR swatches; M and S lit like the other buttons; RESET and USE ALL reset everything | | | | Earlier pass (2026-11-10, Flatpak 0726d9a): Pass, "perfect"; the owner asked for every reset button in the Colors panel to reset all colours. **To do again after spec 61032ac: step 4 (new).** |
 | W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
 | W-02 | WebKitGTK: `:empty`, `color-mix()`, `cqi` | | | | |
 | W-03 | Window drag, grips and maximise, packaged | | | | |
@@ -325,7 +325,7 @@ the zoom matches the new mixer area without a further resize. A dropdown or
 menu near the edge shows all of its items. Evidence: screenshots at three
 sizes.
 
-## X-16 Transparent margin, grips, top bar and maximise button
+## X-16 Transparent margin, grips, top bar, maximise button and the window move
 
 Why: on KDE Plasma under Wayland, grabbing just inside the window resized it
 (the 3 px band at the window's edge still lay over the mixer's outermost
@@ -334,6 +334,14 @@ an 8 px margin; the grips lie only in that margin, at the corners (an L with
 32 px arms) and over the middle third of each side, and no press on the mixer
 resizes. The bar has no double-click maximise, and the maximise button shows
 the window's state (chapter 50 §2, §4.1, §5.13).
+
+Since 2026-11-10 (after the first try of this check) the top bar also moves
+the window when the pointer is already moving as the button goes down: on
+Linux the shell starts the move itself inside the press, when the page has
+said beforehand that the pointer is over the bare bar (chapter 30 §7.15;
+chapter 50 §5.13; item 19 of the platform table). Step 10 checks it. **Only a
+person at the real desktop can: no test environment has the compositor that
+decides.**
 
 In the packaged window on KDE Plasma under Wayland (and on X11 where
 available), not maximised:
@@ -375,14 +383,50 @@ available), not maximised:
    the tiled edges (accepted, chapter 50 §7 item 17).
 9. Shrink the mixer as far as it goes. Look for: 320 × 240 and no further.
 
-Evidence: a short screen recording with the cursor visible, and
+10. **The window move with the pointer in motion.** Run the app from a
+    terminal with `RUST_LOG=debug` (the Flatpak:
+    `flatpak run --env=RUST_LOG=debug io.github.LettuceVibe.CachyQ`) and keep
+    its standard error in view. Not maximised:
+    a. With the pointer at rest on the bare top bar, press the left button and
+       drag.
+    b. Sweep the pointer along the bar at a slow, a medium and a fast pace, and
+       press the left button without stopping the pointer, then keep moving:
+       ten tries at each pace, starting from the mixer's body, from the
+       margin, and from outside the window.
+    c. Press while moving, and double-press while moving (two quick presses).
+    d. While moving, press on the profile chip, on a window button and on a
+       pop menu; and with a pop menu or the Colors panel open, press on the
+       bare bar.
+
+    Look for: the window follows the pointer in every try of a, b and c, at
+    rest and in motion, at every pace; the first press of a double-press
+    already moves it; it never maximises. Each try shows a debug line from the
+    shell saying the press was **taken**, with button 1 and the position and
+    time it passed to the move request (the time is not 0). In d the chip and
+    the window button act as buttons and move nothing; with a menu or panel
+    open the shell does not take the press (a debug line saying the flag was
+    false); the press closes the menu and the page's own request still tries to
+    move the window as before, which may fail while the pointer is moving (the
+    known limit of that fallback; not a failure of this step).
+
+    If a try fails, write down: the pace, where the pointer started, whether a
+    debug line appeared and what it said (no line: the page had not set the
+    flag in time; "taken" with no movement: the compositor refused the
+    request), the desktop and its version (KDE Plasma and KWin), and the
+    display server; then report it to the owner for the spec to revisit. The
+    step does not pass until all tries move the window.
+
+Evidence: a short screen recording with the cursor visible, the debug lines of
+step 10 (a file with the terminal's output), and
 `echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP`.
 
-## X-17 Mini rows: row tabs and alignment
+## X-17 Mini rows: row tabs, their buttons and alignment
 
 Why: since 2026-11-10 each Mini row carries its name on a small tab of its
 own, which renames, opens the row's menu and is the only place the row is
-dragged from (chapter 50 §3.4, §5.12).
+dragged from (chapter 50 §3.4, §5.12). Since the owner's request of
+2026-11-10 the row's reset and minimise buttons are on the tab too, right
+after the name, no longer beside the device menu.
 
 In the packaged window, with a Mini profile that has hardware, virtual and bus
 rows:
@@ -391,24 +435,52 @@ rows:
    from the card's top-left edge (a bus's tab starts with its id); on each
    section's first row it hangs just under the section's tab.
 2. Look down the rack. Look for: the device menus, the button lines, the
-   faders and the knob columns line up from row to row.
-3. Drag a row by its tab, then try to drag it by its title line, by the space
-   beside the tab and by the gap above the tab on a section's first row. Look
-   for: only the tab moves it.
-4. Double-click a tab. Look for: the name becomes a field inside the tab;
-   Enter renames the row. Right-click a tab. Look for: the row's menu
+   faders and the knob columns line up from row to row. Each row's device
+   menu fills the whole of its part of the title line and is the same width
+   in every row, input rows and bus rows alike; the routing, M and S buttons
+   still start at the same place in every row.
+3. Drag a row by its tab (by the name, or the bare part of the tab), then try
+   to drag it by its title line, by the space beside the tab and by the gap
+   above the tab on a section's first row. Look for: only the tab's own
+   surface moves it.
+4. Double-click a tab's name. Look for: the name becomes a field inside the
+   tab (the tab's buttons are hidden meanwhile); Enter renames the row and the
+   buttons come back. Right-click a tab's name. Look for: the row's menu
    (Rename…, Minimize, …).
 5. Minimise a row and drag it from anywhere on it. Look for: it moves.
+6. **The buttons on the tab** (owner request, 2026-11-10). Look at an input
+   row's tab: the name, then ↺ (reset) and a minimise button, a little
+   smaller than the full layout's, right after the name; a bus row's tab has
+   its id, its name and the minimise button only. The title line holds no
+   reset and no minimise. Then:
+   a. Press each button and drag a few pixels. Look for: the row does not
+      lift; the pointer over a button is the ordinary pointer, not the hand
+      that grabs.
+   b. Double-click each button. Look for: no rename field opens.
+   c. Right-click each button. Look for: no menu opens (neither the row's nor
+      the section's "add" menu).
+   d. Click ↺ once. Look for: it reads "SURE?" in the lit plate look and the
+      tab grows to the right; nothing else in the row moves. Click again
+      within 2.5 s: the strip resets. Click once and wait 3 s: it goes back to
+      ↺.
+   e. Click the minimise button. Look for: the row folds. Put it back.
+   f. Give a row a very long name. Look for: the tab stops at 180 px, the name
+      is cut with an ellipsis, and the buttons stay whole; with ↺ armed the
+      name still shows at least about 110 px.
+   g. Switch to the full layout. Look for: the columns still have reset and
+      minimise at the right end of their name row.
 
-Evidence: a screenshot of the whole Mini rack, and a short recording of
-steps 3 to 5.
+Evidence: a screenshot of the whole Mini rack, a close-up of an input row's
+and a bus row's tab, and a short recording of steps 3 to 6.
 
-## X-18 New stock colours and the DYN, EQ and COLOR swatches
+## X-18 New stock colours, the DYN, EQ and COLOR swatches, and the resets
 
 Why: the owner's saved colours became the stock look on 2026-11-10, and the
 DYN, EQ and COLOR buttons got lit colours of their own, and M and S now light
 like every other button instead of filling solid (chapter 10 §9.5, chapter 30
-§5.6, chapter 50 §1.5, §1.7, §4.8, §6.5).
+§5.6, chapter 50 §1.5, §1.7, §4.8, §6.5). Since the owner's request of
+2026-11-10 the Colors panel's RESET and USE ALL reset every colour, not just
+the open tab (chapter 50 §6.5, chapter 60 §7.8).
 
 1. Quit the app and move your configuration directory out of the way (do not
    delete it): `mv ~/.config/cachyq-audio-mixer ~/.config/cachyq-audio-mixer.bak`
@@ -430,8 +502,25 @@ like every other button instead of filling solid (chapter 10 §9.5, chapter 30
    your own colours are exactly as before; what you had left at stock is the
    new stock; DYN, EQ and COLOR are green.
 
+4. **RESET and USE ALL reset everything** (owner request, 2026-11-10). With
+   "All sliders" chosen, change a button colour, a knob colour and a meter
+   colour (paint the meters with a pattern, for example RAINBOW), and give
+   one column colours of its own on each tab. Open the KNOBS tab and press
+   RESET. Look for: all three tabs are back to stock at once (buttons and
+   rings green, pointers grey, meters green to purple, the BOTTOM and TOP
+   brushes `#00BA69` and `#8D00B8`); the tab, the selected swatch and the
+   chosen column did not change; the column keeps its own colours and its
+   dot. Repeat from the BUTTONS tab and from the METERS tab. Hover over RESET:
+   the tooltip reads "Reset all colors on every tab (buttons, knobs and
+   meters) to the defaults". Now choose the column that has colours on all
+   three tabs and press USE ALL on any one tab. Look for: it follows the
+   app-wide colours on all three tabs (its swatches read ALL, its dot has left
+   the column menu), other columns and the app-wide colours are unchanged. The
+   tooltip reads "Clear every color of this column and use the All sliders
+   colors again". No confirmation appears in either case.
+
 Evidence: a screenshot of the mixer and of the BUTTONS tab after step 1 and
-after step 2.
+after step 2, and of the three tabs before and after step 4.
 
 ---
 

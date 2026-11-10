@@ -25,7 +25,7 @@
     solidPalette,
     stripesPalette,
   } from "../lib/utils/led";
-  import { BUTTON_FIELDS, KNOB_FIELDS, columnKey, hasLook, hasOwn, lookOf, lookVars, type ColorField } from "../lib/utils/looks";
+  import { COLOR_FIELDS, columnKey, hasLook, hasOwn, lookOf, lookVars, type ColorField } from "../lib/utils/looks";
   import { cssVars } from "../lib/utils/cssVars";
 
   type Tab = "buttons" | "knobs" | "meters";
@@ -82,8 +82,10 @@
   });
 
   /** BOTTOM paints; TOP is the far end of gradients and stripes. Remembered in ui.toml. */
-  let brushBottom = $state(prefs.theme.meterBottom ?? "#00BA69");
-  let brushTop = $state(prefs.theme.meterTop ?? "#8D00B8");
+  const STOCK_BOTTOM = "#00BA69";
+  const STOCK_TOP = "#8D00B8";
+  let brushBottom = $state(prefs.theme.meterBottom ?? STOCK_BOTTOM);
+  let brushTop = $state(prefs.theme.meterTop ?? STOCK_TOP);
   $effect(() => prefs.setBrushes(brushBottom, brushTop));
 
   // ---- the columns ---------------------------------------------------------
@@ -169,19 +171,24 @@
     target = SWATCHES[t][0]!.t;
   }
 
+  /** The plate in every tab's tools row (chapter 50 §6.5): RESET with "All
+   *  sliders" chosen unsets every app-wide colour of all three tabs, brushes
+   *  included, in one change; USE ALL with a column chosen clears all ten
+   *  fields of that column's look. Neither asks, and neither touches the tab,
+   *  the swatch or the column chosen. */
   function reset() {
-    if (tab === "knobs") prefs.reset(column, KNOB_FIELDS);
-    else if (tab === "buttons") prefs.reset(column, BUTTON_FIELDS);
-    else prefs.reset(column, [], true);
+    if (column !== null) {
+      prefs.reset(column, COLOR_FIELDS, true);
+      return;
+    }
+    brushBottom = STOCK_BOTTOM;
+    brushTop = STOCK_TOP;
+    prefs.resetAllColors(STOCK_BOTTOM, STOCK_TOP);
   }
   const resetTitle = $derived(
     column !== null
-      ? "Follow the All sliders colors again"
-      : tab === "knobs"
-        ? "Back to the stock green and grey"
-        : tab === "buttons"
-          ? "Back to the stock green"
-          : "Back to the stock green and purple blend",
+      ? "Clear every color of this column and use the All sliders colors again"
+      : "Reset all colors on every tab (buttons, knobs and meters) to the defaults",
   );
 
   /** COPY: every other swatch, on every tab. */

@@ -73,8 +73,9 @@
   --btn-gap: 4px;
   --mini-gap: 8px;
   --row-tab-h: 14px;
-  --row-name-tab-h: 12px;
+  --row-name-tab-h: 16px;
   --row-head-w: 132px;
+  --row-tab-max-w: 180px;
   --row-title-w: 300px;
   --mini-fader-min: 180px;
   --mini-knobs-w: 124px;

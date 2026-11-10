@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 /** Chapter 90 P-14 and P-15: the top bar's window chrome (chapter 50 §4.1,
  *  §5.13) against a fake window module. The fake records the shell requests
- *  and hands the test the maximise watcher's callback, so the test decides
- *  when the "shell" reports; `IS_TAURI` is switchable. (P-13, the margin and
- *  the grips, is in frame.test.ts; P-12 in utils/grips.test.ts.)
+ *  (the page's own move request, the fallback, and the calls to
+ *  `setMoveHandle`) and hands the test the maximise watcher's callback, so the
+ *  test decides when the "shell" reports; `IS_TAURI` is switchable. The shell's
+ *  handler never takes a press here (the flag is not set by the test): P-15 is
+ *  the fallback. (P-13, the margin and the grips, is in frame.test.ts; P-12 in
+ *  utils/grips.test.ts; the flag's logic, P-22, is in moveHandle.test.ts.)
  *
  *  DOM contract these tests rely on: the top bar is `.topbar`; the maximise
  *  button is the button labelled "Maximize" or "Restore". */
@@ -16,6 +19,7 @@ const fake = vi.hoisted(() => ({
   /** The watcher's callback while subscribed; the "shell" calls it. */
   report: null as ((maximized: boolean) => void) | null,
   startWindowDrag: vi.fn(),
+  setMoveHandle: vi.fn(),
   toggleMaximize: vi.fn(),
 }));
 
@@ -28,7 +32,9 @@ vi.mock("../lib/ipc", async (original) => ({
 
 vi.mock("../lib/window", async (original) => ({
   ...(await original<typeof import("../lib/window")>()),
-  startWindowDrag: async () => void fake.startWindowDrag(),
+  // Like the real ones, they do nothing outside the shell.
+  startWindowDrag: async () => void (fake.tauri && fake.startWindowDrag()),
+  setMoveHandle: (over: boolean) => void (fake.tauri && fake.setMoveHandle(over)),
   toggleMaximize: async () => void fake.toggleMaximize(),
   // Like the real one outside the shell, it does not call back by itself.
   watchMaximized: async (cb: (maximized: boolean) => void) => {
@@ -68,6 +74,7 @@ beforeEach(() => {
   fake.tauri = true;
   fake.report = null;
   fake.startWindowDrag.mockClear();
+  fake.setMoveHandle.mockClear();
   fake.toggleMaximize.mockClear();
 });
 
@@ -136,52 +143,83 @@ describe("P-14 the maximise button shows the window's state", () => {
   });
 });
 
-describe("P-15 the top bar has no double-click maximise", () => {
-  it("starts a move on every bare press and never toggles maximise", async () => {
+describe("P-15 the top bar's own move request (the fallback) and no double-click maximise", () => {
+  const bareBar = async () => {
     const root = render(TopBar);
     await report(false);
     const bar = root.querySelector<HTMLElement>(".topbar")!;
     expect(bar).toBeTruthy();
+    return bar;
+  };
+  const moves = (n: number) => {
+    for (let i = 0; i < n; i++) window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1 }));
+  };
 
+  it("(1) one request for a left press released before any movement", async () => {
+    const bar = await bareBar();
     press(bar, "pointerdown", { detail: 1 });
-    press(bar, "pointerdown", { detail: 2 });
-    press(bar, "dblclick", { detail: 2 });
-    expect(fake.startWindowDrag).toHaveBeenCalledTimes(2);
-    expect(fake.toggleMaximize).not.toHaveBeenCalled();
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    expect(fake.startWindowDrag).toHaveBeenCalledTimes(1);
+  });
 
-    // The profile chip, and an element marked data-no-drag (a menu wrapper).
+  it("(2) one request for the press of a double press and none for the dblclick", async () => {
+    const bar = await bareBar();
+    press(bar, "pointerdown", { detail: 1 });
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    press(bar, "pointerdown", { detail: 2 });
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    expect(fake.startWindowDrag).toHaveBeenCalledTimes(2);
+    press(bar, "dblclick", { detail: 2 });
+    expect(fake.startWindowDrag, "none for the dblclick").toHaveBeenCalledTimes(2);
+    expect(fake.toggleMaximize, "no toggle-maximise request, ever").not.toHaveBeenCalled();
+  });
+
+  it("(3) three requests for a press held through four movements: the press and one at each of the first two movements", async () => {
+    const bar = await bareBar();
+    press(bar, "pointerdown");
+    expect(fake.startWindowDrag).toHaveBeenCalledTimes(1);
+    moves(1);
+    expect(fake.startWindowDrag).toHaveBeenCalledTimes(2);
+    moves(1);
+    expect(fake.startWindowDrag).toHaveBeenCalledTimes(3);
+    moves(2);
+    expect(fake.startWindowDrag, "none at the third and fourth movements").toHaveBeenCalledTimes(3);
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    moves(2);
+    expect(fake.startWindowDrag, "none after the release").toHaveBeenCalledTimes(3);
+    expect(fake.toggleMaximize).not.toHaveBeenCalled();
+  });
+
+  it("(3b) none at a movement after the release, even the first", async () => {
+    const bar = await bareBar();
+    press(bar, "pointerdown");
+    window.dispatchEvent(new MouseEvent("pointerup"));
+    moves(1);
+    expect(fake.startWindowDrag).toHaveBeenCalledTimes(1);
+  });
+
+  it("(4) none for the profile chip, an element marked data-no-drag, or a right press", async () => {
+    const bar = await bareBar();
     const chip = bar.querySelector(".profile button");
     expect(chip, "profile chip").toBeTruthy();
     press(chip!, "pointerdown", { detail: 1 });
     const noDrag = bar.querySelector("[data-no-drag]");
     expect(noDrag, "an element marked data-no-drag in the bar").toBeTruthy();
     press(noDrag!, "pointerdown", { detail: 1 });
-    expect(fake.startWindowDrag).toHaveBeenCalledTimes(2);
+    press(bar, "pointerdown", { button: 2 });
+    moves(3);
+    expect(fake.startWindowDrag).not.toHaveBeenCalled();
     expect(fake.toggleMaximize).not.toHaveBeenCalled();
   });
-});
 
-describe("P-15b a top-bar press that is not honoured is asked again", () => {
-  it("re-sends the move request while the left button stays down and events keep coming, never after release", async () => {
-    let now = 5000;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
+  it("(5) none outside the shell", async () => {
+    fake.tauri = false;
     const root = render(TopBar);
-    await report(false);
+    await settle();
     const bar = root.querySelector<HTMLElement>(".topbar")!;
-
     press(bar, "pointerdown");
-    expect(fake.startWindowDrag).toHaveBeenCalledTimes(1);
-    now += 10;
-    window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1 }));
-    expect(fake.startWindowDrag, "a quick move does not repeat the request").toHaveBeenCalledTimes(1);
-    now += 100;
-    window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1 }));
-    expect(fake.startWindowDrag).toHaveBeenCalledTimes(2);
-
-    window.dispatchEvent(new MouseEvent("pointerup"));
-    now += 500;
-    window.dispatchEvent(new MouseEvent("pointermove", { buttons: 1 }));
-    expect(fake.startWindowDrag, "no retry after the release").toHaveBeenCalledTimes(2);
-    expect(fake.toggleMaximize).not.toHaveBeenCalled();
+    moves(3);
+    expect(fake.startWindowDrag).toHaveBeenCalledTimes(0);
+    expect(fake.setMoveHandle).not.toHaveBeenCalled();
   });
 });

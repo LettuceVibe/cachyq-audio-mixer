@@ -430,9 +430,9 @@ describe("P-17 Mini layout: a row is picked up only by its row tab", () => {
       const top = i * 100;
       rects.set(row, { left: 0, top, width: 800, height: row.classList.contains("folded") ? 26 : 96 });
       const tab = row.querySelector("[data-grip]");
-      if (tab) rects.set(tab, { left: 8, top: top + 18, width: 60, height: 12 });
+      if (tab) rects.set(tab, { left: 8, top: top + 18, width: 60, height: 16 });
       const body = row.querySelector("[data-faders]");
-      if (body) rects.set(body, { left: 8, top: top + 34, width: 784, height: 58 });
+      if (body) rects.set(body, { left: 8, top: top + 38, width: 784, height: 54 });
     });
     stubRects(rects);
     return rects;

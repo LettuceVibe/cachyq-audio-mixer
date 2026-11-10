@@ -8,6 +8,7 @@
 
 pub mod autostart;
 pub mod exit;
+pub mod move_handle;
 pub mod nvidia;
 pub mod prefs;
 pub mod pump;
@@ -26,6 +27,7 @@ use cachyq_protocol::product::APP;
 use tauri::{Manager, RunEvent, WindowEvent};
 
 use crate::app::Shell;
+use crate::move_handle::MoveHandle;
 use crate::prefs::PrefsFile;
 use crate::window_policy::{on_close_request, on_second_launch, on_start, wants_minimized};
 
@@ -63,6 +65,10 @@ pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     let hidden = wants_minimized(&args);
 
+    // The window-move flag (chapter 30 §7.15): set by the command, read by the
+    // Linux press handler.
+    let move_handle = MoveHandle::default();
+
     let built = tauri::Builder::default()
         // First, so a second launch hands over its arguments and leaves
         // before an engine exists (chapter 30 §7.8).
@@ -79,6 +85,7 @@ pub fn run() {
             commands::get_reconnecting,
             commands::get_autostart,
             commands::set_autostart,
+            commands::set_window_move_handle,
             commands::set_gain,
             commands::set_mute,
             commands::set_solo,
@@ -120,8 +127,11 @@ pub fn run() {
                 }
             }
         })
+        .manage(move_handle.clone())
         .setup(move |app| {
             let handle = app.handle().clone();
+            #[cfg(target_os = "linux")]
+            connect_move_handler(app, move_handle);
             let shell = app::start(&handle, PrefsFile::at(config_dir), hidden);
             app.manage(shell.clone());
             shell.apply(&handle, on_start(&args));
@@ -145,6 +155,24 @@ pub fn run() {
             }
         }
     });
+}
+
+/// Connects the window-move press handler to the main window's web view
+/// (chapter 30 §7.15). It runs on the toolkit's main thread, and since the
+/// window exists but has not been shown, before the first press can happen.
+#[cfg(target_os = "linux")]
+fn connect_move_handler(app: &tauri::App, handle: MoveHandle) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        log::warn!("window move: no main window, the page's own request does the move");
+        return;
+    };
+    let connected = window.with_webview(move |webview| {
+        crate::move_handle::connect(&webview.inner(), handle);
+        log::debug!("window move: press handler connected");
+    });
+    if let Err(e) = connected {
+        log::warn!("window move: cannot reach the web view ({e}); the page's own request does the move");
+    }
 }
 
 mod signals {

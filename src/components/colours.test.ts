@@ -229,7 +229,7 @@ describe("P-18 the new stock look", () => {
     ]);
   });
 
-  it("changes every swatch, and RESET on each tab puts everything back to unset", async () => {
+  it("changes every swatch, and one RESET (on any tab) puts everything back to unset", async () => {
     const root = renderPanel();
     const edit = (label: string, hex: string) => {
       click(swatch(root, label));
@@ -243,10 +243,7 @@ describe("P-18 the new stock look", () => {
     click(buttonByText(root, "RAINBOW"));
     expect(prefs.theme.ledColors).toHaveLength(75);
 
-    click(buttonByText(root, "RESET"));
-    click(buttonByText(root, "KNOBS"));
-    click(buttonByText(root, "RESET"));
-    click(buttonByText(root, "BUTTONS"));
+    // Chapter 50 §6.5: one press, on the tab that happens to be open.
     click(buttonByText(root, "RESET"));
 
     const t = await savedTheme();
