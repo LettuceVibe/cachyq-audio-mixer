@@ -66,6 +66,8 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | X-13 | Flatpak tray, NVIDIA/Wayland and GNOME | | | | |
 | X-14 | PipeWire stopped at launch | 2026-11-10 | KDE Plasma 6.8.2 Wayland, native 4872641 and Flatpak 9a2bd72 | Pass (native) | Native: retries every 15 s; PipeWire back at +20 s, mixer up at the next retry (+32 s). Flatpak, PipeWire never back: exits at 75.2 s. Flatpak cannot recover if PipeWire is down at launch: the sandbox only gets the socket if it exists at launch, so it retries until 75 s and exits. |
 | X-15 | Layout in the packaged window | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 9a2bd72 | Pass (full layout) | Minimum (320 × 240), medium and maximised: everything scales, nothing overflows or is cut at the bottom. Chat dragged before New Music, minimised and restored. A mini virtual strip shows MAIN at the top with empty space below, as ch 50 §3.3 says. Whole-window Mini (row) layout not checked. |
+| X-16 | Edge grips, top bar and maximise button | | | | |
+| X-17 | Mini rows: row tabs and alignment | | | | |
 | W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
 | W-02 | WebKitGTK: `:empty`, `color-mix()`, `cqi` | | | | |
 | W-03 | Window drag, grips and maximise, packaged | | | | |
@@ -297,10 +299,74 @@ installed); `tests/manual/evidence.sh x14-up` after step 3; exit time from
 
 ## X-15 Layout in the packaged window
 
-Drag a column, minimise one, and make the window small (down to 320 × 240) and
-large; check the Mini layout too. Look for: layout and text sizes as in chapter
-50, and nothing overflows or is cut at the bottom edge. Evidence: screenshots
-at three sizes.
+In the packaged WebKitGTK window:
+
+1. Drag a column by its name line (in a Mini profile, drag a row by its row
+   tab).
+2. In the full layout, press between a column's device menu and its faders,
+   and in the card's padding beside the menu, and drag. Look for: no drag
+   starts (since 2026-11-10 only the name line, above the device menu, picks
+   a column up).
+3. Minimise a column, and make the window small (down to 320 × 240) and large;
+   check the Mini layout too.
+
+Look for: layout and text sizes as in chapter 50, and nothing overflows or is
+cut at the bottom edge. Evidence: screenshots at three sizes.
+
+## X-16 Edge grips, top bar and maximise button
+
+Why: on KDE Plasma under Wayland, grabbing just inside the window resized it
+and the top grip fought with the top bar's move. Since 2026-11-10 the grips lie
+only in a 3 px band at the outer edge, at the corners (an L with 16 px arms) and
+over the middle third of each side; the bar has no double-click maximise and the
+maximise button shows the window's state (chapter 50 §4.1, §5.13).
+
+In the packaged window on KDE Plasma under Wayland (and on X11 where
+available), not maximised:
+
+1. Hover, then drag, at each of the four corners and at the centre of each
+   side, at the very edge. Look for: the matching resize cursor, and the window
+   resizes.
+2. Press and drag 4 px inside each edge, away from the corners and side
+   centres. Look for: nothing resizes; on the top bar the window moves,
+   elsewhere the press acts on what is under it (a column, a control).
+3. Press and drag on the top bar's very top edge, outside its middle third.
+   Look for: the window moves.
+4. Double-click the top bar. Look for: the window does not maximise.
+5. Press the maximise button. Look for: the window maximises and the button
+   shows two overlapping squares with the tooltip "Restore". Press it again:
+   the window restores, the button shows the single square and "Maximize".
+6. Maximise and restore with the desktop's own shortcut or window menu. Look
+   for: the button's icon and tooltip follow. While maximised, no resize
+   cursor appears at the edges.
+
+Evidence: a short screen recording with the cursor visible, and
+`echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP`.
+
+## X-17 Mini rows: row tabs and alignment
+
+Why: since 2026-11-10 each Mini row carries its name on a small tab of its
+own, which renames, opens the row's menu and is the only place the row is
+dragged from (chapter 50 §3.4, §5.12).
+
+In the packaged window, with a Mini profile that has hardware, virtual and bus
+rows:
+
+1. Look at every unminimised row. Look for: a small tab with its name hanging
+   from the card's top-left edge (a bus's tab starts with its id); on each
+   section's first row it hangs just under the section's tab.
+2. Look down the rack. Look for: the device menus, the button lines, the
+   faders and the knob columns line up from row to row.
+3. Drag a row by its tab, then try to drag it by its title line, by the space
+   beside the tab and by the gap above the tab on a section's first row. Look
+   for: only the tab moves it.
+4. Double-click a tab. Look for: the name becomes a field inside the tab;
+   Enter renames the row. Right-click a tab. Look for: the row's menu
+   (Rename…, Minimize, …).
+5. Minimise a row and drag it from anywhere on it. Look for: it moves.
+
+Evidence: a screenshot of the whole Mini rack, and a short recording of
+steps 3 to 5.
 
 ---
 
@@ -325,8 +391,8 @@ resize the window while you look.
 | 11 | NVIDIA/Wayland only (X-13) | No protocol error |
 | 12 | Use the title bar and grips | They work (W-03) |
 | 13 | Open a dropdown near a group's edge | It is not clipped and not under the next column |
-| 14 | Move the pointer to the window's edges | Resize cursors appear and do not fight the title bar |
-| 15 | Double-click the title bar | It maximises, once, and double-clicking again restores it |
+| 14 | Move the pointer along the window's edges | Resize cursors appear only in the 3 px band at the very edge, at the corners and the middle third of each side, and do not fight the title bar (X-16) |
+| 15 | Double-click the title bar | Nothing special: each press just starts a move, and the window does not maximise (the maximise button does) |
 | 16 | Start the app cold | Label widths and heights do not change a moment after the window appears |
 
 Evidence: screenshots; developer-tools-free checks are fine. If anything is
@@ -362,9 +428,13 @@ Under both X11 and Wayland, native and Flatpak:
 1. Drag the top bar's empty surface: the window moves (the compositor moves it).
 2. Press on a button, an input or a menu inside the bar: the window does not
    move.
-3. Double-click the bar: maximise; again: restore.
-4. Move the pointer to each of the eight window edges and corners: the right
-   resize cursor appears; drag resizes. The grips are hidden while maximised.
+3. Double-click the bar: the window does not maximise (each press starts a
+   move). The maximise button maximises, then shows "Restore" with two
+   overlapping squares; pressing it again restores.
+4. Move the pointer to each of the four corners and to the centre of each
+   side, at the very edge: the right resize cursor appears; drag resizes.
+   4 px inside the edge, or along an edge outside its middle third, nothing
+   resizes. The grips are hidden while maximised.
 5. Window buttons (minimise, maximise, close) work; close goes to the tray.
 6. Resize, wait half a second, quit and start again: the size is remembered
    (not when maximised).
