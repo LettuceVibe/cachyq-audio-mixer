@@ -216,6 +216,27 @@ fn f27_an_older_file_keeps_every_colour() {
     assert_eq!(file.load(), loaded);
 }
 
+/// A hand-added ink key (`buttonMuteInk`, `buttonSoloInk`), app-wide or in a
+/// column, loads without error, every other value is kept, and the next save
+/// drops the keys (chapter 30 §5.6, "No ink fields"; owner decision 2026-11-10).
+#[test]
+fn f27_ink_keys_are_ignored_on_load_and_dropped_on_save() {
+    let file = PrefsFile::at(scratch("f27_ink"));
+    let text = "[theme]\nbuttonMute = \"#E5484D\"\nbuttonMuteInk = \"#1A0506\"\nbuttonSoloInk = \"#1A1002\"\nknobColor = \"#FFB020\"\n\n\
+                [theme.columns.\"in:Mic\"]\nbuttonSolo = \"#0000FF\"\nbuttonSoloInk = \"#FFFFFF\"\n";
+    fs::write(file.path(), text).unwrap();
+    let loaded = file.load();
+    assert!(!file.path().with_file_name("ui.toml.broken").exists(), "the file is not set aside");
+    assert_eq!(loaded.theme.button_mute, some("#E5484D"));
+    assert_eq!(loaded.theme.knob_color, some("#FFB020"));
+    assert_eq!(loaded.theme.columns["in:Mic"].button_solo, some("#0000FF"));
+    let saved = file.save(loaded.clone()).unwrap();
+    assert_eq!(saved, loaded);
+    let written = fs::read_to_string(file.path()).unwrap();
+    assert!(!written.contains("Ink"), "the ink keys are dropped: {written}");
+    assert_eq!(file.load(), loaded);
+}
+
 /// F-28: the three new colours are cleaned like the others.
 #[test]
 fn f28_the_new_button_colours_are_cleaned() {

@@ -148,10 +148,12 @@
     background: var(--bg-4);
     color: var(--text-2);
   }
+  /* Lit-routing recipe, like every other lit button (chapter 50 §1.5, §4.8). */
   .mute.lit {
-    background: var(--btn-mute, var(--look-lit));
-    border-color: var(--btn-mute, var(--look-lit));
-    color: var(--btn-mute-ink, #141414);
+    --lit: var(--btn-mute, var(--look-lit));
+    background: color-mix(in srgb, var(--lit) 14%, transparent);
+    color: var(--lit);
+    border-color: var(--lit);
   }
   .mute.rowbtn {
     flex: none;

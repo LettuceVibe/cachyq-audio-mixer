@@ -68,7 +68,7 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | X-15 | Layout in the packaged window | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 9a2bd72 | Pass (full layout) | Minimum (320 × 240), medium and maximised: everything scales, nothing overflows or is cut at the bottom. Chat dragged before New Music, minimised and restored. A mini virtual strip shows MAIN at the top with empty space below, as ch 50 §3.3 says. Whole-window Mini (row) layout not checked. |
 | X-16 | Transparent margin, grips, top bar and maximise button | | | | |
 | X-17 | Mini rows: row tabs and alignment | | | | |
-| X-18 | New stock colours; DYN, EQ and COLOR swatches | | | | |
+| X-18 | New stock colours; DYN, EQ and COLOR swatches; M and S lit like the other buttons | | | | |
 | W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
 | W-02 | WebKitGTK: `:empty`, `color-mix()`, `cqi` | | | | |
 | W-03 | Window drag, grips and maximise, packaged | | | | |
@@ -398,8 +398,9 @@ steps 3 to 5.
 ## X-18 New stock colours and the DYN, EQ and COLOR swatches
 
 Why: the owner's saved colours became the stock look on 2026-11-10, and the
-DYN, EQ and COLOR buttons got lit colours of their own (chapter 10 §9.5,
-chapter 30 §5.6, chapter 50 §1.7, §6.5).
+DYN, EQ and COLOR buttons got lit colours of their own, and M and S now light
+like every other button instead of filling solid (chapter 10 §9.5, chapter 30
+§5.6, chapter 50 §1.5, §1.7, §4.8, §6.5).
 
 1. Quit the app and move your configuration directory out of the way (do not
    delete it): `mv ~/.config/cachyq-audio-mixer ~/.config/cachyq-audio-mixer.bak`
@@ -409,11 +410,14 @@ chapter 30 §5.6, chapter 50 §1.7, §6.5).
    green at the bottom to purple at the top; focus, selection, the switches
    and the EQ panel's ON plate still amber. Turn each of EQ, DYN and COLOR on
    and look at them: a soft tint of the green with green text and border.
+   Turn M and S on, in the full layout and in a Mini profile (a bus's M too):
+   they look the same as a lit A1, mostly dark with a green trim and green
+   letter, not filled solid green with dark text.
 2. Settings → Colors…, BUTTONS tab. Look for: seven swatches ending DYN, EQ,
    COLOR, all `#00BA69`; the demo grid shows A1 B1 / A2 B2 / M S / DYN EQ /
-   COLOR. Change DYN app-wide, then EQ for one column only. Look for: exactly
-   those buttons recolour; restart and they are still changed. RESET returns
-   them to green.
+   COLOR, the demo M and S lit like the demo A1. Change DYN app-wide, then EQ
+   for one column only. Look for: exactly those buttons recolour; restart and
+   they are still changed. RESET returns them to green.
 3. Quit, put the old configuration directory back and start again. Look for:
    your own colours are exactly as before; what you had left at stock is the
    new stock; DYN, EQ and COLOR are green.

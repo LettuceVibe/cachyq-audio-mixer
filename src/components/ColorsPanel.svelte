@@ -606,23 +606,21 @@
   .dbtn.route.b.active {
     --lit: var(--btn-b, var(--look-lit));
   }
-  .dbtn.m.active {
-    background: var(--btn-mute, var(--look-lit));
-    border-color: var(--btn-mute, var(--look-lit));
-    color: var(--btn-mute-ink, #141414);
-  }
-  .dbtn.s.active {
-    background: var(--btn-solo, var(--look-lit));
-    border-color: var(--btn-solo, var(--look-lit));
-    color: var(--btn-solo-ink, #141414);
-  }
-  /* DYN, EQ and COLOR: the lit-routing recipe with their own colours (chapter 50 §6.5). */
+  /* M, S, DYN, EQ and COLOR: the lit-routing recipe with their own colours (chapter 50 §1.5, §6.5). */
+  .dbtn.m.active,
+  .dbtn.s.active,
   .dbtn.dyn.active,
   .dbtn.eq.active,
   .dbtn.color.active {
     background: color-mix(in srgb, var(--lit) 14%, transparent);
     border-color: var(--lit);
     color: var(--lit);
+  }
+  .dbtn.m.active {
+    --lit: var(--btn-mute, var(--look-lit));
+  }
+  .dbtn.s.active {
+    --lit: var(--btn-solo, var(--look-lit));
   }
   .dbtn.dyn.active {
     --lit: var(--btn-dyn, var(--look-lit));

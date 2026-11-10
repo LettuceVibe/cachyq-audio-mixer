@@ -224,15 +224,18 @@
   .route.b.lit {
     --lit: var(--btn-b, var(--look-lit));
   }
+  /* M and S light like A and B: the lit-routing recipe, no ink (chapter 50 §1.5, §4.8). */
+  .mute.lit,
+  .solo.lit {
+    background: color-mix(in srgb, var(--lit) 14%, transparent);
+    color: var(--lit);
+    border-color: var(--lit);
+  }
   .mute.lit {
-    background: var(--btn-mute, var(--look-lit));
-    border-color: var(--btn-mute, var(--look-lit));
-    color: var(--btn-mute-ink, #141414);
+    --lit: var(--btn-mute, var(--look-lit));
   }
   .solo.lit {
-    background: var(--btn-solo, var(--look-lit));
-    border-color: var(--btn-solo, var(--look-lit));
-    color: var(--btn-solo-ink, #141414);
+    --lit: var(--btn-solo, var(--look-lit));
   }
 
   /* Mini rows (chapter 50 §3.4): the row tab on top, the row body under it.
