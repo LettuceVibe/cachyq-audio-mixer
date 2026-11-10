@@ -66,8 +66,9 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | X-13 | Flatpak tray, NVIDIA/Wayland and GNOME | | | | |
 | X-14 | PipeWire stopped at launch | 2026-11-10 | KDE Plasma 6.8.2 Wayland, native 4872641 and Flatpak 9a2bd72 | Pass (native) | Native: retries every 15 s; PipeWire back at +20 s, mixer up at the next retry (+32 s). Flatpak, PipeWire never back: exits at 75.2 s. Flatpak cannot recover if PipeWire is down at launch: the sandbox only gets the socket if it exists at launch, so it retries until 75 s and exits. |
 | X-15 | Layout in the packaged window | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 9a2bd72 | Pass (full layout) | Minimum (320 × 240), medium and maximised: everything scales, nothing overflows or is cut at the bottom. Chat dragged before New Music, minimised and restored. A mini virtual strip shows MAIN at the top with empty space below, as ch 50 §3.3 says. Whole-window Mini (row) layout not checked. |
-| X-16 | Edge grips, top bar and maximise button | | | | |
+| X-16 | Transparent margin, grips, top bar and maximise button | | | | |
 | X-17 | Mini rows: row tabs and alignment | | | | |
+| X-18 | New stock colours; DYN, EQ and COLOR swatches | | | | |
 | W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
 | W-02 | WebKitGTK: `:empty`, `color-mix()`, `cqi` | | | | |
 | W-03 | Window drag, grips and maximise, packaged | | | | |
@@ -307,38 +308,64 @@ In the packaged WebKitGTK window:
    and in the card's padding beside the menu, and drag. Look for: no drag
    starts (since 2026-11-10 only the name line, above the device menu, picks
    a column up).
-3. Minimise a column, and make the window small (down to 320 × 240) and large;
-   check the Mini layout too.
+3. Minimise a column, and make the window small (the mixer down to 320 × 240,
+   so the window to 336 × 256) and large; check the Mini layout too.
+4. At the smallest window and at sizes where the width or the height binds
+   the zoom, look at the mixer's bottom and right edges. Maximise, then
+   restore.
+5. Open a dropdown and a right-click menu near the mixer's right and bottom
+   edges.
 
 Look for: layout and text sizes as in chapter 50, and nothing overflows or is
-cut at the bottom edge. Evidence: screenshots at three sizes.
+cut at the bottom edge. Since 2026-11-10 the mixer is inset by an 8 px
+transparent margin: the columns end inside the mixer (the bottom row of M and
+S buttons and the rightmost column are whole, nothing is cut at the mixer's
+edge and nothing is drawn in the margin), and after maximising and restoring
+the zoom matches the new mixer area without a further resize. A dropdown or
+menu near the edge shows all of its items. Evidence: screenshots at three
+sizes.
 
-## X-16 Edge grips, top bar and maximise button
+## X-16 Transparent margin, grips, top bar and maximise button
 
 Why: on KDE Plasma under Wayland, grabbing just inside the window resized it
-and the top grip fought with the top bar's move. Since 2026-11-10 the grips lie
-only in a 3 px band at the outer edge, at the corners (an L with 16 px arms) and
-over the middle third of each side; the bar has no double-click maximise and the
-maximise button shows the window's state (chapter 50 §4.1, §5.13).
+(the 3 px band at the window's edge still lay over the mixer's outermost
+pixels). Since 2026-11-10 the window is transparent and the mixer is inset by
+an 8 px margin; the grips lie only in that margin, at the corners (an L with
+32 px arms) and over the middle third of each side, and no press on the mixer
+resizes. The bar has no double-click maximise, and the maximise button shows
+the window's state (chapter 50 §2, §4.1, §5.13).
 
 In the packaged window on KDE Plasma under Wayland (and on X11 where
 available), not maximised:
 
-1. Hover, then drag, at each of the four corners and at the centre of each
-   side, at the very edge. Look for: the matching resize cursor, and the window
-   resizes.
-2. Press and drag 4 px inside each edge, away from the corners and side
-   centres. Look for: nothing resizes; on the top bar the window moves,
-   elsewhere the press acts on what is under it (a column, a control).
-3. Press and drag on the top bar's very top edge, outside its middle third.
-   Look for: the window moves.
-4. Double-click the top bar. Look for: the window does not maximise.
-5. Press the maximise button. Look for: the window maximises and the button
+1. Look at the window's edge. Look for: the desktop shows through an 8 px
+   margin on every side of the mixer.
+2. Hover, then drag, in the margin just outside the mixer at each of the four
+   corners and at the centre of each side. Look for: the matching resize
+   cursor, and the window resizes; the corner grips reach 32 px along each
+   side.
+3. Press and drag on the mixer's outermost pixel row and column, at each
+   corner, at the centre of each side and elsewhere along each edge, the top
+   bar included. Look for: nothing resizes and no resize cursor appears over
+   the mixer; on the top bar the window moves, elsewhere the press acts on
+   what is under it.
+4. Press and drag in the margin outside the corners and side centres,
+   including beside the top bar outside its middle third, with the left and
+   the right button. Look for: nothing happens: the window neither resizes nor
+   moves, nothing in the mixer reacts, no menu opens. (The shell's own
+   resize handling covers the outer 5 px of the window; if the window resizes
+   there, note it: it is not the page's grips.)
+5. Double-click the top bar. Look for: the window does not maximise.
+6. Press the maximise button. Look for: the window maximises and the button
    shows two overlapping squares with the tooltip "Restore". Press it again:
    the window restores, the button shows the single square and "Maximize".
-6. Maximise and restore with the desktop's own shortcut or window menu. Look
-   for: the button's icon and tooltip follow. While maximised, no resize
-   cursor appears at the edges.
+7. Maximise and restore with the desktop's own shortcut or window menu. Look
+   for: the button's icon and tooltip follow. While maximised, by any means,
+   there is no margin: the mixer fills the screen to its edges and no resize
+   cursor appears anywhere; on restore the margin and the grips come back.
+8. Quick-tile the window to one half of the screen. Look for: an 8 px gap at
+   the tiled edges (accepted, chapter 50 §7 item 17).
+9. Shrink the mixer as far as it goes. Look for: 320 × 240 and no further.
 
 Evidence: a short screen recording with the cursor visible, and
 `echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP`.
@@ -368,6 +395,32 @@ rows:
 Evidence: a screenshot of the whole Mini rack, and a short recording of
 steps 3 to 5.
 
+## X-18 New stock colours and the DYN, EQ and COLOR swatches
+
+Why: the owner's saved colours became the stock look on 2026-11-10, and the
+DYN, EQ and COLOR buttons got lit colours of their own (chapter 10 §9.5,
+chapter 30 §5.6, chapter 50 §1.7, §6.5).
+
+1. Quit the app and move your configuration directory out of the way (do not
+   delete it): `mv ~/.config/cachyq-audio-mixer ~/.config/cachyq-audio-mixer.bak`
+   (Flatpak: the same under `~/.var/app/io.github.LettuceVibe.CachyQ/config/`).
+   Start the app. Look for: knob rings and every lit button (A, B, M, S, EQ,
+   DYN, COLOR) green `#00BA69`, knob pointers grey, the meters blending from
+   green at the bottom to purple at the top; focus, selection, the switches
+   and the EQ panel's ON plate still amber. Turn each of EQ, DYN and COLOR on
+   and look at them: a soft tint of the green with green text and border.
+2. Settings → Colors…, BUTTONS tab. Look for: seven swatches ending DYN, EQ,
+   COLOR, all `#00BA69`; the demo grid shows A1 B1 / A2 B2 / M S / DYN EQ /
+   COLOR. Change DYN app-wide, then EQ for one column only. Look for: exactly
+   those buttons recolour; restart and they are still changed. RESET returns
+   them to green.
+3. Quit, put the old configuration directory back and start again. Look for:
+   your own colours are exactly as before; what you had left at stock is the
+   new stock; DYN, EQ and COLOR are green.
+
+Evidence: a screenshot of the mixer and of the BUTTONS tab after step 1 and
+after step 2.
+
 ---
 
 ## W-01 WebKitGTK: chapter 50 §7, every item
@@ -391,7 +444,7 @@ resize the window while you look.
 | 11 | NVIDIA/Wayland only (X-13) | No protocol error |
 | 12 | Use the title bar and grips | They work (W-03) |
 | 13 | Open a dropdown near a group's edge | It is not clipped and not under the next column |
-| 14 | Move the pointer along the window's edges | Resize cursors appear only in the 3 px band at the very edge, at the corners and the middle third of each side, and do not fight the title bar (X-16) |
+| 14 | Move the pointer along the window's edges | Resize cursors appear only in the transparent 8 px margin outside the mixer, at the corners (32 px arms) and the middle third of each side, never over the mixer, and do not fight the title bar (X-16) |
 | 15 | Double-click the title bar | Nothing special: each press just starts a move, and the window does not maximise (the maximise button does) |
 | 16 | Start the app cold | Label widths and heights do not change a moment after the window appears |
 
@@ -425,16 +478,20 @@ Evidence: three screenshots and the WebKitGTK version.
 
 Under both X11 and Wayland, native and Flatpak:
 
-1. Drag the top bar's empty surface: the window moves (the compositor moves it).
+1. Drag the top bar's empty surface: the window moves (the compositor moves
+   it). Then press the bar while the pointer is already moving (sweep the
+   pointer across the bar and press without stopping), and drag: the window
+   must be grabbed every time, not only when the pointer was still.
 2. Press on a button, an input or a menu inside the bar: the window does not
    move.
 3. Double-click the bar: the window does not maximise (each press starts a
    move). The maximise button maximises, then shows "Restore" with two
    overlapping squares; pressing it again restores.
 4. Move the pointer to each of the four corners and to the centre of each
-   side, at the very edge: the right resize cursor appears; drag resizes.
-   4 px inside the edge, or along an edge outside its middle third, nothing
-   resizes. The grips are hidden while maximised.
+   side, in the transparent margin just outside the mixer: the right resize
+   cursor appears; drag resizes. On the mixer's own outermost pixels, or along
+   the margin outside a corner's arm and a side's middle third, nothing
+   resizes. The margin and the grips are gone while maximised.
 5. Window buttons (minimise, maximise, close) work; close goes to the tray.
 6. Resize, wait half a second, quit and start again: the size is remembered
    (not when maximised).

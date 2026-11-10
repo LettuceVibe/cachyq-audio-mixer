@@ -460,6 +460,10 @@ pub struct Look {
     pub button_b: Option<String>,
     pub button_mute: Option<String>,
     pub button_solo: Option<String>,
+    /// Lit DYN, EQ and COLOR buttons (since 2026-11-10; chapter 30 §5.6).
+    pub button_dyn: Option<String>,
+    pub button_eq: Option<String>,
+    pub button_color: Option<String>,
     pub led_colors: Vec<String>,
 }
 
@@ -472,6 +476,10 @@ pub struct Theme {
     pub button_b: Option<String>,
     pub button_mute: Option<String>,
     pub button_solo: Option<String>,
+    /// Lit DYN, EQ and COLOR buttons (since 2026-11-10; chapter 30 §5.6).
+    pub button_dyn: Option<String>,
+    pub button_eq: Option<String>,
+    pub button_color: Option<String>,
     pub led_colors: Vec<String>,
     pub meter_bottom: Option<String>,
     pub meter_top: Option<String>,

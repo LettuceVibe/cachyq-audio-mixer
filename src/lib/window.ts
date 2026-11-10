@@ -3,6 +3,7 @@
 import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
 import { APP } from "./product";
 import { IS_TAURI } from "./ipc";
+import { marginFor, restoredSize } from "./utils/grips";
 
 export type ResizeEdge =
   | "North"
@@ -33,9 +34,31 @@ export async function watchMaximized(cb: (maximized: boolean) => void): Promise<
   });
 }
 
+// ---- the outer margin (chapter 50 §2) --------------------------------------------
+
+/** Whether the shell's maximise watcher last said "maximised". Until it first
+ *  reports, the window is assumed not maximised (the app never starts maximised). */
+let maximizedNow = false;
+
+/** The root passes on what `watchMaximized` reports, so the margin follows it. */
+export function noteMaximized(maximized: boolean): void {
+  maximizedNow = maximized;
+}
+
+/** The outer margin M in force: 8 px, or 0 while maximised and outside the shell. */
+export function outerMargin(): number {
+  return marginFor(maximizedNow, IS_TAURI);
+}
+
+/** How far the mixer area reaches, in CSS px from the page's top-left corner:
+ *  the page's inner size less the outer margin in force, so (W − 8, H − 8)
+ *  while not maximised inside the shell and (W, H) otherwise. Not the mixer
+ *  area's size (W − 2M, H − 2M): the rack compares card edges measured from
+ *  the page's corner with these numbers (chapter 50 §3.5, §3.6). */
 export async function logicalWindowSize(): Promise<{ width: number; height: number }> {
   if (typeof window === "undefined") return { width: 0, height: 0 };
-  return { width: window.innerWidth, height: window.innerHeight };
+  const m = outerMargin();
+  return { width: window.innerWidth - m, height: window.innerHeight - m };
 }
 
 let appliedZoom = 1;
@@ -69,7 +92,7 @@ export async function closeWindow(): Promise<void> {
   if (IS_TAURI) await getCurrentWindow().close();
 }
 
-// ---- remembered size (chapter 50 §5.13) ------------------------------------------------
+// ---- remembered size (chapter 50 §5.13): the window's, margin included ----------------
 
 const SIZE_KEY = `${APP}.windowSize`;
 const SIZE_SETTLE_MS = 400;
@@ -88,10 +111,9 @@ export async function rememberWindowSize(): Promise<void> {
   if (!IS_TAURI) return;
   const win = getCurrentWindow();
   try {
-    const saved = JSON.parse(storage()?.getItem(SIZE_KEY) ?? "null") as { width?: number; height?: number } | null;
-    if (saved && Number(saved.width) > 0 && Number(saved.height) > 0) {
-      await win.setSize(new LogicalSize(Number(saved.width), Number(saved.height)));
-    }
+    // The window's size, margin included; raised to the window minimum.
+    const size = restoredSize(JSON.parse(storage()?.getItem(SIZE_KEY) ?? "null"));
+    if (size) await win.setSize(new LogicalSize(size.width, size.height));
   } catch {
     // A broken record or a refused resize: keep the default size.
   }

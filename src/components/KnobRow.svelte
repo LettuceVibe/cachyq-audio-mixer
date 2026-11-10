@@ -68,11 +68,11 @@
     oncancel={() => compBefore && mixer.setComp(strip.id, compBefore)}
   />
   <div class="pair">
-    <button class="plate" class:on={strip.eq.enabled} aria-pressed={strip.eq.enabled} onclick={() => (ui.eqStrip = strip.id)}
+    <button class="plate eq" class:on={strip.eq.enabled} aria-pressed={strip.eq.enabled} onclick={() => (ui.eqStrip = strip.id)}
       >EQ</button
     >
     <button
-      class="plate"
+      class="plate dyn"
       class:on={strip.gate.enabled || strip.comp.enabled}
       aria-pressed={strip.gate.enabled || strip.comp.enabled}
       onclick={() => (ui.dynStrip = strip.id)}>DYN</button
@@ -114,6 +114,24 @@
     height: calc(21 * var(--u));
     padding: 0;
     font-size: 10px;
+  }
+  /* Lit COLOR, EQ and DYN: the lit-routing recipe (chapter 50 §1.5, §4.10)
+     with a colour of their own, each falling back to the stock look. */
+  .colortab.on,
+  .plate.eq.on,
+  .plate.dyn.on {
+    background: color-mix(in srgb, var(--lit) 14%, transparent);
+    color: var(--lit);
+    border-color: var(--lit);
+  }
+  .colortab.on {
+    --lit: var(--btn-color, var(--look-lit));
+  }
+  .plate.eq.on {
+    --lit: var(--btn-eq, var(--look-lit));
+  }
+  .plate.dyn.on {
+    --lit: var(--btn-dyn, var(--look-lit));
   }
   .plate:hover:not(.on) {
     background: var(--bg-4);

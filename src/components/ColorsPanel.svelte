@@ -1,6 +1,6 @@
 <script lang="ts">
   /** Settings → Colors…: the colour of the bottom buttons (A / B routing, M,
-   *  S), the knobs, and the 75 lights of every level meter — each light
+   *  S, DYN, EQ, COLOR), the knobs, and the 75 lights of every level meter — each light
    *  paintable on its own, or the lot set by a pattern. The menu left of the
    *  tabs picks what is being coloured: every column, or one column on its own
    *  (which then follows "All columns" in whatever it does not set itself).
@@ -30,7 +30,7 @@
 
   type Tab = "buttons" | "knobs" | "meters";
   /** Which swatch the colour picker is editing. */
-  type Target = "ring" | "pointer" | "bottom" | "top" | "a" | "b" | "mute" | "solo";
+  type Target = "ring" | "pointer" | "bottom" | "top" | "a" | "b" | "mute" | "solo" | "dyn" | "eq" | "color";
 
   const TABS: Array<{ tab: Tab; label: string }> = [
     { tab: "buttons", label: "BUTTONS" },
@@ -43,6 +43,9 @@
       { t: "b", label: "B BUSES" },
       { t: "mute", label: "MUTE" },
       { t: "solo", label: "SOLO" },
+      { t: "dyn", label: "DYN" },
+      { t: "eq", label: "EQ" },
+      { t: "color", label: "COLOR" },
     ],
     knobs: [
       { t: "ring", label: "RING" },
@@ -61,6 +64,9 @@
     b: "buttonB",
     mute: "buttonMute",
     solo: "buttonSolo",
+    dyn: "buttonDyn",
+    eq: "buttonEq",
+    color: "buttonColor",
   };
   const tabOf = (t: Target): Tab => (Object.keys(SWATCHES) as Tab[]).find((k) => SWATCHES[k].some((s) => s.t === t))!;
   const labelOf = (t: Target) => SWATCHES[tabOf(t)].find((s) => s.t === t)!.label;
@@ -76,8 +82,8 @@
   });
 
   /** BOTTOM paints; TOP is the far end of gradients and stripes. Remembered in ui.toml. */
-  let brushBottom = $state(prefs.theme.meterBottom ?? "#33CCFF");
-  let brushTop = $state(prefs.theme.meterTop ?? "#FF3399");
+  let brushBottom = $state(prefs.theme.meterBottom ?? "#00BA69");
+  let brushTop = $state(prefs.theme.meterTop ?? "#8D00B8");
   $effect(() => prefs.setBrushes(brushBottom, brushTop));
 
   // ---- the columns ---------------------------------------------------------
@@ -120,14 +126,17 @@
   // What everything looks like with nothing set.
   const css = getComputedStyle(document.documentElement);
   const read = (name: string, fallback: string) => normalizeHex(css.getPropertyValue(name)) ?? fallback;
-  const accent = read("--accent", "#FFB020");
+  const lit = read("--look-lit", "#00BA69");
   const STOCK: Record<ColorField, string> = {
-    knobColor: accent,
-    knobPointer: read("--text-1", "#E8EAED"),
-    buttonA: accent,
-    buttonB: accent,
-    buttonMute: read("--mute", "#E5484D"),
-    buttonSolo: read("--solo", "#FFB224"),
+    knobColor: lit,
+    knobPointer: read("--look-pointer", "#B4B4B4"),
+    buttonA: lit,
+    buttonB: lit,
+    buttonMute: lit,
+    buttonSolo: lit,
+    buttonDyn: lit,
+    buttonEq: lit,
+    buttonColor: lit,
   };
 
   let look = $derived(lookOf(prefs.theme, column));
@@ -169,10 +178,10 @@
     column !== null
       ? "Follow the All sliders colors again"
       : tab === "knobs"
-        ? "Back to the stock amber and white"
+        ? "Back to the stock green and grey"
         : tab === "buttons"
-          ? "Back to the stock amber, red and amber"
-          : "Back to green, amber and red",
+          ? "Back to the stock green"
+          : "Back to the stock green and purple blend",
   );
 
   /** COPY: every other swatch, on every tab. */
@@ -186,7 +195,7 @@
   let demo = $state([0.2, 0.55, 0.9]);
   const demoLabels = ["LOW", "MID", "HIGH"];
   // Buttons to try them on: lit to start with, click to toggle.
-  let lit = $state<Record<string, boolean>>({ A1: true, B1: true, A2: false, B2: true, M: true, S: true });
+  let litDemo = $state<Record<string, boolean>>({ A1: true, B1: true, A2: false, B2: true, M: true, S: true, DYN: true, EQ: true, COLOR: true });
 
   const patterns: Array<{ label: string; title: string; make: () => string[] }> = [
     { label: "CLASSIC", title: "Green, amber and red, as the meters first came", make: () => classicPalette() },
@@ -300,10 +309,13 @@
             <div class="demo buttons" use:cssVars={previewVars}>
               <div class="dgrid">
                 {#each ["A1", "B1", "A2", "B2"] as id (id)}
-                  <button class="dbtn route" class:b={id.startsWith("B")} class:active={lit[id]} onclick={() => (lit[id] = !lit[id])}>{id}</button>
+                  <button class="dbtn route" class:b={id.startsWith("B")} class:active={litDemo[id]} onclick={() => (litDemo[id] = !litDemo[id])}>{id}</button>
                 {/each}
-                <button class="dbtn m" class:active={lit.M} onclick={() => (lit.M = !lit.M)}>M</button>
-                <button class="dbtn s" class:active={lit.S} onclick={() => (lit.S = !lit.S)}>S</button>
+                <button class="dbtn m" class:active={litDemo.M} onclick={() => (litDemo.M = !litDemo.M)}>M</button>
+                <button class="dbtn s" class:active={litDemo.S} onclick={() => (litDemo.S = !litDemo.S)}>S</button>
+                <button class="dbtn dyn" class:active={litDemo.DYN} onclick={() => (litDemo.DYN = !litDemo.DYN)}>DYN</button>
+                <button class="dbtn eq" class:active={litDemo.EQ} onclick={() => (litDemo.EQ = !litDemo.EQ)}>EQ</button>
+                <button class="dbtn color" class:active={litDemo.COLOR} onclick={() => (litDemo.COLOR = !litDemo.COLOR)}>COLOR</button>
               </div>
             </div>
           </div>
@@ -586,23 +598,43 @@
     color: var(--text-2);
   }
   .dbtn.route.active {
-    --lit: var(--btn-a, var(--accent));
+    --lit: var(--btn-a, var(--look-lit));
     background: color-mix(in srgb, var(--lit) 14%, transparent);
     border-color: var(--lit);
     color: var(--lit);
   }
   .dbtn.route.b.active {
-    --lit: var(--btn-b, var(--accent));
+    --lit: var(--btn-b, var(--look-lit));
   }
   .dbtn.m.active {
-    background: var(--btn-mute, var(--mute));
-    border-color: var(--btn-mute, var(--mute));
-    color: var(--btn-mute-ink, #1a0506);
+    background: var(--btn-mute, var(--look-lit));
+    border-color: var(--btn-mute, var(--look-lit));
+    color: var(--btn-mute-ink, #141414);
   }
   .dbtn.s.active {
-    background: var(--btn-solo, var(--solo));
-    border-color: var(--btn-solo, var(--solo));
-    color: var(--btn-solo-ink, #1a1002);
+    background: var(--btn-solo, var(--look-lit));
+    border-color: var(--btn-solo, var(--look-lit));
+    color: var(--btn-solo-ink, #141414);
+  }
+  /* DYN, EQ and COLOR: the lit-routing recipe with their own colours (chapter 50 §6.5). */
+  .dbtn.dyn.active,
+  .dbtn.eq.active,
+  .dbtn.color.active {
+    background: color-mix(in srgb, var(--lit) 14%, transparent);
+    border-color: var(--lit);
+    color: var(--lit);
+  }
+  .dbtn.dyn.active {
+    --lit: var(--btn-dyn, var(--look-lit));
+  }
+  .dbtn.eq.active {
+    --lit: var(--btn-eq, var(--look-lit));
+  }
+  .dbtn.color.active {
+    --lit: var(--btn-color, var(--look-lit));
+  }
+  .dbtn.color {
+    grid-column: 1 / -1;
   }
   .mgrid {
     display: grid;

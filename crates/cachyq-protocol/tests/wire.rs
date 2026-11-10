@@ -360,10 +360,23 @@ fn w11_ui_preferences_on_the_wire() {
     assert_eq!(
         keys_of(&v["theme"]),
         sorted(vec![
-            "knobColor", "knobPointer", "ledColors", "buttonA", "buttonB", "buttonMute", "buttonSolo", "meterBottom",
-            "meterTop", "columns"
+            "knobColor", "knobPointer", "ledColors", "buttonA", "buttonB", "buttonMute", "buttonSolo", "buttonDyn",
+            "buttonEq", "buttonColor", "meterBottom", "meterTop", "columns"
         ])
     );
+    // Thirteen keys, and every column look has all ten of its fields (chapter 90 W-11).
+    assert_eq!(keys_of(&v["theme"]).len(), 13);
+    let mut with_column = prefs.clone();
+    with_column.theme.columns.insert("in:Mic".into(), Look { button_dyn: Some("#00FF00".into()), ..Look::default() });
+    let v2 = to_json(&with_column);
+    assert_eq!(
+        keys_of(&v2["theme"]["columns"]["in:Mic"]),
+        sorted(vec![
+            "knobColor", "knobPointer", "ledColors", "buttonA", "buttonB", "buttonMute", "buttonSolo", "buttonDyn",
+            "buttonEq", "buttonColor"
+        ])
+    );
+    assert_eq!(v2["theme"]["columns"]["in:Mic"]["buttonEq"], Value::Null);
     assert_eq!(v["theme"]["knobColor"], Value::Null);
     assert_eq!(v["theme"]["knobPointer"], json!("#FFFFFF"));
     assert!(v["eqPresets"][0]["bands"][0].get("freqHz").is_some(), "preset bands use freqHz: {v}");

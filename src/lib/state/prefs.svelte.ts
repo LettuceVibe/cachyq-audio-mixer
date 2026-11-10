@@ -7,9 +7,9 @@
  */
 import type { EqBand, EqPreset, Theme, UiPrefs } from "../types";
 import { ipc } from "../ipc";
-import { classicPalette, ensurePalette, normalizeHex, samePalette } from "../utils/led";
+import { ensurePalette, normalizeHex, samePalette } from "../utils/led";
 import { removePreset, renamePreset, savePreset } from "../utils/eqPresets";
-import { applyTheme } from "./theme";
+import { applyTheme, stockPalette } from "./theme";
 import {
   cleared,
   lookOf,
@@ -53,9 +53,9 @@ class PrefsStore {
   // `key` is a column (utils/looks.ts `columnKey`) or null for every column.
 
   /** The 75 lights shown for `key`: its own palette, else the app-wide one,
-   *  else classic. */
+   *  else the stock blend. */
   ledsFor(key: string | null): string[] {
-    return ensurePalette(lookOf(this.theme, key).ledColors, classicPalette());
+    return ensurePalette(lookOf(this.theme, key).ledColors, stockPalette());
   }
 
   setColor(key: string | null, field: ColorField, hex: string | null): void {
@@ -63,12 +63,12 @@ class PrefsStore {
     this.#themeChanged();
   }
 
-  /** Use `colors` (75 of them) on the meters of `key`. Classic is stored as
-   *  "none set" app-wide, so the stock look stays the stock look if the
-   *  defaults ever change; a column stores whatever it was given. */
+  /** Use `colors` (75 of them) on the meters of `key`. The stock palette is
+   *  stored as "none set" app-wide, so the stock look stays the stock look if
+   *  the defaults ever change; a column stores whatever it was given. */
   setLeds(key: string | null, colors: readonly string[]): void {
     const full = ensurePalette(colors, this.ledsFor(key));
-    const stored = key === null && samePalette(full, classicPalette()) ? [] : [...full];
+    const stored = key === null && samePalette(full, stockPalette()) ? [] : [...full];
     this.theme = withPalette(this.theme, key, stored);
     this.#themeChanged();
   }
