@@ -367,11 +367,15 @@ available), not maximised:
    desktop shows its own), and **the window resizes in every try**, at rest
    and in motion; each corner resizes from within 40 px of the window's
    corner along both sides, each side from a 144 px piece centred on it.
-   Each try shows a debug line `window resize: press taken,
-   begin_resize_drag(<grip>, button 1, x …, y …, time …)` with a time that is
-   not 0. If a try fails, write down the pace, the grip, whether a line
-   appeared and what it said, and report it to the owner; the step does not
-   pass until all tries resize.
+   Each try shows a debug line `window resize: press taken at X,Y in WxH
+   (the <grip> grip), begin_resize_drag(<grip>, button 1, x …, y …, time …)`
+   with a time that is not 0. Since spec 9989c3c every press line gives the
+   press's position and zone, and one line `window resize: pointer in <zone>
+   at X,Y in WxH` is written each time the pointer moves into another zone
+   (a grip, the dead zone, the mixer) or leaves the window: a press that
+   missed a grip reads `press passed on at X,Y in WxH (in the dead zone; …)`.
+   If a try fails, save those lines with the pace and the grip, and report
+   it to the owner; the step does not pass until all tries resize.
 3. Press and drag on the mixer's outermost pixel row and column, at each
    corner, at the centre of each side and elsewhere along each edge, the top
    bar included. Look for: nothing resizes and no resize cursor appears over

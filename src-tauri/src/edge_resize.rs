@@ -9,6 +9,10 @@
 //! the page arrives after it, which fails when the pointer is already moving
 //! as the button goes down.
 //!
+//! At debug level the handlers also write where each press was and each
+//! change of the zone under the pointer, so a press that missed a grip can be
+//! traced.
+//!
 //! This module holds the grips' geometry, the same rule as the page's
 //! (`src/lib/utils/grips.ts`), as pure functions with no toolkit types, and
 //! the toolkit handler that uses them, which exists on Linux only. On every
@@ -107,6 +111,64 @@ pub fn grip_at(w: f64, h: f64, maximized: bool, tiled: Tiled, x: f64, y: f64) ->
     grips(w, h, tiled).into_iter().find(|(_, rects)| rects.iter().any(|r| r.contains(x, y))).map(|(edge, _)| edge)
 }
 
+/// Where a point of the window lies, for the debug log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zone {
+    /// In a grip.
+    Grip(Edge),
+    /// In the outer margin and in no grip.
+    DeadZone,
+    /// In the mixer area. While maximised the whole window is.
+    Mixer,
+    /// Not in the window at all.
+    Outside,
+}
+
+impl Zone {
+    /// The zone's name in the log.
+    pub fn name(&self) -> String {
+        match self {
+            Zone::Grip(edge) => format!("the {edge:?} grip"),
+            Zone::DeadZone => "the dead zone".into(),
+            Zone::Mixer => "the mixer".into(),
+            Zone::Outside => "outside the window".into(),
+        }
+    }
+}
+
+/// The zone at (x, y) of a `w` × `h` window.
+pub fn zone_at(w: f64, h: f64, maximized: bool, tiled: Tiled, x: f64, y: f64) -> Zone {
+    if !(x >= 0.0 && x < w && y >= 0.0 && y < h) {
+        return Zone::Outside;
+    }
+    if let Some(edge) = grip_at(w, h, maximized, tiled, x, y) {
+        return Zone::Grip(edge);
+    }
+    let m = crate::window_geometry::margins(maximized, tiled);
+    let in_mixer = x >= m.left as f64 && x < w - m.right as f64 && y >= m.top as f64 && y < h - m.bottom as f64;
+    if in_mixer {
+        Zone::Mixer
+    } else {
+        Zone::DeadZone
+    }
+}
+
+/// A point of the web view and the web view's size, as the log lines give
+/// them: logical px, the position to one decimal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Spot {
+    fn text(&self) -> String {
+        format!("at {:.1},{:.1} in {}x{}", self.x, self.y, self.w, self.h)
+    }
+}
+
 /// The kind of a button event, free of toolkit types. For the second press
 /// of a double-click (the third of a triple-click) the toolkit delivers two
 /// events for the one physical press: a `Single`, then a `Double` (`Triple`).
@@ -144,27 +206,64 @@ pub fn decide(button: u32, kind: PressKind, grip: Option<Edge>) -> Decision {
     }
 }
 
-/// The log line for a press that started a resize, with exactly what the
-/// resize request was given (debug level).
-pub fn taken_line(edge: Edge, button: u32, x: i32, y: i32, time: u32) -> String {
-    format!("window resize: press taken, begin_resize_drag({edge:?}, button {button}, x {x}, y {y}, time {time})")
+/// The log line for a press that started a resize: where it was, and
+/// exactly what the resize request was given (debug level).
+pub fn taken_line(edge: Edge, spot: Spot, button: u32, x: i32, y: i32, time: u32) -> String {
+    format!(
+        "window resize: press taken {} ({}), begin_resize_drag({edge:?}, button {button}, x {x}, y {y}, time {time})",
+        spot.text(),
+        Zone::Grip(edge).name()
+    )
 }
 
 /// The log line for a repeat event stopped in a grip: no request is made.
-pub fn repeat_line(edge: Edge, kind: PressKind) -> String {
-    format!("window resize: press stopped, the repeat of a press already taken ({edge:?}, {kind:?}), no request")
+pub fn repeat_line(edge: Edge, spot: Spot, kind: PressKind) -> String {
+    format!(
+        "window resize: press stopped {} ({}), the repeat of a press already taken ({kind:?}), no request",
+        spot.text(),
+        Zone::Grip(edge).name()
+    )
 }
 
-/// The log line for a press that was passed on, with the reason.
-pub fn passed_line(button: u32, kind: PressKind, maximized: bool) -> String {
+/// The log line for a press that was passed on: where it was and why.
+pub fn passed_line(zone: Zone, spot: Spot, button: u32, kind: PressKind, maximized: bool) -> String {
     let why = if button != 1 {
-        "not button 1"
+        format!("not button 1, in {}", zone.name())
     } else if maximized {
-        "maximised"
+        "maximised".to_string()
     } else {
-        "no grip"
+        format!("in {}", zone.name())
     };
-    format!("window resize: press passed on ({why}; button {button}, {kind:?})")
+    format!("window resize: press passed on {} ({why}; button {button}, {kind:?})", spot.text())
+}
+
+/// The log line for the pointer entering a zone.
+pub fn pointer_line(zone: Zone, spot: Spot) -> String {
+    format!("window resize: pointer in {} {}", zone.name(), spot.text())
+}
+
+/// The log line for the pointer leaving the web view.
+pub const POINTER_LEFT_LINE: &str = "window resize: pointer left the window";
+
+/// The zone the pointer was last seen in, so that a line is written only
+/// when it changes. Starts unknown; leaving the web view forgets it.
+#[derive(Debug, Default)]
+pub struct PointerTrack(Option<Zone>);
+
+impl PointerTrack {
+    /// A motion event in `zone`: whether the zone differs from the last one.
+    pub fn moved(&mut self, zone: Zone) -> bool {
+        if self.0 == Some(zone) {
+            return false;
+        }
+        self.0 = Some(zone);
+        true
+    }
+
+    /// The pointer left the web view: whether there was a zone to forget.
+    pub fn left(&mut self) -> bool {
+        self.0.take().is_some()
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -177,7 +276,13 @@ mod gtk_handler {
     use gtk::prelude::*;
     use webkit2gtk::WebView;
 
-    use super::{decide, grip_at, passed_line, repeat_line, taken_line, Decision, Edge, PressKind};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::{
+        decide, grip_at, passed_line, pointer_line, repeat_line, taken_line, zone_at, Decision, Edge, PointerTrack, PressKind, Spot,
+        POINTER_LEFT_LINE,
+    };
     use crate::tiled::TiledState;
 
     fn kind_of(t: EventType) -> PressKind {
@@ -202,13 +307,23 @@ mod gtk_handler {
         }
     }
 
+    /// The web view's size and the event's position in it. The web view
+    /// fills the top-level, so its size is the top-level's and the page's
+    /// inner size, and the position is the page's client position.
+    fn spot(view: &WebView, (x, y): (f64, f64)) -> Spot {
+        Spot { x, y, w: view.allocated_width() as f64, h: view.allocated_height() as f64 }
+    }
+
     /// Connects the press handler to the main window's web view. It runs
     /// before the web view's own handling (a plain, not an "after",
     /// connection), so a press it takes never reaches the page. Connect it
     /// before the move handler: the grips are decided by position alone and
     /// do not wait for the page. `tiled` is the flags the watcher of §7.16
-    /// keeps. Must be called on the toolkit's main thread.
+    /// keeps. Also connects the motion and leave handlers that write the
+    /// pointer's zone changes to the debug log; they change nothing. Must be
+    /// called on the toolkit's main thread.
     pub fn connect(view: &WebView, tiled: TiledState) {
+        let press_tiled = tiled.clone();
         view.connect_button_press_event(move |view, event| {
             let button = event.button();
             let kind = kind_of(event.event_type());
@@ -217,30 +332,52 @@ mod gtk_handler {
                 return Propagation::Proceed;
             };
             let maximized = window.is_maximized();
-            // The web view fills the top-level, so its size is the top-level's
-            // and the page's inner size, and the event's position in it is
-            // the page's client position.
-            let (w, h) = (view.allocated_width() as f64, view.allocated_height() as f64);
-            let (x, y) = event.position();
-            let grip = grip_at(w, h, maximized, tiled.get(), x, y);
+            let at = spot(view, event.position());
+            let flags = press_tiled.get();
+            let grip = grip_at(at.w, at.h, maximized, flags, at.x, at.y);
             match decide(button, kind, grip) {
                 Decision::Resize(edge) => {
                     let (x_root, y_root) = event.root();
                     let (rx, ry) = (x_root.round() as i32, y_root.round() as i32);
                     let time = event.time();
                     window.begin_resize_drag(to_gdk(edge), button as i32, rx, ry, time);
-                    log::debug!("{}", taken_line(edge, button, rx, ry, time));
+                    log::debug!("{}", taken_line(edge, at, button, rx, ry, time));
                     Propagation::Stop
                 }
                 Decision::StopRepeat(edge) => {
-                    log::debug!("{}", repeat_line(edge, kind));
+                    log::debug!("{}", repeat_line(edge, at, kind));
                     Propagation::Stop
                 }
                 Decision::Pass => {
-                    log::debug!("{}", passed_line(button, kind, maximized));
+                    let zone = zone_at(at.w, at.h, maximized, flags, at.x, at.y);
+                    log::debug!("{}", passed_line(zone, at, button, kind, maximized));
                     Propagation::Proceed
                 }
             }
+        });
+
+        // The pointer's zone changes, for the debug log only.
+        let track = Rc::new(RefCell::new(PointerTrack::default()));
+        let moved = track.clone();
+        view.connect_motion_notify_event(move |view, event| {
+            if log::log_enabled!(log::Level::Debug) {
+                let maximized = view
+                    .toplevel()
+                    .and_then(|w| w.downcast::<gtk::Window>().ok())
+                    .is_some_and(|w| w.is_maximized());
+                let at = spot(view, event.position());
+                let zone = zone_at(at.w, at.h, maximized, tiled.get(), at.x, at.y);
+                if moved.borrow_mut().moved(zone) {
+                    log::debug!("{}", pointer_line(zone, at));
+                }
+            }
+            Propagation::Proceed
+        });
+        view.connect_leave_notify_event(move |_, _| {
+            if track.borrow_mut().left() {
+                log::debug!("{POINTER_LEFT_LINE}");
+            }
+            Propagation::Proceed
         });
     }
 }
@@ -455,15 +592,71 @@ mod tests {
         assert_eq!(mine, vec![(1, Single, Resize(Edge::East)), (1, Double, StopRepeat(Edge::East)), (1, Triple, StopRepeat(Edge::East))]);
     }
 
+    /// P-34 (c): the zones of the debug log, with the points of P-12.
+    #[test]
+    fn the_zone_of_each_point() {
+        use Edge::*;
+        let z = |x: i32, y: i32| zone_at(1144.0, 808.0, false, NONE, x as f64, y as f64);
+        for (x, y, edge) in [(0, 0, NorthWest), (39, 5, NorthWest), (1143, 0, NorthEast), (0, 807, SouthWest), (1138, 768, SouthEast), (572, 0, North), (643, 807, South), (0, 404, West), (1143, 332, East)] {
+            assert_eq!(z(x, y), Zone::Grip(edge), "({x}, {y})");
+        }
+        for (x, y) in [(300, 0), (1, 100), (1143, 600), (800, 807), (40, 0), (0, 40), (499, 0), (644, 0), (0, 331), (1143, 476)] {
+            assert_eq!(z(x, y), Zone::DeadZone, "({x}, {y})");
+        }
+        for (x, y) in [(6, 6), (572, 6), (6, 404), (1137, 404), (572, 801), (572, 404)] {
+            assert_eq!(z(x, y), Zone::Mixer, "({x}, {y})");
+        }
+        for (x, y) in [(-1, 3), (1144, 3), (3, 808), (3, -1), (-1, 404), (1144, 404), (572, 808)] {
+            assert_eq!(z(x, y), Zone::Outside, "({x}, {y})");
+        }
+        // P-34 (c): between whole px the rectangles' edges decide.
+        let f = |x: f64, y: f64| zone_at(1144.0, 808.0, false, NONE, x, y);
+        assert_eq!(f(5.9, 404.0), Zone::Grip(West));
+        assert_eq!(f(6.0, 404.0), Zone::Mixer);
+        assert_eq!(f(572.0, -0.5), Zone::Outside);
+        // Maximised, every point of the window is the mixer.
+        for (x, y) in [(0, 0), (572, 0), (1143, 404), (300, 0), (572, 404)] {
+            assert_eq!(zone_at(1144.0, 808.0, true, NONE, x as f64, y as f64), Zone::Mixer, "({x}, {y}) maximised");
+        }
+        assert_eq!(zone_at(1144.0, 808.0, true, NONE, 1144.0, 404.0), Zone::Outside);
+        // A tiled edge has no margin: its points are the mixer's.
+        let left = t(false, false, false, true);
+        assert_eq!(zone_at(1144.0, 808.0, false, left, 0.0, 404.0), Zone::Mixer);
+        assert_eq!(zone_at(1144.0, 808.0, false, left, 0.0, 0.0), Zone::DeadZone);
+        assert_eq!(zone_at(1144.0, 808.0, false, left, 572.0, 0.0), Zone::Grip(North));
+    }
+
+    #[test]
+    fn a_pointer_line_only_when_the_zone_changes() {
+        let mut track = PointerTrack::default();
+        assert!(!track.left(), "nothing to forget at the start");
+        assert!(track.moved(Zone::Mixer), "the first motion event");
+        assert!(!track.moved(Zone::Mixer));
+        assert!(track.moved(Zone::DeadZone));
+        assert!(!track.moved(Zone::DeadZone));
+        assert!(track.moved(Zone::Grip(Edge::North)));
+        assert!(track.moved(Zone::Grip(Edge::NorthEast)), "another grip is another zone");
+        assert!(track.left());
+        assert!(!track.left());
+        assert!(track.moved(Zone::Grip(Edge::NorthEast)), "after leaving, the same zone is written again");
+    }
+
     #[test]
     fn the_log_lines_say_what_was_decided() {
-        let l = taken_line(Edge::SouthEast, 1, 640, 12, 987654);
-        assert!(l.contains("press taken") && l.contains("SouthEast") && l.contains("button 1") && l.contains("x 640") && l.contains("y 12") && l.contains("time 987654"));
-        let r = repeat_line(Edge::North, PressKind::Double);
-        assert!(r.contains("stopped") && r.contains("repeat") && r.contains("North") && r.contains("Double") && r.contains("no request"));
-        assert!(passed_line(3, PressKind::Single, false).contains("not button 1"));
-        assert!(passed_line(1, PressKind::Single, true).contains("maximised"));
-        assert!(passed_line(1, PressKind::Single, false).contains("no grip"));
-        assert!(passed_line(1, PressKind::Triple, false).contains("passed on") && passed_line(1, PressKind::Triple, false).contains("Triple"));
+        let spot = Spot { x: 572.25, y: 3.0, w: 1144.0, h: 808.0 };
+        let l = taken_line(Edge::North, spot, 1, 640, 12, 987654);
+        assert!(l.contains("press taken at 572.2,3.0 in 1144x808") || l.contains("press taken at 572.3,3.0 in 1144x808"), "{l}");
+        assert!(l.contains("the North grip") && l.contains("begin_resize_drag(North, button 1, x 640, y 12, time 987654)"), "{l}");
+        let r = repeat_line(Edge::North, spot, PressKind::Double);
+        assert!(r.contains("press stopped at 572") && r.contains("the North grip") && r.contains("repeat") && r.contains("Double") && r.contains("no request"), "{r}");
+        let dead = Spot { x: 300.0, y: 2.5, w: 808.0, h: 428.0 };
+        let p = passed_line(Zone::DeadZone, dead, 1, PressKind::Single, false);
+        assert_eq!(p, "window resize: press passed on at 300.0,2.5 in 808x428 (in the dead zone; button 1, Single)");
+        assert!(passed_line(Zone::Mixer, dead, 1, PressKind::Triple, false).contains("(in the mixer; button 1, Triple)"));
+        assert!(passed_line(Zone::Grip(Edge::East), dead, 3, PressKind::Single, false).contains("(not button 1, in the East grip; button 3, Single)"));
+        assert!(passed_line(Zone::Mixer, dead, 1, PressKind::Single, true).contains("(maximised; button 1, Single)"));
+        assert_eq!(pointer_line(Zone::Grip(Edge::SouthEast), dead), "window resize: pointer in the SouthEast grip at 300.0,2.5 in 808x428");
+        assert_eq!(pointer_line(Zone::Outside, dead), "window resize: pointer in outside the window at 300.0,2.5 in 808x428");
+        assert!(POINTER_LEFT_LINE.contains("left the window"));
     }
 }
