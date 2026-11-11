@@ -6,8 +6,6 @@ import type { BusId, MeterFrame } from "../types";
 /** Smallest change that counts as movement, in dB. */
 export const METER_EPSILON = 0.1;
 export const METER_FLOOR = -90;
-/** A displayed peak at or above this latches the clip light. */
-export const CLIP_DB = -0.3;
 
 const PEAK_FALL_DB_S = 40;
 const RMS_RATE = 12;
@@ -19,7 +17,8 @@ export const MIN_TICK_MS = 1000 / 30 - 1;
 
 const floorLevels = () => [METER_FLOOR, METER_FLOOR, METER_FLOOR, METER_FLOOR];
 
-/** One on-screen meter: two channels of peak, RMS and hold, and a clip latch. */
+/** One on-screen meter: two channels of peak, RMS and hold. No clip latch
+ *  (owner decision, 2026-11-11: the clip lamp is gone). */
 export class Meter {
   /** Targets: peak L, peak R, RMS L, RMS R. */
   targets: number[] = floorLevels();
@@ -28,7 +27,6 @@ export class Meter {
   hold: number[] = [METER_FLOOR, METER_FLOOR];
   /** When each channel's hold was last set, in ms. */
   holdAt: number[] = [0, 0];
-  clip = false;
   /** Waiting to be drawn. */
   marked = false;
 
@@ -76,11 +74,6 @@ export class Meter {
         this.hold[ch] = Math.max(METER_FLOOR, h0 - HOLD_FALL_DB_S * dt);
       }
       if (Math.abs(this.hold[ch]! - h0) >= METER_EPSILON) moved = true;
-
-      if (p >= CLIP_DB && !this.clip) {
-        this.clip = true;
-        moved = true;
-      }
     }
     if (moved) this.marked = true;
     return moved;
@@ -160,26 +153,6 @@ export class MeterBank {
     }
     if (moved) this.#wake();
     return moved;
-  }
-
-  clearClip(key: string): void {
-    const m = this.#meters.get(key);
-    if (!m || !m.clip) return;
-    m.clip = false;
-    m.marked = true;
-    this.#wake();
-  }
-
-  clearAllClips(): void {
-    let any = false;
-    for (const m of this.#meters.values()) {
-      if (m.clip) {
-        m.clip = false;
-        m.marked = true;
-        any = true;
-      }
-    }
-    if (any) this.#wake();
   }
 
   /** Every key. */

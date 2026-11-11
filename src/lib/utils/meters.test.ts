@@ -1,5 +1,5 @@
 /** Chapter 90 D-12 to D-16: meter ballistics, settling, the frame-to-meter
- *  mapping, clip latches and the shared redraw loop (chapter 40 §10). */
+ *  mapping and the shared redraw loop (chapter 40 §10). */
 import { describe, expect, it } from "vitest";
 import type { MeterFrame } from "../types";
 import { Meter, MeterBank, RedrawLoop } from "./meters";
@@ -36,17 +36,6 @@ describe("D-12 ballistics at 30 fps", () => {
         expect(Math.abs(m.hold[ch]! - want[2]), `hold at tick ${k}: ${m.hold[ch]}`).toBeLessThanOrEqual(0.01);
       }
     }
-  });
-
-  it("latches clip at −0.30 dBFS, not at −0.31", () => {
-    const hot = new Meter();
-    hot.setTargets([-0.3, -90, -90, -90]);
-    hot.advance(1 / 30, 33.3);
-    expect(hot.clip).toBe(true);
-    const warm = new Meter();
-    warm.setTargets([-0.31, -0.31, -90, -90]);
-    warm.advance(1 / 30, 33.3);
-    expect(warm.clip).toBe(false);
   });
 });
 
@@ -97,14 +86,14 @@ describe("D-13 settling at 60 Hz", () => {
     expect(moved).toBe(true);
   });
 
-  it("a clipping target reports movement once", () => {
+  it("a peak target of 0 moves once, then not, and nothing latches", () => {
     const m = new Meter();
     m.setTargets([-6, -6, -12, -12]);
     const { t } = run(m, 600);
     m.setTargets([0, 0, -12, -12]);
     expect(m.advance(dt, t + 1000 * dt)).toBe(true);
-    expect(m.clip).toBe(true);
     expect(m.advance(dt, t + 2000 * dt)).toBe(false);
+    expect("clip" in m).toBe(false);
   });
 });
 
@@ -136,7 +125,7 @@ describe("D-14 frames to meters", () => {
     const m = bank.meter("s:42");
     expect(m.targets).toEqual(silence);
     expect([...m.peak, ...m.rms, ...m.hold]).toEqual([-90, -90, -90, -90, -90, -90]);
-    expect(m.clip).toBe(false);
+    expect("clip" in m).toBe(false);
     expect(bank.meter("s:42")).toBe(m);
   });
 
@@ -147,20 +136,6 @@ describe("D-14 frames to meters", () => {
     expect(bank.meter("a:4:brave").targets).toEqual([-12, -12, -12, -12]);
     bank.applyFrame(frame({ seq: 2, apps: [] }), [4], []);
     expect(bank.meter("a:4:brave").targets).toEqual(silence);
-  });
-});
-
-describe("D-15 clip latches", () => {
-  it("clears one, then all", () => {
-    const bank = new MeterBank();
-    bank.meter("s:100").clip = true;
-    bank.meter("s:101").clip = true;
-    bank.clearClip("s:100");
-    expect(bank.meter("s:100").clip).toBe(false);
-    expect(bank.meter("s:101").clip).toBe(true);
-    bank.clearAllClips();
-    expect(bank.meter("s:101").clip).toBe(false);
-    expect(() => bank.clearClip("s:999")).not.toThrow();
   });
 });
 

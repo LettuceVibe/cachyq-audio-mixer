@@ -1,8 +1,9 @@
 <script lang="ts">
   /** A level meter (chapter 50 §4.9): two channels of the 75-light bar on an
    *  opaque canvas drawn in device pixels. Vertical meters stand beside a
-   *  fader and carry a clip lamp; horizontal ones are a mini fader's track,
-   *  have no lamp and let every press through to the fader. */
+   *  fader; horizontal ones are a mini fader's track and let every press
+   *  through to the fader. Neither has a clip lamp (owner decision,
+   *  2026-11-11). */
   import { ledColors, ledDimColors } from "../lib/state/theme";
   import { meterBank, markMeter, registerMeter } from "../lib/state/meterLoop";
   import { drawLedBar } from "../lib/utils/ledDraw";
@@ -18,12 +19,12 @@
   let canvas = $state<HTMLCanvasElement>();
   let ctx: CanvasRenderingContext2D | null = null;
   let ratio = 1;
-  let look = { bg: "#0A0B0D", lamp: "#FF2E43", peak: "rgba(255,255,255,0.85)" };
+  let look = { bg: "#0A0B0D", peak: "rgba(255,255,255,0.85)" };
 
   function readLook() {
     const css = getComputedStyle(document.documentElement);
     const get = (name: string, fallback: string) => css.getPropertyValue(name).trim() || fallback;
-    look = { bg: get("--bg-0", look.bg), lamp: get("--clip-lamp", look.lamp), peak: get("--meter-peak", look.peak) };
+    look = { bg: get("--bg-0", look.bg), peak: get("--meter-peak", look.peak) };
   }
 
   /** Backing store = rendered size × device-pixel ratio; resizing clears it. */
@@ -64,15 +65,11 @@
       }
       return;
     }
-    const lamp = px(4);
-    ctx.fillStyle = m.clip ? look.lamp : "rgba(255,255,255,0.05)";
-    ctx.fillRect(0, 0, W, lamp);
-    const top = px(6);
     const right = px(6);
     for (let ch = 0; ch < 2; ch++) {
       const x = ch === 0 ? 0 : right;
       const w = ch === 0 ? px(4) : W - right;
-      drawLedBar(ctx, { x, y: top, w, h: H - top, vertical: true, rms: m.rms[ch]!, peak: m.peak[ch]!, hold: m.hold[ch]! }, colours);
+      drawLedBar(ctx, { x, y: 0, w, h: H, vertical: true, rms: m.rms[ch]!, peak: m.peak[ch]!, hold: m.hold[ch]! }, colours);
     }
   }
 
@@ -104,11 +101,6 @@
       unregister();
     };
   });
-
-  function onclick(e: MouseEvent) {
-    if (e.altKey) meterBank.clearAllClips();
-    else meterBank.clearClip(key);
-  }
 </script>
 
 {#if horizontal}
@@ -117,11 +109,7 @@
   <!-- The wrapper is the layout box; the canvas is out of flow so its
        backing store can never feed back into the column's height. -->
   <div class="vmeter">
-    <canvas
-      bind:this={canvas}
-      title="Click to clear the clip light · Alt-click clears every meter's"
-      {onclick}
-    ></canvas>
+    <canvas bind:this={canvas} aria-hidden="true"></canvas>
   </div>
 {/if}
 
@@ -141,7 +129,6 @@
     height: 100%;
     border-radius: 1px;
     display: block;
-    cursor: pointer;
   }
   .hmeter {
     display: block;
