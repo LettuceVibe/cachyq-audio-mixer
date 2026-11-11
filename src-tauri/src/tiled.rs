@@ -6,6 +6,7 @@
 //! the four per-edge flags here; the command "get window tiled" answers them
 //! and every change goes to the interface as the window-tiled notice. On every
 //! other platform nothing is connected and the flags stay all `false`.
+//! The same Linux handlers also feed the window-geometry holder of §7.18.
 
 use std::sync::{Arc, Mutex};
 
@@ -64,7 +65,11 @@ mod gtk_watcher {
     use gtk::prelude::*;
     use tauri::{AppHandle, Emitter};
 
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+
     use super::{Tiled, TiledState, EVENT_WINDOW_TILED};
+    use crate::window_geometry as geo;
 
     /// The four per-edge flags of a `GdkWindowState`. The older `TILED` flag,
     /// which names no edge, is not used.
@@ -80,11 +85,87 @@ mod gtk_watcher {
     /// Connects the watcher to the main window's top-level and reads the
     /// current state once. Must run on the toolkit's main thread, before the
     /// window is first shown; connected once, it lives as long as the window.
+    /// Carries out the geometry holder's actions on the top-level (chapter 30
+    /// §7.18). The margins are logged only when they differ from those set
+    /// before.
+    fn carry_out(win: &gtk::ApplicationWindow, actions: Vec<geo::Action>, last: &Cell<Option<geo::Margins>>) {
+        for action in actions {
+            match action {
+                geo::Action::SetShadow(m) => {
+                    let Some(w) = win.window() else { continue };
+                    // GTK's argument order: left, right, top, bottom. Nothing is drawn.
+                    w.set_shadow_width(m.left, m.right, m.top, m.bottom);
+                    if last.get() != Some(m) {
+                        last.set(Some(m));
+                        log::debug!(
+                            "window geometry margins: left={} right={} top={} bottom={}",
+                            m.left, m.right, m.top, m.bottom
+                        );
+                    }
+                }
+                geo::Action::SetSize(w, h) => {
+                    log::debug!("window restored: set size {w}x{h}");
+                    win.resize(w, h);
+                }
+                geo::Action::Maximize => {
+                    log::debug!("window as large as its monitor: maximising");
+                    win.maximize();
+                }
+            }
+        }
+    }
+
+    /// The size of the monitor the top-level is on, in logical px.
+    fn monitor_size(win: &gtk::ApplicationWindow) -> Option<(i32, i32)> {
+        let gdk_window = win.window()?;
+        let monitor = gdk_window.display().monitor_at_window(&gdk_window)?;
+        let g = monitor.geometry();
+        Some((g.width(), g.height()))
+    }
+
     pub fn connect(window: &gtk::ApplicationWindow, state: TiledState, app: AppHandle) {
         let start = window.window().map(|w| from_state(w.state())).unwrap_or_default();
         state.update(start);
         log::debug!("{}", start.log_line());
-        window.connect_window_state_event(move |_, event| {
+
+        // The geometry holder (chapter 30 §7.18), on the main thread only.
+        let holder = Rc::new(RefCell::new(geo::Holder::new()));
+        let last = Rc::new(Cell::new(None));
+        if let Some(w) = window.window() {
+            let s = w.state();
+            let mut h = holder.borrow_mut();
+            let mut actions = h.on(geo::Event::State {
+                maximized: s.contains(WindowState::MAXIMIZED),
+                tiled: from_state(s),
+            });
+            // The start state is not a transition out of maximise.
+            actions.retain(|a| !matches!(a, geo::Action::SetSize(..)));
+            drop(h);
+            carry_out(window, actions, &last);
+        }
+        {
+            let (holder, last) = (holder.clone(), last.clone());
+            window.connect_realize(move |win| {
+                let actions = holder.borrow_mut().on(geo::Event::Realize);
+                carry_out(win, actions, &last);
+            });
+        }
+        {
+            // Runs after GTK's own allocation, which resets the shadow width.
+            let (holder, last) = (holder.clone(), last.clone());
+            window.connect_size_allocate(move |win, alloc| {
+                let event = geo::Event::Allocate { window: (alloc.width(), alloc.height()), monitor: monitor_size(win) };
+                let actions = holder.borrow_mut().on(event);
+                carry_out(win, actions, &last);
+            });
+        }
+        window.connect_window_state_event(move |win, event| {
+            let s = event.new_window_state();
+            let actions = holder.borrow_mut().on(geo::Event::State {
+                maximized: s.contains(WindowState::MAXIMIZED),
+                tiled: from_state(s),
+            });
+            carry_out(win, actions, &last);
             let new = from_state(event.new_window_state());
             if state.update(new) {
                 log::debug!("{}", new.log_line());

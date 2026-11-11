@@ -16,6 +16,7 @@ pub mod restart;
 pub mod state_cell;
 pub mod supervisor;
 pub mod tiled;
+pub mod window_geometry;
 pub mod window_policy;
 
 mod app;

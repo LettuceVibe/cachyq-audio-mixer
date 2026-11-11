@@ -66,7 +66,7 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | X-13 | Flatpak tray, NVIDIA/Wayland and GNOME | | | | |
 | X-14 | PipeWire stopped at launch | 2026-11-10 | KDE Plasma 6.8.2 Wayland, native 4872641 and Flatpak 9a2bd72 | Pass (native) | Native: retries every 15 s; PipeWire back at +20 s, mixer up at the next retry (+32 s). Flatpak, PipeWire never back: exits at 75.2 s. Flatpak cannot recover if PipeWire is down at launch: the sandbox only gets the socket if it exists at launch, so it retries until 75 s and exits. |
 | X-15 | Layout in the packaged window | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 9a2bd72 | Pass (full layout) | Minimum (320 × 240), medium and maximised: everything scales, nothing overflows or is cut at the bottom. Chat dragged before New Music, minimised and restored. A mini virtual strip shows MAIN at the top with empty space below, as ch 50 §3.3 says. Whole-window Mini (row) layout not checked. |
-| X-16 | Transparent margin, grips, top bar and maximise button; the window move with the pointer in motion | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak a326f03 | Pass (step 10) | Owner: the top-bar move with the pointer already moving now works (shell-side `begin_move_drag` inside the press event). Earlier pass (2026-11-10, KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a): Fail (top-bar move). Margin grips resize with inward-pointing arrows; pressing and dragging on the mixer up to its edge resizes nothing; double-click on the bar does nothing; maximise shows the restore icon and tooltip. Pressing the top bar to drag while the pointer is already moving did not grab the window, also with the retry of 46efa48. Not recorded then: snapped-window gaps, evidence recording. Step 10 passed on a326f03 (see above). Step 1 passed with the 4 px margin (owner, 2026-11-10, Flatpak 5e5a0c8). **To do again after spec fa102a7 (tiled edges flush): step 8 (rewritten), and whether the 4 px grips are easy to hit.** |
+| X-16 | Transparent margin, grips, top bar and maximise button; the window move with the pointer in motion | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak a326f03 | Pass (step 10) | Owner: the top-bar move with the pointer already moving now works (shell-side `begin_move_drag` inside the press event). Earlier pass (2026-11-10, KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a): Fail (top-bar move). Margin grips resize with inward-pointing arrows; pressing and dragging on the mixer up to its edge resizes nothing; double-click on the bar does nothing; maximise shows the restore icon and tooltip. Pressing the top bar to drag while the pointer is already moving did not grab the window, also with the retry of 46efa48. Not recorded then: snapped-window gaps, evidence recording. Step 10 passed on a326f03 (see above). Step 1 passed with the 4 px margin (owner, 2026-11-10, Flatpak 5e5a0c8). Step 8 passed (owner, 2026-11-10, Flatpak 11fc9bb): KWin reported the right edges for left, right, top and bottom halves and a quarter, all false after moving away. Steps 11 and 12 passed (owner, 2026-11-10, native test build of the change after spec 3fb3981): snapped edges flush, restore by button and by drag back at the default size, no re-maximise in the log. **Still to report: step 3 (no resize from the mixer's outermost pixel) and whether the 4 px grips are easy to hit; steps 11 and 12 again in the Flatpak.** |
 | X-17 | Mini rows: row tabs, their buttons and alignment | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak a326f03 | Pass (step 6) | Owner: the reset and minimise buttons on the row tab, after the name, work. Earlier pass (Flatpak 0726d9a): Pass; the owner had asked for those buttons there. |
 | X-18 | New stock colours; DYN, EQ and COLOR swatches; M and S lit like the other buttons; RESET and USE ALL reset everything | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak a326f03 | Pass (step 4) | Owner: RESET and USE ALL now reset every colour. Earlier pass (Flatpak 0726d9a): Pass, "perfect"; the owner had asked for that behaviour. |
 | W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
@@ -387,10 +387,24 @@ available), not maximised:
    cursor appears there; the other edges keep the 4 px margin and their grips;
    un-tiling (drag away or Meta+arrow back) restores the margin on every edge.
    Note the `window tiled: top=… right=… bottom=… left=…` lines the terminal
-   prints at each change (they show what KWin reports). Plain edge snapping or
-   window-to-window snapping without tiling still shows the 4 px gap (accepted,
-   chapter 50 §7 item 17).
+   prints at each change (they show what KWin reports).
 9. Shrink the mixer as far as it goes. Look for: 320 × 240 and no further.
+
+11. **Snapped edges are flush** (owner decision, 2026-11-10; chapter 30
+    §7.18). With the debug log on, drag the window by its top bar against the
+    left, the right and the bottom screen edge until KWin's border snap
+    aligns it. Look for: the mixer meets the screen edge with no gap; that
+    edge cannot be resized (its grips are off-screen); the other edges keep
+    their margin and grips. The log shows `window geometry margins: left=4
+    right=4 top=4 bottom=4` (0 on tiled edges, 0 everywhere while maximised).
+    Nothing new is drawn: the margin stays transparent.
+12. **Restore comes back at the default size** (owner decision, 2026-11-10).
+    Resize the window, maximise it with the button, press the button again;
+    then maximise it and drag the top bar down. Look for: both times the
+    window comes back at 1144 × 808 (mixer 1136 × 800), not at the size it
+    had before, and stays restored. The log shows one `window restored: set
+    size 1144x808` per restore and no `window as large as its monitor:
+    maximising` after it.
 
 10. **The window move with the pointer in motion.** Run the app from a
     terminal with `RUST_LOG=debug` (the Flatpak:
