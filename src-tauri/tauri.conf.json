@@ -16,8 +16,8 @@
       {
         "label": "main",
         "title": "cachyq-audio-mixer",
-        "width": 1144,
-        "height": 808,
+        "width": 799,
+        "height": 413,
         "minWidth": 328,
         "minHeight": 248,
         "resizable": true,

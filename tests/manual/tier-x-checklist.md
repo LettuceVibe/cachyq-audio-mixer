@@ -401,9 +401,9 @@ available), not maximised:
 12. **Restore comes back at the default size** (owner decision, 2026-11-10).
     Resize the window, maximise it with the button, press the button again;
     then maximise it and drag the top bar down. Look for: both times the
-    window comes back at 1144 × 808 (mixer 1136 × 800), not at the size it
-    had before, and stays restored. The log shows one `window restored: set
-    size 1144x808` per restore and no `window as large as its monitor:
+    window comes back at 799 × 413 (mixer 791 × 405, the default since spec
+    9a891c4), not at the size it had before, and stays restored. The log
+    shows one `window restored: set size 799x413` per restore and no `window as large as its monitor:
     maximising` after it.
 
 10. **The window move with the pointer in motion.** Run the app from a
