@@ -91,10 +91,10 @@
     flex: 1 1 0;
     min-width: var(--bus-col-w);
     padding: 8px;
-    background: var(--bg-2);
-    border: 1px solid var(--edge);
+    background: linear-gradient(to top, color-mix(in srgb, var(--haze) 55%, transparent), transparent 22%), var(--bg-2);
+    border: 1px solid var(--border-1);
     border-radius: 5px;
-    box-shadow: inset 0 1px 0 var(--hl-top), 0 0 5px color-mix(in srgb, var(--edge) 35%, transparent);
+    box-shadow: inset 0 1px 0 var(--hl-top), 0 0 6px color-mix(in srgb, var(--panel-glow) 35%, transparent);
     box-shadow: inset 0 1px 0 var(--hl-top);
     container-type: inline-size;
     contain: layout style;

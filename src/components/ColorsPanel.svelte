@@ -27,15 +27,18 @@
   } from "../lib/utils/led";
   import { COLOR_FIELDS, columnKey, hasLook, hasOwn, lookOf, lookVars, type ColorField } from "../lib/utils/looks";
   import { cssVars } from "../lib/utils/cssVars";
+  import { MAIN_STOCK } from "../lib/utils/mainColor";
+  import MainAppPreview from "./MainAppPreview.svelte";
 
-  type Tab = "buttons" | "knobs" | "meters";
+  type Tab = "buttons" | "knobs" | "meters" | "main";
   /** Which swatch the colour picker is editing. */
-  type Target = "ring" | "pointer" | "bottom" | "top" | "a" | "b" | "mute" | "solo" | "dyn" | "eq" | "color";
+  type Target = "ring" | "pointer" | "bottom" | "top" | "a" | "b" | "mute" | "solo" | "dyn" | "eq" | "color" | "main";
 
   const TABS: Array<{ tab: Tab; label: string }> = [
     { tab: "buttons", label: "BUTTONS" },
     { tab: "knobs", label: "KNOBS" },
     { tab: "meters", label: "METERS" },
+    { tab: "main", label: "MAIN APP" },
   ];
   const SWATCHES: Record<Tab, Array<{ t: Target; label: string }>> = {
     buttons: [
@@ -55,6 +58,8 @@
       { t: "bottom", label: "BOTTOM" },
       { t: "top", label: "TOP" },
     ],
+    // The one app-wide colour the whole look is worked out from (chapter 50 §1.9).
+    main: [{ t: "main", label: "MAIN APP" }],
   };
   /** The theme field behind each swatch (the meter brushes are tools, not colours of the mixer). */
   const FIELD: Partial<Record<Target, ColorField>> = {
@@ -149,6 +154,7 @@
   function valueOf(t: Target): string {
     if (t === "bottom") return brushBottom;
     if (t === "top") return brushTop;
+    if (t === "main") return prefs.theme.mainColor ?? MAIN_STOCK;
     const f = FIELD[t]!;
     return look[f] ?? STOCK[f];
   }
@@ -162,6 +168,7 @@
   function setTarget(t: Target, hex: string) {
     if (t === "bottom") brushBottom = hex;
     else if (t === "top") brushTop = hex;
+    else if (t === "main") prefs.setMainColor(hex);
     else prefs.setColor(column, FIELD[t]!, hex);
   }
   const edit = (hex: string) => setTarget(target, hex);
@@ -188,7 +195,7 @@
   const resetTitle = $derived(
     column !== null
       ? "Clear every color of this column and use the All sliders colors again"
-      : "Reset all colors on every tab (buttons, knobs and meters) to the defaults",
+      : "Reset all colors on every tab (buttons, knobs, meters and main app) to the defaults",
   );
 
   /** COPY: every other swatch, on every tab. */
@@ -251,7 +258,7 @@
         {#if i > 0 && copySources[i - 1]!.tab !== s.tab}<div class="msep"></div>{/if}
         <button class="mi" role="menuitem" onclick={() => copyFrom(s.t)}>
           <span class="chip" style:background={valueOf(s.t)}></span>
-          <span class="mtab">{s.tab.toUpperCase()}</span>
+          <span class="mtab">{TABS.find((t) => t.tab === s.tab)!.label}</span>
           <span class="mlbl">{s.label}</span>
           <span class="mhex">{valueOf(s.t)}</span>
         </button>
@@ -325,6 +332,22 @@
                 <button class="dbtn color" class:active={litDemo.COLOR} onclick={() => (litDemo.COLOR = !litDemo.COLOR)}>COLOR</button>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
+    {:else if tab === "main"}
+      <section>
+        <div class="sechead">
+          <span class="secname">MAIN APP COLOR</span>
+          {@render tools()}
+        </div>
+        <div class="knobrow">
+          <ColorPicker value={current} onchange={edit} />
+          <div class="side">
+            <div class="swatches">
+              {#each SWATCHES.main as s (s.t)}{@render swatch(s.t, s.label)}{/each}
+            </div>
+            <div class="demo"><MainAppPreview color={current} /></div>
           </div>
         </div>
       </section>

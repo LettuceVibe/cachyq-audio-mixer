@@ -10,6 +10,7 @@
  *  ask for `ledColors(meterKey)`, which finds the column through
  *  `setMeterColumns` (meter keys carry ids, column colours are keyed by name).
  */
+import { MAIN_TOKENS, mainTokens } from "../utils/mainColor";
 import type { Theme } from "../types";
 import { ensurePalette, withAlpha } from "../utils/led";
 import { LOOK_VARS, lookVars } from "../utils/looks";
@@ -103,6 +104,13 @@ export function applyTheme(theme: Theme): void {
     // Unset leaves the stylesheet's `var(--knob-color, var(--look-lit))` fallback in charge.
     for (const name of LOOK_VARS) {
       if (vars[name]) style.setProperty(name, vars[name]);
+      else style.removeProperty(name);
+    }
+    // The MAIN APP colour: every token it gives goes on the root; unset, they
+    // come off and the stylesheet's stock values apply (chapter 50 §1.9).
+    const main = theme.mainColor ? mainTokens(theme.mainColor) : null;
+    for (const name of Object.keys(MAIN_TOKENS)) {
+      if (main) style.setProperty(name, main[name]!);
       else style.removeProperty(name);
     }
   }

@@ -149,6 +149,7 @@ pub fn clean(prefs: UiPrefs) -> UiPrefs {
             led_colors: clean_palette(&t.led_colors),
             meter_bottom: clean_opt(t.meter_bottom),
             meter_top: clean_opt(t.meter_top),
+            main_color: clean_opt(t.main_color),
             columns: clean_columns(t.columns),
         },
         eq_presets: clean_presets(prefs.eq_presets),

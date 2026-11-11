@@ -87,7 +87,15 @@ class PrefsStore {
    *  of the mixer. No column's own colours are touched. */
   resetAllColors(bottom: string, top: string): void {
     const unset = cleared(this.theme, null, COLOR_FIELDS, true);
-    this.theme = { ...unset, meterBottom: normalizeHex(bottom), meterTop: normalizeHex(top) };
+    this.theme = { ...unset, meterBottom: normalizeHex(bottom), meterTop: normalizeHex(top), mainColor: null };
+    this.#themeChanged();
+  }
+
+  /** The MAIN APP colour (chapter 50 §1.9): app-wide only; `null` unsets it. */
+  setMainColor(hex: string | null): void {
+    const next = hex === null ? null : normalizeHex(hex);
+    if ((this.theme.mainColor ?? null) === next) return;
+    this.theme = { ...this.theme, mainColor: next };
     this.#themeChanged();
   }
 

@@ -174,12 +174,12 @@
     gap: 6px;
     height: 22px;
     padding: 0 8px;
-    background: var(--bg-1);
-    border: 1px solid var(--edge);
+    background: color-mix(in srgb, var(--chip-fill) 90%, transparent);
+    border: 1px solid var(--chip-edge);
     border-radius: 4px;
-    box-shadow: inset 0 1px 0 var(--hl-top);
     font-size: 12px;
-    color: var(--icon);
+    color: var(--text-1);
+    box-shadow: 0 0 5px color-mix(in srgb, var(--panel-glow) 45%, transparent);
   }
   .chip:hover {
     background: var(--bg-4);

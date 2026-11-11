@@ -483,6 +483,8 @@ pub struct Theme {
     pub led_colors: Vec<String>,
     pub meter_bottom: Option<String>,
     pub meter_top: Option<String>,
+    /// The MAIN APP colour (since 2026-11-11; chapter 30 §5.6): app-wide only.
+    pub main_color: Option<String>,
     pub columns: BTreeMap<String, Look>,
 }
 

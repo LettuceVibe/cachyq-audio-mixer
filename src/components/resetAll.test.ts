@@ -52,7 +52,7 @@ const chooseAll = (root: ParentNode, current: string) => {
   click(must([...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((b) => b.textContent?.includes("All sliders")), "All sliders"));
 };
 
-const RESET_TIP = "Reset all colors on every tab (buttons, knobs and meters) to the defaults";
+const RESET_TIP = "Reset all colors on every tab (buttons, knobs, meters and main app) to the defaults";
 const USE_ALL_TIP = "Clear every color of this column and use the All sliders colors again";
 
 beforeEach(() => {

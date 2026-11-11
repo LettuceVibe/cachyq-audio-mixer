@@ -361,11 +361,11 @@ fn w11_ui_preferences_on_the_wire() {
         keys_of(&v["theme"]),
         sorted(vec![
             "knobColor", "knobPointer", "ledColors", "buttonA", "buttonB", "buttonMute", "buttonSolo", "buttonDyn",
-            "buttonEq", "buttonColor", "meterBottom", "meterTop", "columns"
+            "buttonEq", "buttonColor", "meterBottom", "meterTop", "mainColor", "columns"
         ])
     );
     // Thirteen keys, and every column look has all ten of its fields (chapter 90 W-11).
-    assert_eq!(keys_of(&v["theme"]).len(), 13);
+    assert_eq!(keys_of(&v["theme"]).len(), 14);
     let mut with_column = prefs.clone();
     with_column.theme.columns.insert("in:Mic".into(), Look { button_dyn: Some("#00FF00".into()), ..Look::default() });
     let v2 = to_json(&with_column);

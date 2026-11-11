@@ -161,6 +161,9 @@ export interface Look {
 export interface Theme extends Look {
   meterBottom: string | null;
   meterTop: string | null;
+  /** The MAIN APP colour (since 2026-11-11). Optional so that older literals
+   *  compile; absent and `null` both mean unset (chapter 60 §5.1, §7.10). */
+  mainColor?: string | null;
   columns: Record<string, Look>;
 }
 

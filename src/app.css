@@ -27,32 +27,46 @@
 }
 
 :root {
-  /* The Night skyline look (chapter 50 §1.1, §1.8; owner decision
-     2026-11-11). Surfaces, darkest first. */
+  /* The Night skyline look (chapter 50 §1.1, §1.8, §1.9; owner decision
+     2026-11-11): the stock values, which are the owner's design. Every token
+     in this block follows the MAIN APP colour: when one is set, the values
+     it gives are put on the root over these (utils/mainColor.ts). */
   --bg-0: #020504;
   --bg-1: #020604;
-  --bg-2: #040b08;
+  --bg-2: #040a08;
   --bg-3: #020604;
   --bg-4: #0a1f17;
-  --border-0: #081c15;
-  --border-1: #0f4d36;
-  --hl-top: rgba(142, 225, 189, 0.05);
-  /* Text. Plain hex: the colours panel parses some of these by script. */
-  --text-1: #effaf5;
+  --border-0: #123f2e;
+  --border-1: #1c7f5b;
+  --sep: #0f3a2a;
   --text-2: #b7d6c9;
   --text-3: #6a9382;
+  --icon-dim: #7ca593;
   --accent: #8ee1bd;
   --accent-hot: #b9eed6;
-  --accent-glow: rgba(142, 225, 189, 0.14);
-  /* The neon core and its glow, the cards' edge, the top bar's ink and the
-     rule after a group label. */
-  --neon: #8ee1bd;
-  --neon-glow: #0a9458;
-  --edge: #135c41;
-  --icon: #effaf5;
-  --rule: #0b2a1e;
+  --neon-glow: #03b868;
+  --panel-glow: #0a9c5e;
+  --haze: #04462a;
+  --chip-edge: #2fa57a;
+  --tick: #2b6e55;
+  --meter-off: #0e2a1f;
+  --track-fill: #010302;
+  --track-edge: #0f3526;
+  --knob-track: #12382a;
+  --knob-cap: #06120e;
+  --knob-cap-edge: #11402f;
+  --handle-fill: #07130e;
+  --chip-fill: #020806;
+  /* Worked out from the accent, so they follow it too. */
+  --neon: var(--accent);
+  --hl-top: color-mix(in srgb, var(--accent) 5%, transparent);
+  --accent-glow: color-mix(in srgb, var(--accent) 14%, transparent);
+  /* Fixed: near-white text and icons. Plain hex: the colours panel parses
+     some of these by script. */
+  --text-1: #effaf5;
+  --hot-white: #f4fbfb;
   --note-playing: #2bd96a;
-  --meter-peak: rgba(255, 255, 255, 0.85);
+  --meter-peak: #f4fbfb;
   --mute: #e5484d;
   --solo: #ffb224;
   --focus-outline: var(--accent);

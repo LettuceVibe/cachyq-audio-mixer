@@ -30,7 +30,7 @@ class UiState {
   colorsOpen = $state(false);
   /** Where the Colors panel was left, so it reopens there: tab, swatch, and
    *  the column being coloured (null = all columns). */
-  colorsNav = $state<{ tab: "buttons" | "knobs" | "meters"; target: string; column: string | null }>({
+  colorsNav = $state<{ tab: "buttons" | "knobs" | "meters" | "main"; target: string; column: string | null }>({
     tab: "knobs",
     target: "ring",
     column: null,

@@ -90,7 +90,7 @@
     width: 28px;
     height: 24px;
     border-radius: 2px;
-    color: var(--icon);
+    color: var(--text-1);
   }
   .grow {
     flex: 1 1 auto;

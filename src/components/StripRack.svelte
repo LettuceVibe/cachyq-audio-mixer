@@ -351,9 +351,10 @@
     align-items: center;
     gap: 8px;
     font-family: var(--mono);
-    font-size: 11px;
+    font-size: 10px;
     font-weight: 600;
-    letter-spacing: 0.24em;
+    letter-spacing: 0.2em;
+    text-shadow: 0 0 5px color-mix(in srgb, var(--neon-glow) 75%, transparent);
     text-transform: uppercase;
     white-space: nowrap;
     color: var(--neon);
@@ -367,7 +368,7 @@
     flex: 1 1 0;
     min-width: 0;
     height: 1px;
-    background: var(--rule);
+    background: var(--border-1);
     pointer-events: none;
   }
   .grouplabel:hover {
