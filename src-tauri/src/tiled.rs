@@ -67,6 +67,7 @@ mod gtk_watcher {
 
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
+    use std::time::Duration;
 
     use super::{Tiled, TiledState, EVENT_WINDOW_TILED};
     use crate::window_geometry as geo;
@@ -88,7 +89,8 @@ mod gtk_watcher {
     /// Carries out the geometry holder's actions on the top-level (chapter 30
     /// §7.18). The margins are logged only when they differ from those set
     /// before.
-    fn carry_out(win: &gtk::ApplicationWindow, actions: Vec<geo::Action>, last: &Cell<Option<geo::Margins>>) {
+    fn carry_out(win: &gtk::ApplicationWindow, actions: Vec<geo::Action>, g: &Rc<Geo>) {
+        let last = &g.last;
         for action in actions {
             match action {
                 geo::Action::SetShadow(m) => {
@@ -111,8 +113,34 @@ mod gtk_watcher {
                     log::debug!("window as large as its monitor: maximising");
                     win.maximize();
                 }
+                geo::Action::CancelSettle => {
+                    if let Some(old) = g.timer.borrow_mut().take() {
+                        old.remove();
+                    }
+                }
+                geo::Action::ArmSettle => {
+                    if let Some(old) = g.timer.borrow_mut().take() {
+                        old.remove();
+                    }
+                    let (g2, w2) = (g.clone(), win.clone());
+                    let id = gtk::glib::timeout_add_local_once(Duration::from_millis(geo::SETTLE_MS), move || {
+                        g2.timer.borrow_mut().take();
+                        let actions = g2.holder.borrow_mut().on(geo::Event::Settled { monitors: monitor_sizes(&w2) });
+                        carry_out(&w2, actions, &g2);
+                    });
+                    *g.timer.borrow_mut() = Some(id);
+                }
             }
         }
+    }
+
+    /// The geometry holder and what the GTK side keeps with it.
+    struct Geo {
+        holder: RefCell<geo::Holder>,
+        /// The margins last set, for logging only their changes.
+        last: Cell<Option<geo::Margins>>,
+        /// The pending settle timer of item 3.
+        timer: RefCell<Option<gtk::glib::SourceId>>,
     }
 
     /// The sizes of every monitor of the display, in logical px. Every one:
@@ -135,11 +163,10 @@ mod gtk_watcher {
         log::debug!("{}", start.log_line());
 
         // The geometry holder (chapter 30 §7.18), on the main thread only.
-        let holder = Rc::new(RefCell::new(geo::Holder::new()));
-        let last = Rc::new(Cell::new(None));
+        let g = Rc::new(Geo { holder: RefCell::new(geo::Holder::new()), last: Cell::new(None), timer: RefCell::new(None) });
         if let Some(w) = window.window() {
             let s = w.state();
-            let mut h = holder.borrow_mut();
+            let mut h = g.holder.borrow_mut();
             let mut actions = h.on(geo::Event::State {
                 maximized: s.contains(WindowState::MAXIMIZED),
                 tiled: from_state(s),
@@ -147,31 +174,30 @@ mod gtk_watcher {
             // The start state is not a transition out of maximise.
             actions.retain(|a| !matches!(a, geo::Action::SetSize(..)));
             drop(h);
-            carry_out(window, actions, &last);
+            carry_out(window, actions, &g);
         }
         {
-            let (holder, last) = (holder.clone(), last.clone());
+            let g = g.clone();
             window.connect_realize(move |win| {
-                let actions = holder.borrow_mut().on(geo::Event::Realize);
-                carry_out(win, actions, &last);
+                let actions = g.holder.borrow_mut().on(geo::Event::Realize);
+                carry_out(win, actions, &g);
             });
         }
         {
             // Runs after GTK's own allocation, which resets the shadow width.
-            let (holder, last) = (holder.clone(), last.clone());
+            let g = g.clone();
             window.connect_size_allocate(move |win, alloc| {
-                let event = geo::Event::Allocate { window: (alloc.width(), alloc.height()), monitors: monitor_sizes(win) };
-                let actions = holder.borrow_mut().on(event);
-                carry_out(win, actions, &last);
+                let actions = g.holder.borrow_mut().on(geo::Event::Allocate { window: (alloc.width(), alloc.height()) });
+                carry_out(win, actions, &g);
             });
         }
         window.connect_window_state_event(move |win, event| {
             let s = event.new_window_state();
-            let actions = holder.borrow_mut().on(geo::Event::State {
+            let actions = g.holder.borrow_mut().on(geo::Event::State {
                 maximized: s.contains(WindowState::MAXIMIZED),
                 tiled: from_state(s),
             });
-            carry_out(win, actions, &last);
+            carry_out(win, actions, &g);
             let new = from_state(event.new_window_state());
             if state.update(new) {
                 log::debug!("{}", new.log_line());

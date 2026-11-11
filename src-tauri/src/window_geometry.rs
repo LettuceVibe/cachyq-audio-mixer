@@ -13,6 +13,10 @@ pub const MARGIN: i32 = 2;
 /// A mixer within this many px of a monitor's size, in both dimensions,
 /// is maximised (chapter 30 §7.18 item 3, owner decision 2026-11-10).
 pub const SNAP_TO_MAXIMISE_PX: i32 = 15;
+/// Item 3 is checked once the allocated size has stayed the same this long
+/// (ms): during an interactive resize the compositor would undo a maximise
+/// (owner's test, 2026-11-10). The same pause as the remembered size.
+pub const SETTLE_MS: u64 = 400;
 /// The window's default size, margin included (chapter 30 §7.10).
 pub const DEFAULT_SIZE: (i32, i32) = (800, 420);
 
@@ -37,10 +41,12 @@ pub fn margins(maximized: bool, tiled: Tiled) -> Margins {
 pub enum Event {
     /// The top-level's GDK window exists now.
     Realize,
-    /// A size allocation: the window's size (margin included) and the sizes
-    /// of every monitor of the display, all in logical px. Every monitor,
-    /// because on Wayland GDK cannot tell which one the window is on.
-    Allocate { window: (i32, i32), monitors: Vec<(i32, i32)> },
+    /// A size allocation: the window's size, margin included, logical px.
+    Allocate { window: (i32, i32) },
+    /// The settle timer fired: the sizes of every monitor of the display,
+    /// logical px. Every monitor, because on Wayland GDK cannot tell which
+    /// one the window is on.
+    Settled { monitors: Vec<(i32, i32)> },
     /// A window state: the maximised bit and the four tiled flags.
     State { maximized: bool, tiled: Tiled },
 }
@@ -54,6 +60,10 @@ pub enum Action {
     SetSize(i32, i32),
     /// Maximise the top-level.
     Maximize,
+    /// (Re)start the settle timer; when it fires, feed `Event::Settled`.
+    ArmSettle,
+    /// Cancel a pending settle timer.
+    CancelSettle,
 }
 
 /// The guard after a restore: until the default size has been allocated
@@ -75,6 +85,10 @@ pub struct Holder {
     tiled: Tiled,
     /// The guard after item 2's set-size: item 3 is skipped.
     guard: Guard,
+    /// The size of the last allocation.
+    size: Option<(i32, i32)>,
+    /// A settle timer is pending (armed and not cancelled).
+    armed: bool,
 }
 
 impl Holder {
@@ -96,15 +110,28 @@ impl Holder {
                 let left_maximise = self.maximized && !maximized;
                 self.maximized = maximized;
                 self.tiled = tiled;
+                if maximized && std::mem::take(&mut self.armed) {
+                    out.push(Action::CancelSettle);
+                }
                 out.push(Action::SetShadow(self.margins()));
                 if left_maximise {
                     out.push(Action::SetSize(DEFAULT_SIZE.0, DEFAULT_SIZE.1));
                     self.guard = Guard::AwaitingDefault;
                 }
             }
-            Event::Allocate { window, monitors } => {
+            Event::Allocate { window } => {
                 out.push(Action::SetShadow(self.margins()));
-                if self.full_monitor(window, &monitors) {
+                self.follow_guard(window);
+                if self.size != Some(window) {
+                    self.size = Some(window);
+                    if !self.maximized {
+                        self.armed = true;
+                        out.push(Action::ArmSettle);
+                    }
+                }
+            }
+            Event::Settled { monitors } => {
+                if std::mem::take(&mut self.armed) && self.full_monitor(&monitors) {
                     out.push(Action::Maximize);
                 }
             }
@@ -112,25 +139,28 @@ impl Holder {
         out
     }
 
-    /// Item 3, with the guard after a restore.
-    fn full_monitor(&mut self, window: (i32, i32), monitors: &[(i32, i32)]) -> bool {
-        if self.maximized {
-            return false;
-        }
+    /// The guard after a restore, updated by every allocation.
+    fn follow_guard(&mut self, window: (i32, i32)) {
         match self.guard {
             Guard::Off => {}
             Guard::AwaitingDefault => {
                 if window == DEFAULT_SIZE {
                     self.guard = Guard::AtDefault;
                 }
-                return false;
             }
             Guard::AtDefault => {
-                if window == DEFAULT_SIZE {
-                    return false;
+                if window != DEFAULT_SIZE {
+                    self.guard = Guard::Off;
                 }
-                self.guard = Guard::Off;
             }
+        }
+    }
+
+    /// Item 3, once the size has settled.
+    fn full_monitor(&self, monitors: &[(i32, i32)]) -> bool {
+        let Some(window) = self.size else { return false };
+        if self.maximized || self.guard != Guard::Off {
+            return false;
         }
         let m = self.margins();
         let mixer = (window.0 - m.left - m.right, window.1 - m.top - m.bottom);
@@ -188,17 +218,16 @@ mod tests {
     #[test]
     fn p24b_one_shadow_set_after_every_event() {
         let left = t(false, false, false, true);
-        let mon = vec![(1920, 1080)];
-        let events = [
+                let events = [
             Event::Realize,
-            Event::Allocate { window: (800, 420), monitors: mon.clone() },
-            Event::Allocate { window: (800, 420), monitors: mon.clone() },
+            Event::Allocate { window: (800, 420) },
+            Event::Allocate { window: (800, 420) },
             Event::State { maximized: false, tiled: left },
-            Event::Allocate { window: (798, 420), monitors: mon.clone() },
+            Event::Allocate { window: (798, 420) },
             Event::State { maximized: true, tiled: left },
-            Event::Allocate { window: (1920, 1080), monitors: mon.clone() },
+            Event::Allocate { window: (1920, 1080) },
             Event::State { maximized: false, tiled: NONE },
-            Event::Allocate { window: (800, 420), monitors: mon.clone() },
+            Event::Allocate { window: (800, 420) },
         ];
         let mut h = Holder::new();
         let mut all = Vec::new();
@@ -252,10 +281,25 @@ mod tests {
         assert_eq!(per_event[5], [(800, 420)]);
     }
 
-    fn maximises(h: &mut Holder, window: (i32, i32), monitors: &[(i32, i32)]) -> bool {
-        let out = h.on(Event::Allocate { window, monitors: monitors.to_vec() });
+    /// Feeds one allocation; answers whether it armed the settle timer.
+    fn alloc(h: &mut Holder, window: (i32, i32)) -> bool {
+        let out = h.on(Event::Allocate { window });
         assert!(sizes(&out).is_empty(), "no set-size from an allocation");
+        assert!(!out.contains(&Action::Maximize), "no maximise from an allocation");
+        out.contains(&Action::ArmSettle)
+    }
+
+    /// Feeds "settled"; answers whether it maximised.
+    fn settled(h: &mut Holder, monitors: &[(i32, i32)]) -> bool {
+        let out = h.on(Event::Settled { monitors: monitors.to_vec() });
+        assert!(sizes(&out).is_empty(), "no set-size from settled");
         out.contains(&Action::Maximize)
+    }
+
+    /// A fresh-holder case: one allocation, then settled.
+    fn maximises(h: &mut Holder, window: (i32, i32), monitors: &[(i32, i32)]) -> bool {
+        alloc(h, window);
+        settled(h, monitors)
     }
 
     fn holder(maximized: bool, tiled: Tiled) -> Holder {
@@ -287,32 +331,59 @@ mod tests {
         assert!(!fresh((800, 420), &[(640, 360)]), "(l) far over a small monitor");
         assert!(fresh((800, 420), &[(796, 416)]), "(m)");
 
-        // The restore guard waits for the default size.
+        // (n) a drag: each new size arms the timer; settled once.
+        let mut h = Holder::new();
+        assert!(alloc(&mut h, (1900, 1060)));
+        assert!(alloc(&mut h, (1924, 1084)));
+        assert!(alloc(&mut h, (1930, 1090)));
+        assert!(settled(&mut h, &one), "(n)");
+
+        // (o) repeats do not re-arm.
+        let mut h = Holder::new();
+        assert!(alloc(&mut h, (1924, 1084)));
+        for _ in 0..3 {
+            assert!(!alloc(&mut h, (1924, 1084)));
+        }
+        assert!(settled(&mut h, &one), "(o)");
+
+        // (p) entering maximise cancels the timer.
+        let mut h = Holder::new();
+        assert!(alloc(&mut h, (1924, 1084)));
+        let out = h.on(Event::State { maximized: true, tiled: NONE });
+        assert!(out.contains(&Action::CancelSettle));
+        assert!(!settled(&mut h, &one), "(p)");
+
+        // (q) the restore guard waits for the default size.
         let mut h = Holder::new();
         h.on(Event::State { maximized: true, tiled: NONE });
-        assert!(!maximises(&mut h, (1924, 1084), &one), "(2) while maximised");
+        assert!(!alloc(&mut h, (1924, 1084)), "(2) while maximised: no timer");
         assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
-        assert!(!maximises(&mut h, (1924, 1084), &one), "(4)");
-        assert!(!maximises(&mut h, (1711, 943), &one), "(5)");
-        assert!(!maximises(&mut h, (1924, 1084), &one), "(6)");
-        assert!(!maximises(&mut h, (800, 420), &one), "(7)");
-        assert!(!maximises(&mut h, (800, 420), &one), "(8)");
-        assert!(maximises(&mut h, (1924, 1084), &one), "(9) the guard has ended");
+        alloc(&mut h, (1924, 1084)); // (4): the same size as (2)
+        assert!(alloc(&mut h, (1711, 943)), "(5)");
+        assert!(alloc(&mut h, (1924, 1084)), "(6)");
+        assert!(!settled(&mut h, &one), "guard waits for the default");
+        assert!(alloc(&mut h, (800, 420)), "(7)");
+        assert!(!alloc(&mut h, (800, 420)), "(8)");
+        assert!(!settled(&mut h, &one), "guard still on at the default");
+        assert!(alloc(&mut h, (1924, 1084)), "(9)");
+        assert!(settled(&mut h, &one), "the guard has ended");
 
-        // On a small monitor.
+        // (r) on a small monitor.
         let small = [(796, 416)];
         let mut h = Holder::new();
         h.on(Event::State { maximized: true, tiled: NONE });
         assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
-        assert!(!maximises(&mut h, (800, 420), &small));
-        assert!(!maximises(&mut h, (800, 420), &small));
-        assert!(maximises(&mut h, (802, 422), &small), "a different size ends the guard");
+        assert!(alloc(&mut h, (800, 420)));
+        assert!(!alloc(&mut h, (800, 420)));
+        assert!(!settled(&mut h, &small));
+        assert!(alloc(&mut h, (802, 422)));
+        assert!(settled(&mut h, &small), "(r)");
     }
 
     #[test]
     fn an_unknown_monitor_never_maximises() {
         let mut h = Holder::new();
-        let out = h.on(Event::Allocate { window: (5000, 5000), monitors: vec![] });
-        assert!(!out.contains(&Action::Maximize));
+        h.on(Event::Allocate { window: (5000, 5000) });
+        assert!(!h.on(Event::Settled { monitors: vec![] }).contains(&Action::Maximize));
     }
 }
