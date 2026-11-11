@@ -425,21 +425,16 @@ available), not maximised:
     since the 6 px margin of spec 5965474), not at the size it had before,
     and stays restored. The log shows one `window restored: set size 808x428`
     per restore and no `window as large as its monitor: maximising` after it.
-13. **Near full size maximises** (owner decision, 2026-11-10; spec 9c8a98b).
-    Resize the window by its grips until every edge of the mixer is within
-    about 15 px of the screen's edges, and let go. Look for: it maximises
-    (one `window as large as its monitor: maximising`) and stays maximised;
-    a window clearly smaller (more than 15 px short in width or height) does
-    not. Then drag the maximised window by its top bar: it comes back at
-    808 × 428 (mixer 796 × 416) and stays restored, also on the third and
-    later tries. Do it on each monitor.
-    On a monitor with a panel (spec 70a36c0): maximise the window there once
-    with the button first (the log shows `window work area learned: WxH`);
-    after that, resizing to within 15 px of the panel's edge maximises it,
-    also after quitting and starting again (`work-areas.toml` keeps it).
-    Since spec beb8e5e there is no snap point inside the panel: releasing
-    the corner anywhere from 15 px above the panel's edge down into or past
-    the panel maximises; the log names the range it matched.
+13. **The app never maximises by itself** (owner decision, 2026-11-11: the
+    rule that a mixer within 15 px of a monitor's size became maximised is
+    withdrawn, with its settle timer and `work-areas.toml`). Resize the
+    window to nearly the size of the screen and hold still for a second,
+    with and without letting go. Look for: the app does not maximise it and
+    the log has no `window as large as its monitor: maximising` line. (On
+    the owner's desktop a KWin script maximises the window when a resize is
+    released with all four edges snapped to the screen's usable area; that
+    is the desktop's doing, not the app's.) Maximise with the button, then
+    drag the top bar: it comes back at 808 × 428 (step 12).
 
 10. **The window move with the pointer in motion.** Run the app from a
     terminal with `RUST_LOG=debug` (the Flatpak:

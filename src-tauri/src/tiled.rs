@@ -67,7 +67,6 @@ mod gtk_watcher {
 
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
-    use std::time::Duration;
 
     use super::{Tiled, TiledState, EVENT_WINDOW_TILED};
     use crate::window_geometry as geo;
@@ -109,34 +108,6 @@ mod gtk_watcher {
                     log::debug!("window restored: set size {w}x{h}");
                     win.resize(w, h);
                 }
-                geo::Action::Maximize => {
-                    log::debug!("window as large as its monitor: maximising");
-                    win.maximize();
-                }
-                geo::Action::Learn(w, h) => {
-                    log::debug!("window work area learned: {w}x{h}");
-                    let list = g.holder.borrow().learned().to_vec();
-                    if let Err(e) = g.areas.save(&list) {
-                        log::warn!("cannot save {}: {e}", g.areas.path().display());
-                    }
-                }
-                geo::Action::CancelSettle => {
-                    if let Some(old) = g.timer.borrow_mut().take() {
-                        old.remove();
-                    }
-                }
-                geo::Action::ArmSettle => {
-                    if let Some(old) = g.timer.borrow_mut().take() {
-                        old.remove();
-                    }
-                    let (g2, w2) = (g.clone(), win.clone());
-                    let id = gtk::glib::timeout_add_local_once(Duration::from_millis(geo::SETTLE_MS), move || {
-                        g2.timer.borrow_mut().take();
-                        let actions = g2.holder.borrow_mut().on(geo::Event::Settled { monitors: monitor_sizes(&w2) });
-                        carry_out(&w2, actions, &g2);
-                    });
-                    *g.timer.borrow_mut() = Some(id);
-                }
             }
         }
     }
@@ -146,26 +117,8 @@ mod gtk_watcher {
         holder: RefCell<geo::Holder>,
         /// The margins last set, for logging only their changes.
         last: Cell<Option<geo::Margins>>,
-        /// The pending settle timer of item 3.
-        timer: RefCell<Option<gtk::glib::SourceId>>,
-        /// Where the learned work areas are kept.
-        areas: crate::work_areas::WorkAreasFile,
         /// Drops the configure pair a re-apply of the margins causes.
         filter: RefCell<geo::ConfigureFilter>,
-    }
-
-    /// The sizes of every monitor of the display, in logical px. Every one:
-    /// on Wayland GDK cannot tell which monitor the window is on (its
-    /// margin can enter a neighbouring output), chapter 30 §7.18 item 3.
-    fn monitor_sizes(win: &gtk::ApplicationWindow) -> Vec<(i32, i32)> {
-        let display = WidgetExt::display(win);
-        (0..display.n_monitors())
-            .filter_map(|i| display.monitor(i))
-            .map(|m| {
-                let g = m.geometry();
-                (g.width(), g.height())
-            })
-            .collect()
     }
 
     /// The edge-band answer for one event (chapter 30 §7.19), with the
@@ -200,18 +153,15 @@ mod gtk_watcher {
         stop
     }
 
-    pub fn connect(window: &gtk::ApplicationWindow, state: TiledState, app: AppHandle, areas: crate::work_areas::WorkAreasFile) {
+    pub fn connect(window: &gtk::ApplicationWindow, state: TiledState, app: AppHandle) {
         let start = window.window().map(|w| from_state(w.state())).unwrap_or_default();
         state.update(start);
         log::debug!("{}", start.log_line());
 
         // The geometry holder (chapter 30 §7.18), on the main thread only.
-        let learned = areas.load();
         let g = Rc::new(Geo {
-            holder: RefCell::new(geo::Holder::with_learned(learned)),
+            holder: RefCell::new(geo::Holder::new()),
             last: Cell::new(None),
-            timer: RefCell::new(None),
-            areas,
             filter: RefCell::new(geo::ConfigureFilter::new()),
         });
         if let Some(w) = window.window() {

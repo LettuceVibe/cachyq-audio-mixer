@@ -21,7 +21,6 @@ pub mod tiled;
 pub mod webview_band;
 pub mod window_geometry;
 pub mod window_policy;
-pub mod work_areas;
 
 mod app;
 mod commands;
@@ -155,7 +154,7 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             connect_press_handlers(app, move_handle, tiled.clone());
             #[cfg(target_os = "linux")]
-            connect_tiled_watcher(app, tiled, crate::work_areas::WorkAreasFile::at(config_dir.clone()));
+            connect_tiled_watcher(app, tiled);
             let shell = app::start(&handle, PrefsFile::at(config_dir), hidden, marked);
             app.manage(shell.clone());
             shell.apply(&handle, on_start(&args));
@@ -211,13 +210,13 @@ fn connect_press_handlers(app: &tauri::App, handle: MoveHandle, tiled: TiledStat
 /// Connects the tiled watcher to the main window's GTK top-level (chapter 30
 /// §7.16), on the toolkit's main thread and before the window is first shown.
 #[cfg(target_os = "linux")]
-fn connect_tiled_watcher(app: &tauri::App, state: TiledState, areas: crate::work_areas::WorkAreasFile) {
+fn connect_tiled_watcher(app: &tauri::App, state: TiledState) {
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         log::warn!("window tiled: no main window, the margin stays on every edge");
         return;
     };
     match window.gtk_window() {
-        Ok(top) => crate::tiled::connect(&top, state, app.handle().clone(), areas),
+        Ok(top) => crate::tiled::connect(&top, state, app.handle().clone()),
         Err(e) => log::warn!("window tiled: cannot reach the top-level ({e}); the margin stays on every edge"),
     }
 }
