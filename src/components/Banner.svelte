@@ -12,13 +12,13 @@
   import tileUrl from "../assets/banner/night-skyline-tile.png";
   import { MAIN_STOCK, recolourPixels } from "../lib/utils/mainColor";
 
-  let { color = null, markX = undefined }: { color?: string | null; markX?: number | null } = $props();
+  let { color = null, dim = 0, markX = undefined }: { color?: string | null; dim?: number | null; markX?: number | null } = $props();
 
   /** The pictures in force: the files themselves, or recoloured copies. */
   let picture = $state(pictureUrl);
   let tile = $state(tileUrl);
 
-  async function recoloured(url: string, hex: string): Promise<string | null> {
+  async function recoloured(url: string, hex: string | null, d: number): Promise<string | null> {
     try {
       const img = new Image();
       img.src = url;
@@ -30,7 +30,7 @@
       if (!ctx) return null;
       ctx.drawImage(img, 0, 0);
       const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
-      recolourPixels(data.data, hex);
+      recolourPixels(data.data, hex, d);
       ctx.putImageData(data, 0, 0);
       return await new Promise((done) => canvas.toBlob((b) => done(b ? URL.createObjectURL(b) : null), "image/png"));
     } catch {
@@ -41,14 +41,15 @@
 
   $effect(() => {
     const hex = color;
-    if (!hex || hex.toUpperCase() === MAIN_STOCK) {
+    const d = dim ?? 0;
+    if ((!hex || hex.toUpperCase() === MAIN_STOCK) && !(d > 0)) {
       picture = pictureUrl;
       tile = tileUrl;
       return;
     }
     let gone = false;
     const made: string[] = [];
-    void Promise.all([recoloured(pictureUrl, hex), recoloured(tileUrl, hex)]).then(([p, t]) => {
+    void Promise.all([recoloured(pictureUrl, hex, d), recoloured(tileUrl, hex, d)]).then(([p, t]) => {
       for (const u of [p, t]) if (u) made.push(u);
       if (gone) return made.forEach((u) => URL.revokeObjectURL(u));
       picture = p ?? pictureUrl;

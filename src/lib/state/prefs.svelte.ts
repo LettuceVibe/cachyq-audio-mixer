@@ -87,7 +87,7 @@ class PrefsStore {
    *  of the mixer. No column's own colours are touched. */
   resetAllColors(bottom: string, top: string): void {
     const unset = cleared(this.theme, null, COLOR_FIELDS, true);
-    this.theme = { ...unset, meterBottom: normalizeHex(bottom), meterTop: normalizeHex(top), mainColor: null };
+    this.theme = { ...unset, meterBottom: normalizeHex(bottom), meterTop: normalizeHex(top), mainColor: null, mainDim: null };
     this.#themeChanged();
   }
 
@@ -96,6 +96,15 @@ class PrefsStore {
     const next = hex === null ? null : normalizeHex(hex);
     if ((this.theme.mainColor ?? null) === next) return;
     this.theme = { ...this.theme, mainColor: next };
+    this.#themeChanged();
+  }
+
+  /** How far the MAIN APP look is dimmed, 0 to 1; 0 unsets it. */
+  setMainDim(dim: number): void {
+    const d = Number.isFinite(dim) ? Math.min(1, Math.max(0, Math.round(dim * 100) / 100)) : 0;
+    const next = d > 0 ? d : null;
+    if ((this.theme.mainDim ?? null) === next) return;
+    this.theme = { ...this.theme, mainDim: next };
     this.#themeChanged();
   }
 

@@ -108,7 +108,7 @@ export function applyTheme(theme: Theme): void {
     }
     // The MAIN APP colour: every token it gives goes on the root; unset, they
     // come off and the stylesheet's stock values apply (chapter 50 §1.9).
-    const main = theme.mainColor ? mainTokens(theme.mainColor) : null;
+    const main = theme.mainColor || (theme.mainDim ?? 0) > 0 ? mainTokens(theme.mainColor, theme.mainDim ?? 0) : null;
     for (const name of Object.keys(MAIN_TOKENS)) {
       if (main) style.setProperty(name, main[name]!);
       else style.removeProperty(name);

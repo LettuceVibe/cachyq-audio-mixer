@@ -60,14 +60,15 @@ export function rgbToHsl(r: number, g: number, b: number): Hsl {
   return [h < 0 ? h + 360 : h, s, l];
 }
 
-/** The reverse, each channel rounded half up. */
+/** The reverse, each channel rounded half up (the small term keeps a channel
+ *  that is exactly a half from falling to floating-point error). */
 export function hslToRgb(h: number, s: number, l: number): [number, number, number] {
   const hue = ((h % 360) + 360) % 360;
   const c = (1 - Math.abs(2 * l - 1)) * s;
   const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
   const m = l - c / 2;
   const [r, g, b] = hue < 60 ? [c, x, 0] : hue < 120 ? [x, c, 0] : hue < 180 ? [0, c, x] : hue < 240 ? [0, x, c] : hue < 300 ? [x, 0, c] : [c, 0, x];
-  const ch = (v: number) => Math.min(255, Math.max(0, Math.floor((v + m) * 255 + 0.5)));
+  const ch = (v: number) => Math.min(255, Math.max(0, Math.floor((v + m) * 255 + 0.5 + 1e-9)));
   return [ch(r), ch(g), ch(b)];
 }
 
@@ -83,14 +84,26 @@ const CONSTANTS: Array<{ token: string; dh: number; k: number; l: number }> = Ob
   return { token, dh: h - STOCK_HSL[0], k: s / STOCK_HSL[1], l };
 });
 
-/** The token values a MAIN APP colour gives; with the stock colour (or one
- *  that is not `#RRGGBB`), the stock values themselves. */
-export function mainTokens(color: string): Record<string, string> {
-  const rgb = parseHex(color);
-  if (!rgb || toHex(rgb) === MAIN_STOCK) return { ...MAIN_TOKENS };
+/** How much of its lightness a token keeps at full dim. */
+export const DIM_FLOOR = 0.25;
+
+/** The share of lightness left at a dim of 0 (none) to 1 (full). */
+export function dimFactor(dim: number | null | undefined): number {
+  const d = Number.isFinite(dim) ? Math.min(1, Math.max(0, dim as number)) : 0;
+  return 1 - (1 - DIM_FLOOR) * d;
+}
+
+/** The token values a MAIN APP colour gives, dimmed by `dim` (0 to 1): every
+ *  token keeps its hue and saturation and loses the same share of its
+ *  lightness. With the stock colour (or one that is not `#RRGGBB`) and no
+ *  dim, the stock values themselves. */
+export function mainTokens(color: string | null | undefined, dim: number | null = 0): Record<string, string> {
+  const rgb = parseHex(color ?? MAIN_STOCK) ?? parseHex(MAIN_STOCK)!;
+  const f = dimFactor(dim);
+  if (toHex(rgb) === MAIN_STOCK && f === 1) return { ...MAIN_TOKENS };
   const [hm, sm] = rgbToHsl(...rgb);
   const out: Record<string, string> = {};
-  for (const { token, dh, k, l } of CONSTANTS) out[token] = toHex(hslToRgb(hm + dh, Math.min(1, k * sm), l));
+  for (const { token, dh, k, l } of CONSTANTS) out[token] = toHex(hslToRgb(hm + dh, Math.min(1, k * sm), l * f));
   return out;
 }
 
@@ -98,14 +111,18 @@ export function mainTokens(color: string): Record<string, string> {
  *  50 §4.1): a pixel keeps its lightness and alpha, its hue turns with the
  *  colour's and its saturation is scaled by the colour's share of the stock
  *  saturation. `data` is RGBA, four bytes a pixel. */
-export function recolourPixels(data: Uint8ClampedArray | number[], color: string): void {
-  const rgb = parseHex(color);
-  if (!rgb || toHex(rgb) === MAIN_STOCK) return;
+export function recolourPixels(data: Uint8ClampedArray | number[], color: string | null | undefined, dim: number | null = 0): void {
+  const rgb = parseHex(color ?? MAIN_STOCK) ?? parseHex(MAIN_STOCK)!;
+  const f = dimFactor(dim);
+  if (toHex(rgb) === MAIN_STOCK && f === 1) return;
   const [hm, sm] = rgbToHsl(...rgb);
   const turn = hm - STOCK_HSL[0];
   const share = sm / STOCK_HSL[1];
   for (let i = 0; i + 3 < data.length; i += 4) {
-    const [h, s, l] = rgbToHsl(data[i]!, data[i + 1]!, data[i + 2]!);
+    const [h, s, l0] = rgbToHsl(data[i]!, data[i + 1]!, data[i + 2]!);
+    // The dim takes hold with a pixel's saturation, so the near-white
+    // lettering keeps its brightness.
+    const l = l0 * (1 - (1 - f) * Math.min(1, s / 0.25));
     const [r, g, b] = hslToRgb(h + turn, Math.min(1, s * share), l);
     data[i] = r;
     data[i + 1] = g;

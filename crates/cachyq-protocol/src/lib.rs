@@ -485,6 +485,8 @@ pub struct Theme {
     pub meter_top: Option<String>,
     /// The MAIN APP colour (since 2026-11-11; chapter 30 §5.6): app-wide only.
     pub main_color: Option<String>,
+    /// How far the MAIN APP look is dimmed, 0 to 1 (since 2026-11-11); unset = not dimmed.
+    pub main_dim: Option<f64>,
     pub columns: BTreeMap<String, Look>,
 }
 

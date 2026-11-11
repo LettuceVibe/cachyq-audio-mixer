@@ -46,3 +46,28 @@ describe("P-38 (b) the pixel recolouring", () => {
     }
   });
 });
+
+describe("P-38 (c) the dim", () => {
+  const five = (c: string | null, dim: number) => {
+    const t = mainTokens(c, dim);
+    return ["--bg-0", "--border-1", "--accent", "--neon-glow", "--text-3"].map((k) => t[k]);
+  };
+  it("scales every token's lightness and leaves hue and saturation", () => {
+    expect(five(null, 0.5)).toEqual(["#010303", "#124F39", "#30B57C", "#027341", "#425C51"]);
+    expect(five("#8EE1BD", 1)).toEqual(["#010101", "#072017", "#134931", "#012E1A", "#1B2521"]);
+    expect(five("#4DA3FF", 0.5)).toEqual(["#010204", "#002861", "#006FE5", "#003975", "#394D65"]);
+    expect(mainTokens("#8EE1BD", 0)).toEqual(MAIN_TOKENS);
+  });
+  it("dims the banner's coloured pixels more than its near-white ones", () => {
+    const px = (hexes: string[]) => hexes.flatMap((h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16), 255]);
+    const out = (d: number[]) => [0, 4, 8, 12].map((i) => "#" + d.slice(i, i + 3).map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase());
+    const src = ["#8EE1BD", "#DBE1DE", "#05C16D", "#022E1B"];
+    let d = px(src);
+    recolourPixels(d, null, 1);
+    // The last pixel's channels are exact halves (0.5, 11.5): half up gives 01 and 0C.
+    expect(out(d)).toEqual(["#134931", "#99AAA1", "#01301B", "#010C07"]);
+    d = px(src);
+    recolourPixels(d, "#4DA3FF", 0.5);
+    expect(out(d)).toEqual(["#006FE5", "#B6C1CA", "#003D7C", "#000E1E"]);
+  });
+});

@@ -196,10 +196,10 @@
     position: absolute;
     left: 2px;
     width: 30px;
-    height: 24px;
+    height: 16px;
     transform: translateY(-50%);
     border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--knob-cap-edge));
-    border-radius: 3px;
+    border-radius: 6px;
     background:
       repeating-linear-gradient(to bottom, rgba(255, 255, 255, 0.07) 0 1px, transparent 1px 3px),
       linear-gradient(
@@ -278,6 +278,7 @@
     top: 0;
     width: 12px;
     height: 16px;
+    border-radius: 5px;
     transform: translateX(-50%);
     background:
       repeating-linear-gradient(to right, rgba(255, 255, 255, 0.07) 0 1px, transparent 1px 3px),

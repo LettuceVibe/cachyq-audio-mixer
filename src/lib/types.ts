@@ -164,6 +164,9 @@ export interface Theme extends Look {
   /** The MAIN APP colour (since 2026-11-11). Optional so that older literals
    *  compile; absent and `null` both mean unset (chapter 60 §5.1, §7.10). */
   mainColor?: string | null;
+  /** How far the MAIN APP look is dimmed, 0 (not at all) to 1; absent, `null`
+   *  and 0 all mean not dimmed. */
+  mainDim?: number | null;
   columns: Record<string, Look>;
 }
 

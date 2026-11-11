@@ -275,7 +275,6 @@
 <div class="scrim" onclick={(e) => e.target === e.currentTarget && close()}>
   <div class="panel" role="dialog" aria-label="Colors">
     <header>
-      <div class="title">COLORS</div>
       <PopMenu bind:open={columnOpen} width={200}>
         {#snippet trigger()}
           <button class="enbtn colsel" class:own={column !== null} title="Which column these colors are for" onclick={() => (columnOpen = !columnOpen)}>
@@ -347,7 +346,12 @@
             <div class="swatches">
               {#each SWATCHES.main as s (s.t)}{@render swatch(s.t, s.label)}{/each}
             </div>
-            <div class="demo"><MainAppPreview color={current} /></div>
+            <label class="dimrow" title="Dim the main app colors: the borders, glows, dividers and title bar">
+              <span class="dimlabel">DIM</span>
+              <input type="range" min="0" max="100" step="1" value={Math.round((prefs.theme.mainDim ?? 0) * 100)} oninput={(e) => prefs.setMainDim(Number(e.currentTarget.value) / 100)} />
+              <span class="dimvalue">{Math.round((prefs.theme.mainDim ?? 0) * 100)}%</span>
+            </label>
+            <div class="demo"><MainAppPreview color={current} dim={prefs.theme.mainDim ?? 0} /></div>
           </div>
         </div>
       </section>
@@ -407,6 +411,25 @@
 </div>
 
 <style>
+  .dimrow {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 10px;
+    letter-spacing: 0.06em;
+    color: var(--text-3);
+  }
+  .dimrow input {
+    flex: 1 1 auto;
+    min-width: 0;
+    accent-color: var(--accent);
+  }
+  .dimrow .dimvalue {
+    width: 32px;
+    text-align: right;
+    color: var(--text-1);
+  }
   /* Chapter 50 §6.5; the frame is that of every floating panel (§4.11). */
   .scrim {
     position: fixed;
@@ -435,13 +458,6 @@
     display: flex;
     align-items: center;
     gap: 8px;
-  }
-  .title {
-    flex: 1 1 auto;
-    min-width: 0;
-    font-size: 12px;
-    font-weight: 600;
-    letter-spacing: 0.08em;
   }
   .enbtn {
     display: inline-flex;

@@ -155,7 +155,7 @@
          (logo and dials) from the left, its right half from the right, and
          the wordmark centred over the join. Decorative, and bare surface: a
          press on any of it moves the window. -->
-    <Banner color={prefs.theme.mainColor ?? null} markX={place.x} />
+    <Banner color={prefs.theme.mainColor ?? null} dim={prefs.theme.mainDim ?? 0} markX={place.x} />
     <div class="fade" aria-hidden="true"></div>
   </div>
   <!-- Outside the banner, which clips its artwork: the menus these open must

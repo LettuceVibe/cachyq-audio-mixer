@@ -6,12 +6,12 @@
   import { cssVars } from "../lib/utils/cssVars";
   import Banner from "./Banner.svelte";
 
-  let { color }: { color: string } = $props();
-  const vars = $derived(mainTokens(color));
+  let { color, dim = 0 }: { color: string; dim?: number } = $props();
+  const vars = $derived(mainTokens(color, dim));
 </script>
 
 <div class="preview" use:cssVars={vars}>
-  <div class="strip"><Banner {color} /></div>
+  <div class="strip"><Banner {color} {dim} /></div>
   <div class="row">
     <span class="label">VIRTUAL</span>
     <div class="card"></div>
