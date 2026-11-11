@@ -41,7 +41,7 @@ const STOCK_PALETTE: readonly string[] = Object.freeze([
 export const stockPalette = (): string[] => [...STOCK_PALETTE];
 
 /** How bright an unlit light is next to a lit one. */
-export const UNLIT_ALPHA = 0.16;
+export const UNLIT_ALPHA = 0.32;
 
 interface Palette {
   lit: readonly string[];

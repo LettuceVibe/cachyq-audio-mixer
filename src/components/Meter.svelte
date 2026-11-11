@@ -128,9 +128,9 @@
     min-height: var(--fader-h);
   }
   .vmeter canvas {
-    /* The meters lose a quarter of what everything else loses to the DIM
+    /* The meters lose an eighth of what everything else loses to the DIM
        control, so they stay much brighter (owner decision, 2026-11-11). */
-    filter: brightness(calc(1 - (1 - var(--dim-factor, 1)) * 0.25));
+    filter: brightness(calc(1 - (1 - var(--dim-factor, 1)) * 0.125));
     position: absolute;
     left: 0;
     top: 0;
@@ -140,9 +140,9 @@
     display: block;
   }
   .hmeter {
-    /* The meters lose a quarter of what everything else loses to the DIM
+    /* The meters lose an eighth of what everything else loses to the DIM
        control, so they stay much brighter (owner decision, 2026-11-11). */
-    filter: brightness(calc(1 - (1 - var(--dim-factor, 1)) * 0.25));
+    filter: brightness(calc(1 - (1 - var(--dim-factor, 1)) * 0.125));
     display: block;
     width: 100%;
     height: 7px;
