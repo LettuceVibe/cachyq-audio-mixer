@@ -186,10 +186,54 @@ impl Holder {
         }
         let m = self.margins();
         let mixer = (window.0 - m.left - m.right, window.1 - m.top - m.bottom);
-        monitors
+        let near = |&&(mw, mh): &&(i32, i32)| (mixer.0 - mw).abs() <= SNAP_TO_MAXIMISE_PX && (mixer.1 - mh).abs() <= SNAP_TO_MAXIMISE_PX;
+        let matched = monitors
             .iter()
-            .chain(self.learned.iter())
-            .any(|&(mw, mh)| (mixer.0 - mw).abs() <= SNAP_TO_MAXIMISE_PX && (mixer.1 - mh).abs() <= SNAP_TO_MAXIMISE_PX)
+            .find(near)
+            .map(|c| (c, "monitor"))
+            .or_else(|| self.learned.iter().find(near).map(|c| (c, "learned work area")));
+        if let Some(((w, h), kind)) = matched {
+            log::debug!("window mixer {}x{} within {SNAP_TO_MAXIMISE_PX} px of {kind} {w}x{h}", mixer.0, mixer.1);
+        }
+        matched.is_some()
+    }
+}
+
+/// The two configure events a re-apply of the margins causes (chapter 30
+/// §7.18 item 1): GTK resets the shadow width to 0 on every allocation of
+/// an undecorated window, and GDK on Wayland keeps the geometry by
+/// configuring (W − L − R) × (H − T − B); the shell's re-apply configures
+/// W × H back. Each would make GTK allocate again: about 60 a second while
+/// idle (owner's desktop, 2026-11-10). The shell drops exactly that pair.
+#[derive(Debug, Default)]
+pub struct ConfigureFilter {
+    expected: Vec<(i32, i32)>,
+}
+
+impl ConfigureFilter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The margins `m` were re-applied after an allocation of `window`.
+    pub fn expect(&mut self, window: (i32, i32), m: Margins) {
+        self.expected.clear();
+        if m.left + m.right + m.top + m.bottom > 0 {
+            self.expected.push((window.0 - m.left - m.right, window.1 - m.top - m.bottom));
+            self.expected.push(window);
+        }
+    }
+
+    /// A configure event of this size arrived: answers whether to drop it.
+    /// Any other size clears the expectation and is passed on.
+    pub fn drop_configure(&mut self, size: (i32, i32)) -> bool {
+        if self.expected.first() == Some(&size) {
+            self.expected.remove(0);
+            true
+        } else {
+            self.expected.clear();
+            false
+        }
     }
 }
 
@@ -436,6 +480,27 @@ mod tests {
         assert_eq!(h.learned().len(), 8);
         assert_eq!(h.learned()[0], (1707, 938));
         assert_eq!(h.learned()[7], (1006, 500));
+    }
+
+    #[test]
+    fn the_configure_filter_drops_only_the_reset_and_reapply_pair() {
+        let m = Margins { left: 2, right: 2, top: 2, bottom: 2 };
+        let mut f = ConfigureFilter::new();
+        f.expect((800, 420), m);
+        assert!(f.drop_configure((796, 416)), "GTK's reset");
+        assert!(f.drop_configure((800, 420)), "our re-apply");
+        assert!(!f.drop_configure((800, 420)), "a third one is passed on");
+
+        f.expect((800, 420), m);
+        assert!(!f.drop_configure((900, 500)), "a compositor configure is passed on");
+        assert!(!f.drop_configure((796, 416)), "and clears the expectation");
+
+        let left = Margins { left: 0, right: 2, top: 2, bottom: 2 };
+        f.expect((800, 420), left);
+        assert!(f.drop_configure((798, 416)));
+
+        f.expect((1920, 1080), Margins { left: 0, right: 0, top: 0, bottom: 0 });
+        assert!(!f.drop_configure((1920, 1080)), "no margins: nothing expected");
     }
 
     #[test]

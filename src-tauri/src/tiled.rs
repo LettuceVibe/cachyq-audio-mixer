@@ -150,6 +150,8 @@ mod gtk_watcher {
         timer: RefCell<Option<gtk::glib::SourceId>>,
         /// Where the learned work areas are kept.
         areas: crate::work_areas::WorkAreasFile,
+        /// Drops the configure pair a re-apply of the margins causes.
+        filter: RefCell<geo::ConfigureFilter>,
     }
 
     /// The sizes of every monitor of the display, in logical px. Every one:
@@ -178,6 +180,7 @@ mod gtk_watcher {
             last: Cell::new(None),
             timer: RefCell::new(None),
             areas,
+            filter: RefCell::new(geo::ConfigureFilter::new()),
         });
         if let Some(w) = window.window() {
             let s = w.state();
@@ -202,8 +205,21 @@ mod gtk_watcher {
             // Runs after GTK's own allocation, which resets the shadow width.
             let g = g.clone();
             window.connect_size_allocate(move |win, alloc| {
-                let actions = g.holder.borrow_mut().on(geo::Event::Allocate { window: (alloc.width(), alloc.height()) });
+                let size = (alloc.width(), alloc.height());
+                let actions = g.holder.borrow_mut().on(geo::Event::Allocate { window: size });
+                if let Some(m) = actions.iter().find_map(|a| if let geo::Action::SetShadow(m) = a { Some(*m) } else { None }) {
+                    g.filter.borrow_mut().expect(size, m);
+                }
                 carry_out(win, actions, &g);
+            });
+        }
+        {
+            // Item 1: the reset-and-re-apply pair is not passed on to GTK,
+            // which would allocate again at the frame rate.
+            let g = g.clone();
+            window.connect_configure_event(move |_, ev| {
+                let (w, h) = ev.size();
+                g.filter.borrow_mut().drop_configure((w as i32, h as i32))
             });
         }
         window.connect_window_state_event(move |win, event| {
