@@ -186,14 +186,14 @@ impl Holder {
         }
         let m = self.margins();
         let mixer = (window.0 - m.left - m.right, window.1 - m.top - m.bottom);
-        let near = |&&(mw, mh): &&(i32, i32)| (mixer.0 - mw).abs() <= SNAP_TO_MAXIMISE_PX && (mixer.1 - mh).abs() <= SNAP_TO_MAXIMISE_PX;
-        let matched = monitors
-            .iter()
-            .find(near)
-            .map(|c| (c, "monitor"))
-            .or_else(|| self.learned.iter().find(near).map(|c| (c, "learned work area")));
-        if let Some(((w, h), kind)) = matched {
-            log::debug!("window mixer {}x{} within {SNAP_TO_MAXIMISE_PX} px of {kind} {w}x{h}", mixer.0, mixer.1);
+        let matched = candidates(monitors, &self.learned)
+            .into_iter()
+            .find(|c| c.contains(mixer));
+        if let Some(c) = matched {
+            log::debug!(
+                "window mixer {}x{} within {} {}x{} (range {}..={} x {}..={})",
+                mixer.0, mixer.1, c.kind, c.size.0, c.size.1, c.min.0, c.max.0, c.min.1, c.max.1
+            );
         }
         matched.is_some()
     }
@@ -235,6 +235,49 @@ impl ConfigureFilter {
             false
         }
     }
+}
+
+/// A learned work area belongs to a monitor when it fits inside it and is
+/// at most this much smaller in each dimension (a panel's space).
+pub const PANEL_MAX_PX: i32 = 200;
+
+/// One size range item 3 maximises in (chapter 30 §7.18).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Candidate {
+    /// What it was made from: "monitor", "work area" or "learned work area".
+    pub kind: &'static str,
+    /// The size named in the log.
+    pub size: (i32, i32),
+    pub min: (i32, i32),
+    pub max: (i32, i32),
+}
+
+impl Candidate {
+    fn contains(&self, mixer: (i32, i32)) -> bool {
+        (self.min.0..=self.max.0).contains(&mixer.0) && (self.min.1..=self.max.1).contains(&mixer.1)
+    }
+}
+
+/// Item 3's ranges: a monitor with a learned work area maximises from the
+/// area − 15 up to the monitor + 15 (no snap point inside the panel); one
+/// without, the monitor ± 15; a learned area that belongs to no monitor,
+/// the area ± 15 (owner decisions, 2026-11-10).
+pub fn candidates(monitors: &[(i32, i32)], learned: &[(i32, i32)]) -> Vec<Candidate> {
+    let p = SNAP_TO_MAXIMISE_PX;
+    let belongs = |a: (i32, i32), m: (i32, i32)| a.0 <= m.0 && a.1 <= m.1 && m.0 - a.0 <= PANEL_MAX_PX && m.1 - a.1 <= PANEL_MAX_PX;
+    let mut out = Vec::new();
+    for &m in monitors {
+        match learned.iter().find(|&&a| belongs(a, m)) {
+            Some(&a) => out.push(Candidate { kind: "work area", size: a, min: (a.0 - p, a.1 - p), max: (m.0 + p, m.1 + p) }),
+            None => out.push(Candidate { kind: "monitor", size: m, min: (m.0 - p, m.1 - p), max: (m.0 + p, m.1 + p) }),
+        }
+    }
+    for &a in learned {
+        if !monitors.iter().any(|&m| belongs(a, m)) {
+            out.push(Candidate { kind: "learned work area", size: a, min: (a.0 - p, a.1 - p), max: (a.0 + p, a.1 + p) });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -480,6 +523,33 @@ mod tests {
         assert_eq!(h.learned().len(), 8);
         assert_eq!(h.learned()[0], (1707, 938));
         assert_eq!(h.learned()[7], (1006, 500));
+    }
+
+    #[test]
+    fn p26_a_learned_work_area_replaces_its_monitor() {
+        // Window = mixer + 4 (margins 2).
+        let fresh = |learned: Vec<(i32, i32)>, mixer: (i32, i32), monitors: &[(i32, i32)]| {
+            maximises(&mut Holder::with_learned(learned), (mixer.0 + 4, mixer.1 + 4), monitors)
+        };
+        let dp2 = [(1707, 960)];
+        let l = || vec![(1707, 938)];
+        // (x)
+        assert!(fresh(l(), (1707, 923), &dp2), "15 above the panel");
+        assert!(!fresh(l(), (1707, 922), &dp2));
+        assert!(fresh(l(), (1707, 950), &dp2), "into the panel");
+        assert!(fresh(l(), (1707, 975), &dp2), "M + 15");
+        assert!(!fresh(l(), (1707, 976), &dp2));
+        assert!(fresh(l(), (1692, 938), &dp2));
+        assert!(!fresh(l(), (1691, 938), &dp2));
+        // (y) a monitor without a learned area keeps ±15.
+        assert!(fresh(l(), (1920, 1080), &[(1707, 960), (1920, 1080)]));
+        // (z) a learned area of no current monitor: ±15.
+        assert!(fresh(vec![(1200, 675)], (1200, 675), &dp2));
+        assert!(!fresh(vec![(1200, 675)], (1216, 675), &dp2));
+        // (aa) the most recent area of a monitor is used.
+        assert!(!fresh(vec![(1707, 938), (1707, 900)], (1707, 900), &dp2));
+        // (ab) the owner's earlier case.
+        assert!(fresh(l(), (1707, 939), &dp2));
     }
 
     #[test]

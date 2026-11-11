@@ -417,6 +417,9 @@ available), not maximised:
     with the button first (the log shows `window work area learned: WxH`);
     after that, resizing to within 15 px of the panel's edge maximises it,
     also after quitting and starting again (`work-areas.toml` keeps it).
+    Since spec beb8e5e there is no snap point inside the panel: releasing
+    the corner anywhere from 15 px above the panel's edge down into or past
+    the panel maximises; the log names the range it matched.
 
 10. **The window move with the pointer in motion.** Run the app from a
     terminal with `RUST_LOG=debug` (the Flatpak:
