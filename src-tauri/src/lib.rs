@@ -8,6 +8,7 @@
 
 pub mod autostart;
 pub mod edge_band;
+pub mod edge_resize;
 pub mod exit;
 pub mod move_handle;
 pub mod nvidia;
@@ -151,7 +152,7 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle().clone();
             #[cfg(target_os = "linux")]
-            connect_move_handler(app, move_handle);
+            connect_press_handlers(app, move_handle, tiled.clone());
             #[cfg(target_os = "linux")]
             connect_tiled_watcher(app, tiled, crate::work_areas::WorkAreasFile::at(config_dir.clone()));
             let shell = app::start(&handle, PrefsFile::at(config_dir), hidden, marked);
@@ -179,21 +180,26 @@ pub fn run() {
     });
 }
 
-/// Connects the window-move press handler to the main window's web view
-/// (chapter 30 §7.15). It runs on the toolkit's main thread, and since the
-/// window exists but has not been shown, before the first press can happen.
+/// Connects the margin-resize and window-move press handlers to the main
+/// window's web view (chapter 30 §7.20, §7.15). They run on the toolkit's
+/// main thread, and since the window exists but has not been shown, before
+/// the first press can happen.
 #[cfg(target_os = "linux")]
-fn connect_move_handler(app: &tauri::App, handle: MoveHandle) {
+fn connect_press_handlers(app: &tauri::App, handle: MoveHandle, tiled: TiledState) {
     let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
-        log::warn!("window move: no main window, the page's own request does the move");
+        log::warn!("window move and resize: no main window, the page's own requests do them");
         return;
     };
     let connected = window.with_webview(move |webview| {
+        // The margin's resize first (chapter 30 §7.20): it is decided by the
+        // press's position alone, whatever the move-handle flag says.
+        crate::edge_resize::connect(&webview.inner(), tiled);
+        log::debug!("window resize: press handler connected");
         crate::move_handle::connect(&webview.inner(), handle);
         log::debug!("window move: press handler connected");
     });
     if let Err(e) = connected {
-        log::warn!("window move: cannot reach the web view ({e}); the page's own request does the move");
+        log::warn!("window move and resize: cannot reach the web view ({e}); the page's own requests do them");
     }
 }
 

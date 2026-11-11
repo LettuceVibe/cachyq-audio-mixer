@@ -100,7 +100,7 @@ export function noteTiled(tiled: Tiled): void {
   tiledNow = { ...tiled };
 }
 
-/** The four margins in force: 2 px on an untiled edge, 0 on a tiled one, and
+/** The four margins in force: 6 px on an untiled edge, 0 on a tiled one, and
  *  0 everywhere while maximised and outside the shell. */
 export function outerMargins(): Margins {
   return marginsFor(maximizedNow, IS_TAURI, tiledNow);
@@ -108,8 +108,8 @@ export function outerMargins(): Margins {
 
 /** How far the mixer area reaches, in CSS px from the page's top-left corner:
  *  the page's inner size less the right and bottom margins in force, so
- *  (W − 4, H − 4) while not maximised or tiled inside the shell, (W, H)
- *  otherwise, and for example (W − 4, H) tiled to the left half. Not the mixer
+ *  (W − 6, H − 6) while not maximised or tiled inside the shell, (W, H)
+ *  otherwise, and for example (W − 6, H) tiled to the left half. Not the mixer
  *  area's size: the rack compares card edges measured from the page's corner
  *  with these numbers (chapter 50 §3.5, §3.6). */
 export async function logicalWindowSize(): Promise<{ width: number; height: number }> {

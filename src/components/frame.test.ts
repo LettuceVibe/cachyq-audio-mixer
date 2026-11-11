@@ -6,9 +6,9 @@
  *  The page's inner size is 1144 × 808.
  *
  *  DOM contract: the mixer layer carries `data-mixer-layer` and its clip is an
- *  `inset(<T>px <R>px <B>px <L>px)`; the zoom root is `.zoomroot`; the margin dead zone carries
- *  `data-deadzone`; every grip carries `data-edge` (its `ResizeEdge`) and its
- *  cursor inline; the dead zone and every grip carry `data-no-drag`. */
+ *  `inset(<T>px <R>px <B>px <L>px)`; the zoom root is `.zoomroot`; every grip
+ *  carries `data-edge` (its `ResizeEdge`), its rectangle and its cursor inline,
+ *  and `data-no-drag`. The grips cover the whole margin: there is no dead zone. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRawSnippet, flushSync, mount, unmount } from "svelte";
 import { ui } from "../lib/state/ui.svelte";
@@ -116,15 +116,29 @@ function clipOf(W: number, H: number) {
 }
 
 const CURSORS: Record<string, string> = {
-  North: "s-resize",
-  South: "n-resize",
-  West: "e-resize",
-  East: "w-resize",
-  NorthWest: "se-resize",
-  NorthEast: "sw-resize",
-  SouthWest: "ne-resize",
-  SouthEast: "nw-resize",
+  North: "ns-resize",
+  South: "ns-resize",
+  West: "ew-resize",
+  East: "ew-resize",
+  NorthWest: "nwse-resize",
+  NorthEast: "nesw-resize",
+  SouthWest: "nesw-resize",
+  SouthEast: "nwse-resize",
 };
+/** A grip element's rectangle, from its inline style. */
+const rectOf = (g: HTMLElement) => ({
+  x: parseFloat(g.style.left),
+  y: parseFloat(g.style.top),
+  width: parseFloat(g.style.width),
+  height: parseFloat(g.style.height),
+});
+const grip = (edge: string) => grips().find((g) => g.dataset.edge === edge)!;
+/** The grip element drawn over the page point (x, y), as a press there would hit it. */
+const gripElementAt = (x: number, y: number) =>
+  grips().find((g) => {
+    const r = rectOf(g);
+    return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+  });
 
 beforeEach(() => {
   shell.tauri = true;
@@ -161,22 +175,17 @@ function expectNotMaximised() {
     expect(g.style.cursor, `${g.dataset.edge} cursor`).toBe(CURSORS[g.dataset.edge!]);
   }
   expect(new Set(all.map((g) => g.dataset.edge))).toEqual(new Set(Object.keys(CURSORS)));
-  const dead = q("[data-deadzone]");
-  expect(dead, "the margin dead zone").toBeTruthy();
-  expect(dead!.hasAttribute("data-no-drag")).toBe(true);
-  expect(document.querySelectorAll("[data-deadzone]")).toHaveLength(1);
+  expect(q("[data-deadzone]"), "no dead zone: the grips cover the margin").toBeNull();
   const root = q(".zoomroot")!;
-  expect([root.style.left, root.style.top]).toEqual(["2px", "2px"]);
-  expect(clipOf(1144, 808)).toEqual({ x: 2, y: 2, width: 1140, height: 804 });
+  expect([root.style.left, root.style.top]).toEqual(["6px", "6px"]);
+  expect(clipOf(1144, 808)).toEqual({ x: 6, y: 6, width: 1132, height: 796 });
   expect(q("#inside")!.closest(".zoomroot")).toBe(root);
   expect(root.closest("[data-mixer-layer]")).toBeTruthy();
-  // Neither the dead zone nor a grip is inside the mixer layer (its clip would hide them).
-  expect(dead!.closest("[data-mixer-layer]")).toBeNull();
+  // No grip is inside the mixer layer (its clip would hide them).
   for (const g of all) expect(g.closest("[data-mixer-layer]")).toBeNull();
 }
 function expectMaximised() {
   expect(grips(), "no grip while maximised").toHaveLength(0);
-  expect(q("[data-deadzone]"), "no dead zone while maximised").toBeNull();
   const root = q(".zoomroot")!;
   expect([root.style.left, root.style.top]).toEqual(["0px", "0px"]);
   expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
@@ -187,7 +196,7 @@ describe("P-13 the frame follows the window", () => {
     render();
     await settle();
     expectNotMaximised();
-    expect(await logicalWindowSize()).toEqual({ width: 1142, height: 806 });
+    expect(await logicalWindowSize()).toEqual({ width: 1138, height: 802 });
   });
 
   it("resizes from a left press on a grip only", async () => {
@@ -202,24 +211,53 @@ describe("P-13 the frame follows the window", () => {
     expect(shell.startDragging).not.toHaveBeenCalled();
   });
 
-  it("makes the dead zone swallow presses: nothing resizes or moves, no menu opens, the default is cancelled, the mixer sees nothing", async () => {
+  it("resizes from anywhere along a side: the rendered grips are the geometry's, and they cover the whole margin", async () => {
     render();
     await settle();
-    // (300, 1) is in the margin and in no grip: the geometry says so ...
-    expect(gripAt(gripRects(1144, 808), 300, 1)).toBeNull();
+    const want = gripRects(1144, 808);
+    for (const g of want) {
+      const drawn = grips().filter((el) => el.dataset.edge === g.edge).map(rectOf);
+      expect(drawn, g.edge).toEqual(g.rects);
+    }
+    expect(rectOf(grip("North"))).toEqual({ x: 20, y: 0, width: 1104, height: 6 });
+    expect(rectOf(grip("East"))).toEqual({ x: 1138, y: 20, width: 6, height: 768 });
+    // Anywhere along a side, a left press resizes from that side.
+    press(gripElementAt(300, 1)!, "mousedown", { button: 0, clientX: 300, clientY: 1 });
+    expect(shell.startResizeDragging).toHaveBeenLastCalledWith("North");
+    press(gripElementAt(1, 300)!, "mousedown", { button: 0, clientX: 1, clientY: 300 });
+    expect(shell.startResizeDragging).toHaveBeenLastCalledWith("West");
+    expect(shell.startResizeDragging).toHaveBeenCalledTimes(2);
+    // Every point of the margin lies on a grip; no point of the mixer does.
     const area = mixerArea(1144, 808, false);
-    expect(300 < area.x || 300 >= area.x + area.width || 1 < area.y || 1 >= area.y + area.height).toBe(true);
-    // ... and a press there does nothing.
+    for (let x = 0; x < 1144; x++) {
+      for (let y = 0; y < 808; y++) {
+        const inMixer = x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height;
+        if ((gripAt(want, x, y) === null) !== inMixer) throw new Error(`(${x}, ${y}): mixer ${inMixer}, grip ${gripAt(want, x, y)}`);
+      }
+    }
+  });
+
+  it("keeps every press on a grip in the margin: no move, no menu, the default cancelled, the mixer sees nothing", async () => {
+    render();
+    await settle();
     const seen: string[] = [];
     const inside = q("#inside")!;
     for (const t of ["pointerdown", "mousedown", "mouseup", "click", "contextmenu"]) inside.addEventListener(t, () => seen.push(t));
-    const dead = q("[data-deadzone]")!;
-    for (const button of [0, 2]) {
-      expect(press(dead, "pointerdown", { button, clientX: 300, clientY: 1 }).defaultPrevented, `pointerdown ${button}`).toBe(true);
-      expect(press(dead, "mousedown", { button, clientX: 300, clientY: 1 }).defaultPrevented, `mousedown ${button}`).toBe(true);
+    // The right presses at (300, 1) and (1, 300), and on every grip.
+    for (const [x, y] of [[300, 1], [1, 300]] as const) {
+      const el = gripElementAt(x, y)!;
+      expect(press(el, "mousedown", { button: 2, clientX: x, clientY: y }).defaultPrevented, `right press at (${x}, ${y})`).toBe(true);
+      expect(press(el, "contextmenu", { button: 2, clientX: x, clientY: y }).defaultPrevented, "the engine's own menu").toBe(true);
     }
-    expect(press(dead, "contextmenu", { button: 2, clientX: 300, clientY: 1 }).defaultPrevented, "the engine's own menu").toBe(true);
+    for (const g of grips()) {
+      expect(press(g, "mousedown", { button: 2 }).defaultPrevented, `right press on ${g.dataset.edge}`).toBe(true);
+      expect(press(g, "mousedown", { button: 1 }).defaultPrevented, `middle press on ${g.dataset.edge}`).toBe(true);
+    }
     expect(shell.startResizeDragging).not.toHaveBeenCalled();
+    // A left press is the grip's own too: its default is cancelled and only the resize is asked for.
+    expect(press(grip("West"), "mousedown", { button: 0, clientX: 1, clientY: 300 }).defaultPrevented).toBe(true);
+    expect(shell.startResizeDragging).toHaveBeenCalledTimes(1);
+    expect(shell.startResizeDragging).toHaveBeenCalledWith("West");
     expect(shell.startDragging).not.toHaveBeenCalled();
     expect(ui.menu).toBeNull();
     expect(seen).toEqual([]);
@@ -230,7 +268,7 @@ describe("P-13 the frame follows the window", () => {
     await settle();
     const onWindow = vi.fn();
     window.addEventListener("pointerdown", onWindow, true);
-    press(q("[data-deadzone]")!, "pointerdown");
+    press(grip("South"), "pointerdown");
     window.removeEventListener("pointerdown", onWindow, true);
     expect(onWindow).toHaveBeenCalledTimes(1);
   });
@@ -256,20 +294,19 @@ describe("P-13 the frame follows the window", () => {
 
     await shellSays(false);
     expectNotMaximised();
-    expect(await logicalWindowSize()).toEqual({ width: 1142, height: 806 });
+    expect(await logicalWindowSize()).toEqual({ width: 1138, height: 802 });
     expect(events).toEqual([
       { left: "0px", grips: 0 },
-      { left: "2px", grips: 12 },
+      { left: "6px", grips: 12 },
     ]);
     window.removeEventListener("resize", record);
   });
 
-  it("has no margin, no grips and no dead zone outside the desktop shell", async () => {
+  it("has no margin and no grips outside the desktop shell", async () => {
     shell.tauri = false;
     render();
     await settle();
     expect(grips()).toHaveLength(0);
-    expect(q("[data-deadzone]")).toBeNull();
     const root = q(".zoomroot")!;
     expect([root.style.left, root.style.top]).toEqual(["0px", "0px"]);
     expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
@@ -289,7 +326,7 @@ describe("P-13 tiled edges have no margin and no grips (owner decision, 2026-11-
     return [r.style.left, r.style.top];
   };
 
-  it("asks the shell once at start and keeps 2 px on every edge before any edge is tiled", async () => {
+  it("asks the shell once at start and keeps 6 px on every edge before any edge is tiled", async () => {
     render();
     await settle();
     expect(shell.invoke.mock.calls.filter(([c]) => c === "get_window_tiled")).toHaveLength(1);
@@ -305,33 +342,34 @@ describe("P-13 tiled edges have no margin and no grips (owner decision, 2026-11-
 
     await shellTiles({ left: true });
     expect(edges()).toEqual(new Set(["North", "South", "East", "NorthEast", "SouthEast"]));
-    expect(rootAt()).toEqual(["0px", "2px"]);
-    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 2, width: 1142, height: 804 });
-    expect(await logicalWindowSize()).toEqual({ width: 1142, height: 806 });
+    expect(rootAt()).toEqual(["0px", "6px"]);
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 6, width: 1138, height: 796 });
+    expect(await logicalWindowSize()).toEqual({ width: 1138, height: 802 });
     expect(resizes).toBe(1);
-    // The dead zone is still there on the top, right and bottom margins.
-    const dead = q("[data-deadzone]")!;
-    expect(dead).toBeTruthy();
-    expect(gripAt(gripRects(1144, 808, shell.tiled), 300, 2)).toBeNull();
-    expect(press(dead, "mousedown", { clientX: 300, clientY: 2 }).defaultPrevented).toBe(true);
-    expect(shell.startResizeDragging).not.toHaveBeenCalled();
+    // With no corner on the tiled side, the top and bottom grips run to the window's left edge.
+    expect(rectOf(grip("North"))).toEqual({ x: 0, y: 0, width: 1124, height: 6 });
+    expect(rectOf(grip("South"))).toEqual({ x: 0, y: 802, width: 1124, height: 6 });
+    expect(rectOf(grip("East"))).toEqual({ x: 1138, y: 20, width: 6, height: 768 });
+    press(gripElementAt(1, 1)!, "mousedown", { button: 0, clientX: 1, clientY: 1 });
+    expect(shell.startResizeDragging).toHaveBeenLastCalledWith("North");
 
     await shellTiles({ top: true, left: true });
     expect(edges()).toEqual(new Set(["South", "East", "SouthEast"]));
     expect(rootAt()).toEqual(["0px", "0px"]);
-    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1142, height: 806 });
-    expect(await logicalWindowSize()).toEqual({ width: 1142, height: 806 });
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1138, height: 802 });
+    expect(await logicalWindowSize()).toEqual({ width: 1138, height: 802 });
     expect(resizes).toBe(2);
 
     await shellTiles({ top: true, bottom: true, left: true });
     expect(edges()).toEqual(new Set(["East"]));
-    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1142, height: 808 });
-    expect(await logicalWindowSize()).toEqual({ width: 1142, height: 808 });
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1138, height: 808 });
+    expect(await logicalWindowSize()).toEqual({ width: 1138, height: 808 });
+    // The one grip left covers the whole free side.
+    expect(rectOf(grip("East"))).toEqual({ x: 1138, y: 0, width: 6, height: 808 });
     expect(resizes).toBe(3);
 
     await shellTiles({ top: true, right: true, bottom: true, left: true });
     expect(grips()).toHaveLength(0);
-    expect(q("[data-deadzone]")).toBeNull();
     expect(rootAt()).toEqual(["0px", "0px"]);
     expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
     expect(await logicalWindowSize()).toEqual({ width: 1144, height: 808 });
@@ -343,7 +381,7 @@ describe("P-13 tiled edges have no margin and no grips (owner decision, 2026-11-
 
     await shellTiles({});
     expectNotMaximised();
-    expect(await logicalWindowSize()).toEqual({ width: 1142, height: 806 });
+    expect(await logicalWindowSize()).toEqual({ width: 1138, height: 802 });
     expect(resizes).toBe(5);
     window.removeEventListener("resize", count);
   });
@@ -356,8 +394,8 @@ describe("P-13 tiled edges have no margin and no grips (owner decision, 2026-11-
     expectMaximised();
     await shellSays(false);
     expect(edges().has("West")).toBe(false);
-    expect(rootAt()).toEqual(["0px", "2px"]);
-    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 2, width: 1142, height: 804 });
+    expect(rootAt()).toEqual(["0px", "6px"]);
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 6, width: 1138, height: 796 });
   });
 
   it("uses the answer to the question when the window starts tiled", async () => {
@@ -365,6 +403,6 @@ describe("P-13 tiled edges have no margin and no grips (owner decision, 2026-11-
     render();
     await settle();
     expect(edges()).toEqual(new Set(["East"]));
-    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1142, height: 808 });
+    expect(clipOf(1144, 808)).toEqual({ x: 0, y: 0, width: 1138, height: 808 });
   });
 });

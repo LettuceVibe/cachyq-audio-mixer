@@ -9,7 +9,7 @@
 use crate::tiled::Tiled;
 
 /// The outer margin on an edge that is not tiled, in logical px (chapter 50 §2).
-pub const MARGIN: i32 = 2;
+pub const MARGIN: i32 = 6;
 /// A mixer within this many px of a monitor's size, in both dimensions,
 /// is maximised (chapter 30 §7.18 item 3, owner decision 2026-11-10).
 pub const SNAP_TO_MAXIMISE_PX: i32 = 15;
@@ -18,7 +18,7 @@ pub const SNAP_TO_MAXIMISE_PX: i32 = 15;
 /// (owner's test, 2026-11-10). The same pause as the remembered size.
 pub const SETTLE_MS: u64 = 400;
 /// The window's default size, margin included (chapter 30 §7.10).
-pub const DEFAULT_SIZE: (i32, i32) = (800, 420);
+pub const DEFAULT_SIZE: (i32, i32) = (808, 428);
 
 /// The four margins, by edge, in logical px.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +29,7 @@ pub struct Margins {
     pub bottom: i32,
 }
 
-/// The margins of chapter 50 §2: 2 on an untiled edge, 0 on a tiled one,
+/// The margins of chapter 50 §2: 6 on an untiled edge, 0 on a tiled one,
 /// 0 everywhere while maximised.
 pub fn margins(maximized: bool, tiled: Tiled) -> Margins {
     let m = |t: bool| if maximized || t { 0 } else { MARGIN };
@@ -316,20 +316,20 @@ mod tests {
             let maximized = bits & 16 != 0;
             let tiled = t(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
             let m = margins(maximized, tiled);
-            let want = |tl: bool| if maximized || tl { 0 } else { 2 };
+            let want = |tl: bool| if maximized || tl { 0 } else { 6 };
             assert_eq!(m, Margins { left: want(tiled.left), right: want(tiled.right), top: want(tiled.top), bottom: want(tiled.bottom) });
             for v in [m.left, m.right, m.top, m.bottom] {
-                assert!(v == 0 || v == 2);
+                assert!(v == 0 || v == 6);
             }
         }
         let s = |tl| {
             let m = margins(false, tl);
             (m.left, m.right, m.top, m.bottom)
         };
-        assert_eq!(s(NONE), (2, 2, 2, 2));
-        assert_eq!(s(t(false, false, false, true)), (0, 2, 2, 2));
-        assert_eq!(s(t(true, false, false, true)), (0, 2, 0, 2));
-        assert_eq!(s(t(true, false, true, true)), (0, 2, 0, 0));
+        assert_eq!(s(NONE), (6, 6, 6, 6));
+        assert_eq!(s(t(false, false, false, true)), (0, 6, 6, 6));
+        assert_eq!(s(t(true, false, false, true)), (0, 6, 0, 6));
+        assert_eq!(s(t(true, false, true, true)), (0, 6, 0, 0));
         assert_eq!(s(t(true, true, true, true)), (0, 0, 0, 0));
         let m = margins(true, NONE);
         assert_eq!((m.left, m.right, m.top, m.bottom), (0, 0, 0, 0));
@@ -340,14 +340,14 @@ mod tests {
         let left = t(false, false, false, true);
                 let events = [
             Event::Realize,
-            Event::Allocate { window: (800, 420) },
-            Event::Allocate { window: (800, 420) },
+            Event::Allocate { window: (808, 428) },
+            Event::Allocate { window: (808, 428) },
             Event::State { maximized: false, tiled: left },
-            Event::Allocate { window: (798, 420) },
+            Event::Allocate { window: (802, 428) },
             Event::State { maximized: true, tiled: left },
             Event::Allocate { window: (1920, 1080) },
             Event::State { maximized: false, tiled: NONE },
-            Event::Allocate { window: (800, 420) },
+            Event::Allocate { window: (808, 428) },
         ];
         let mut h = Holder::new();
         let mut all = Vec::new();
@@ -358,7 +358,7 @@ mod tests {
         }
         assert_eq!(
             all,
-            [(2, 2, 2, 2), (2, 2, 2, 2), (2, 2, 2, 2), (0, 2, 2, 2), (0, 2, 2, 2), (0, 0, 0, 0), (0, 0, 0, 0), (2, 2, 2, 2), (2, 2, 2, 2)]
+            [(6, 6, 6, 6), (6, 6, 6, 6), (6, 6, 6, 6), (0, 6, 6, 6), (0, 6, 6, 6), (0, 0, 0, 0), (0, 0, 0, 0), (6, 6, 6, 6), (6, 6, 6, 6)]
         );
     }
 
@@ -397,8 +397,8 @@ mod tests {
         }
         let at: Vec<usize> = per_event.iter().enumerate().filter(|(_, s)| !s.is_empty()).map(|(i, _)| i).collect();
         assert_eq!(at, [3, 5], "after each maximised → not maximised, and only then");
-        assert_eq!(per_event[3], [(800, 420)]);
-        assert_eq!(per_event[5], [(800, 420)]);
+        assert_eq!(per_event[3], [(808, 428)]);
+        assert_eq!(per_event[5], [(808, 428)]);
     }
 
     /// Feeds one allocation; answers whether it armed the settle timer.
@@ -436,39 +436,39 @@ mod tests {
         let lr = t(false, true, false, true);
         let all = t(true, true, true, true);
         let fresh = |w, m: &[(i32, i32)]| maximises(&mut holder(false, NONE), w, m);
-        assert!(fresh((1924, 1084), &one), "(a) equal");
-        assert!(fresh((1909, 1069), &one), "(b) 15 short in both");
-        assert!(!fresh((1908, 1084), &one), "(c) 16 short in width");
-        assert!(fresh((1939, 1099), &one), "(d) 15 over in both");
-        assert!(!fresh((1940, 1084), &one), "(e) 16 over in width");
-        assert!(maximises(&mut holder(false, lr), (1920, 1084), &one), "(f) left and right tiled");
+        assert!(fresh((1932, 1092), &one), "(a) equal");
+        assert!(fresh((1917, 1077), &one), "(b) 15 short in both");
+        assert!(!fresh((1916, 1092), &one), "(c) 16 short in width");
+        assert!(fresh((1947, 1107), &one), "(d) 15 over in both");
+        assert!(!fresh((1948, 1092), &one), "(e) 16 over in width");
+        assert!(maximises(&mut holder(false, lr), (1920, 1092), &one), "(f) left and right tiled");
         assert!(maximises(&mut holder(false, all), (1920, 1080), &one), "(g) all four tiled");
         assert!(!maximises(&mut holder(true, NONE), (1920, 1080), &one), "(h) already maximised");
-        assert!(!fresh((1924, 1084), &[]), "(i) no monitor");
+        assert!(!fresh((1932, 1092), &[]), "(i) no monitor");
         let owner = [(1707, 960), (1920, 1080), (1200, 675)];
-        assert!(!fresh((1711, 943), &owner), "(j) the owner's case");
-        assert!(fresh((1204, 679), &owner), "(k) a monitor of that size");
-        assert!(!fresh((800, 420), &[(640, 360)]), "(l) far over a small monitor");
-        assert!(fresh((800, 420), &[(796, 416)]), "(m)");
+        assert!(!fresh((1719, 951), &owner), "(j) the owner's case");
+        assert!(fresh((1212, 687), &owner), "(k) a monitor of that size");
+        assert!(!fresh((808, 428), &[(640, 360)]), "(l) far over a small monitor");
+        assert!(fresh((808, 428), &[(796, 416)]), "(m)");
 
         // (n) a drag: each new size arms the timer; settled once.
         let mut h = Holder::new();
-        assert!(alloc(&mut h, (1900, 1060)));
-        assert!(alloc(&mut h, (1924, 1084)));
-        assert!(alloc(&mut h, (1930, 1090)));
+        assert!(alloc(&mut h, (1908, 1068)));
+        assert!(alloc(&mut h, (1932, 1092)));
+        assert!(alloc(&mut h, (1938, 1098)));
         assert!(settled(&mut h, &one), "(n)");
 
         // (o) repeats do not re-arm.
         let mut h = Holder::new();
-        assert!(alloc(&mut h, (1924, 1084)));
+        assert!(alloc(&mut h, (1932, 1092)));
         for _ in 0..3 {
-            assert!(!alloc(&mut h, (1924, 1084)));
+            assert!(!alloc(&mut h, (1932, 1092)));
         }
         assert!(settled(&mut h, &one), "(o)");
 
         // (p) entering maximise cancels the timer.
         let mut h = Holder::new();
-        assert!(alloc(&mut h, (1924, 1084)));
+        assert!(alloc(&mut h, (1932, 1092)));
         let out = h.on(Event::State { maximized: true, tiled: NONE });
         assert!(out.contains(&Action::CancelSettle));
         assert!(!settled(&mut h, &one), "(p)");
@@ -476,34 +476,34 @@ mod tests {
         // (q) the restore guard waits for the default size.
         let mut h = Holder::new();
         h.on(Event::State { maximized: true, tiled: NONE });
-        assert!(alloc(&mut h, (1924, 1084)), "(2) while maximised: arms (to learn)");
-        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
-        alloc(&mut h, (1924, 1084)); // (4): the same size as (2)
-        assert!(alloc(&mut h, (1711, 943)), "(5)");
-        assert!(alloc(&mut h, (1924, 1084)), "(6)");
+        assert!(alloc(&mut h, (1932, 1092)), "(2) while maximised: arms (to learn)");
+        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(808, 428)]);
+        alloc(&mut h, (1932, 1092)); // (4): the same size as (2)
+        assert!(alloc(&mut h, (1719, 951)), "(5)");
+        assert!(alloc(&mut h, (1932, 1092)), "(6)");
         assert!(!settled(&mut h, &one), "guard waits for the default");
-        assert!(alloc(&mut h, (800, 420)), "(7)");
-        assert!(!alloc(&mut h, (800, 420)), "(8)");
+        assert!(alloc(&mut h, (808, 428)), "(7)");
+        assert!(!alloc(&mut h, (808, 428)), "(8)");
         assert!(!settled(&mut h, &one), "guard still on at the default");
-        assert!(alloc(&mut h, (1924, 1084)), "(9)");
+        assert!(alloc(&mut h, (1932, 1092)), "(9)");
         assert!(settled(&mut h, &one), "the guard has ended");
 
         // (r) on a small monitor.
         let small = [(796, 416)];
         let mut h = Holder::new();
         h.on(Event::State { maximized: true, tiled: NONE });
-        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
-        assert!(alloc(&mut h, (800, 420)));
-        assert!(!alloc(&mut h, (800, 420)));
+        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(808, 428)]);
+        assert!(alloc(&mut h, (808, 428)));
+        assert!(!alloc(&mut h, (808, 428)));
         assert!(!settled(&mut h, &small));
-        assert!(alloc(&mut h, (802, 422)));
+        assert!(alloc(&mut h, (810, 430)));
         assert!(settled(&mut h, &small), "(r)");
 
         // Learned work areas, monitors [1707 × 960].
         let dp2 = [(1707, 960)];
-        assert!(maximises(&mut Holder::with_learned(vec![(1707, 938)]), (1704, 934), &dp2), "(s)");
-        assert!(!maximises(&mut Holder::with_learned(vec![(1707, 938)]), (1711, 924), &dp2), "(t)");
-        assert!(!maximises(&mut Holder::new(), (1704, 934), &dp2), "(u)");
+        assert!(maximises(&mut Holder::with_learned(vec![(1707, 938)]), (1712, 942), &dp2), "(s)");
+        assert!(!maximises(&mut Holder::with_learned(vec![(1707, 938)]), (1719, 932), &dp2), "(t)");
+        assert!(!maximises(&mut Holder::new(), (1712, 942), &dp2), "(u)");
 
         // (v) learning while maximised.
         let learns = |out: &[Action]| -> Vec<(i32, i32)> {
@@ -537,9 +537,9 @@ mod tests {
 
     #[test]
     fn p26_a_learned_work_area_replaces_its_monitor() {
-        // Window = mixer + 4 (margins 2).
+        // Window = mixer + 12 (margins 6).
         let fresh = |learned: Vec<(i32, i32)>, mixer: (i32, i32), monitors: &[(i32, i32)]| {
-            maximises(&mut Holder::with_learned(learned), (mixer.0 + 4, mixer.1 + 4), monitors)
+            maximises(&mut Holder::with_learned(learned), (mixer.0 + 12, mixer.1 + 12), monitors)
         };
         let dp2 = [(1707, 960)];
         let l = || vec![(1707, 938)];
@@ -567,47 +567,47 @@ mod tests {
         let one = [(1920, 1080)];
         // (ac) refused before its size settled: no set-size, no guard.
         let mut h = Holder::new();
-        alloc(&mut h, (1924, 1084));
+        alloc(&mut h, (1932, 1092));
         assert!(settled(&mut h, &one));
         h.on(Event::State { maximized: true, tiled: NONE });
         let out = h.on(Event::State { maximized: false, tiled: NONE });
         assert!(sizes(&out).is_empty(), "refused: no set-size");
-        assert!(alloc(&mut h, (1910, 1070)));
+        assert!(alloc(&mut h, (1918, 1078)));
         assert!(settled(&mut h, &one), "tries again; no guard");
 
         // (ad) settled while maximised: a real maximise, restored as usual.
         let mut h = Holder::new();
-        alloc(&mut h, (1924, 1084));
+        alloc(&mut h, (1932, 1092));
         assert!(settled(&mut h, &one));
         h.on(Event::State { maximized: true, tiled: NONE });
         alloc(&mut h, (1920, 1080));
         h.on(Event::Settled { monitors: one.to_vec() });
-        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
-        alloc(&mut h, (1924, 1084));
+        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(808, 428)]);
+        alloc(&mut h, (1932, 1092));
         assert!(!settled(&mut h, &one), "the guard is on");
 
         // (ae) not ours (the button): restored at once.
         let mut h = Holder::new();
         h.on(Event::State { maximized: true, tiled: NONE });
-        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
+        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(808, 428)]);
     }
 
     #[test]
     fn the_configure_filter_drops_only_the_reset_and_reapply_pair() {
-        let m = Margins { left: 2, right: 2, top: 2, bottom: 2 };
+        let m = Margins { left: 6, right: 6, top: 6, bottom: 6 };
         let mut f = ConfigureFilter::new();
-        f.expect((800, 420), m);
+        f.expect((808, 428), m);
         assert!(f.drop_configure((796, 416)), "GTK's reset");
-        assert!(f.drop_configure((800, 420)), "our re-apply");
-        assert!(!f.drop_configure((800, 420)), "a third one is passed on");
+        assert!(f.drop_configure((808, 428)), "our re-apply");
+        assert!(!f.drop_configure((808, 428)), "a third one is passed on");
 
-        f.expect((800, 420), m);
+        f.expect((808, 428), m);
         assert!(!f.drop_configure((900, 500)), "a compositor configure is passed on");
         assert!(!f.drop_configure((796, 416)), "and clears the expectation");
 
-        let left = Margins { left: 0, right: 2, top: 2, bottom: 2 };
-        f.expect((800, 420), left);
-        assert!(f.drop_configure((798, 416)));
+        let left = Margins { left: 0, right: 6, top: 6, bottom: 6 };
+        f.expect((808, 428), left);
+        assert!(f.drop_configure((802, 416)));
 
         f.expect((1920, 1080), Margins { left: 0, right: 0, top: 0, bottom: 0 });
         assert!(!f.drop_configure((1920, 1080)), "no margins: nothing expected");

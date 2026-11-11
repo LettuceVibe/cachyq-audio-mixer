@@ -1,21 +1,21 @@
-/** The outer margin and where the window's resize grips lie (chapter 50 §2,
- *  §5.13). The window is transparent and the mixer is drawn inset by a 2 px
- *  margin on every side; the grips lie in that margin and nowhere else, so no
- *  press on the visible mixer ever resizes the window: L-shaped corners with
- *  10 px arms and the middle 20 % of each side (owner decision, 2026-11-11).
- *  The rest of the margin is a dead zone. An edge the desktop has tiled has
- *  no margin and no grips, so the mixer lies flush against the screen there
- *  (owner decision, 2026-11-10). Everything here is a pure function of the
- *  page's inner size in CSS px and the tiled flags, so it can be tested
- *  without a layout engine (chapter 90 P-12). */
+/** The outer margin and the window's resize grips (chapter 50 §2, §5.13). The
+ *  window is transparent and the mixer is drawn inset by a 6 px margin on
+ *  every side. The grips cover that whole margin and nothing else, so the
+ *  window resizes from anywhere along an edge and from every corner, as other
+ *  desktop applications do, and no press on the visible mixer ever resizes
+ *  it: L-shaped corners with 20 px arms, and each side between its corners
+ *  (owner decision, 2026-11-11). An edge the desktop has tiled has no margin
+ *  and no grips, so the mixer lies flush against the screen there (owner
+ *  decision, 2026-11-10). Everything here is a pure function of the page's
+ *  inner size in CSS px and the tiled flags, so it can be tested without a
+ *  layout engine (chapter 90 P-12). The shell works out the same grips for
+ *  its press handler (chapter 30 §7.20). */
 import type { ResizeEdge } from "../window";
 
 /** Width of the outer margin M while the window is not maximised, inside the shell. */
-export const OUTER_MARGIN = 2;
+export const OUTER_MARGIN = 6;
 /** Length of each arm of a corner's L, measured from the window's corner. */
-export const GRIP_ARM = 10;
-/** The share of its side a side grip covers, centred. No floor (it could not bind). */
-export const GRIP_SIDE_SHARE = 0.2;
+export const GRIP_ARM = 20;
 /** The mixer's own minimum size, and the window's (the mixer plus the margin on each side). */
 export const MIXER_MIN = { width: 320, height: 240 } as const;
 export const WINDOW_MIN = { width: MIXER_MIN.width + 2 * OUTER_MARGIN, height: MIXER_MIN.height + 2 * OUTER_MARGIN } as const;
@@ -27,16 +27,13 @@ export interface GripRect {
   height: number;
 }
 
-/** The eight single-direction resize cursors; the double-headed ones are not admitted. */
-export type GripCursor = "n-resize" | "s-resize" | "e-resize" | "w-resize" | "ne-resize" | "nw-resize" | "se-resize" | "sw-resize";
+/** The four standard double-headed resize cursors. */
+export type GripCursor = "ns-resize" | "ew-resize" | "nwse-resize" | "nesw-resize";
 
 export interface Grip {
   edge: ResizeEdge;
-  /** The single-direction cursor whose arrow points into the window, towards
-   *  the mixer (owner decision, 2026-11-10; chapter 50 §5.13). The names are
-   *  those of the *opposite* edge: themes draw each one as an arrow pointing at
-   *  the edge it names, so the top grip takes `s-resize`. The resize itself
-   *  still starts from the grip's own `edge`. */
+  /** The standard double-headed cursor for the grip's direction (owner
+   *  decision, 2026-11-11; chapter 50 §5.13). */
   cursor: GripCursor;
   /** One rectangle for a side, two (the arms of the L) for a corner. */
   rects: GripRect[];
@@ -63,7 +60,7 @@ export interface Margins {
   left: number;
 }
 
-/** The margin in force on an untiled edge: 2 px, or 0 while maximised and
+/** The margin in force on an untiled edge: 6 px, or 0 while maximised and
  *  outside the shell (chapter 50 §2). */
 export const marginFor = (maximized: boolean, inShell: boolean): number => (inShell && !maximized ? OUTER_MARGIN : 0);
 
@@ -95,24 +92,37 @@ export const mixerArea = (W: number, H: number, maximized: boolean, tiled: Tiled
 /** The grips of a W × H window (not maximised, inside the shell), as in the
  *  table of chapter 50 §5.13. A side grip exists only while its side is not
  *  tiled, a corner only while both its sides are not (a corner touching a
- *  tiled edge goes whole). The corners come first: in a window too small for
- *  the minimum, where a corner and a side overlap, the corner wins. */
+ *  tiled edge goes whole). A side grip covers its side between the corners'
+ *  arms; where a corner is missing because the neighbouring side is tiled, it
+ *  runs to that end of the side. The corners come first: where a corner and
+ *  a side would overlap, the corner wins. */
 export function gripRects(W: number, H: number, tiled: Tiled = NOT_TILED): Grip[] {
   const m = OUTER_MARGIN;
   const a = GRIP_ARM;
-  const lx = W * GRIP_SIDE_SHARE;
-  const ly = H * GRIP_SIDE_SHARE;
+  // Where each side grip starts and ends: an arm's length in from a corner
+  // that exists, the window's edge where the neighbouring side is tiled.
+  const x0 = tiled.left ? 0 : a;
+  const x1 = tiled.right ? W : W - a;
+  const y0 = tiled.top ? 0 : a;
+  const y1 = tiled.bottom ? H : H - a;
+  const lx = x1 - x0;
+  const ly = y1 - y0;
   const all: Array<Grip & { needs: Array<keyof Tiled> }> = [
-    { edge: "NorthWest", cursor: "se-resize", needs: ["top", "left"], rects: [rect(0, 0, a, m), rect(0, 0, m, a)] },
-    { edge: "NorthEast", cursor: "sw-resize", needs: ["top", "right"], rects: [rect(W - a, 0, a, m), rect(W - m, 0, m, a)] },
-    { edge: "SouthWest", cursor: "ne-resize", needs: ["bottom", "left"], rects: [rect(0, H - m, a, m), rect(0, H - a, m, a)] },
-    { edge: "SouthEast", cursor: "nw-resize", needs: ["bottom", "right"], rects: [rect(W - a, H - m, a, m), rect(W - m, H - a, m, a)] },
-    { edge: "North", cursor: "s-resize", needs: ["top"], rects: [rect((W - lx) / 2, 0, lx, m)] },
-    { edge: "South", cursor: "n-resize", needs: ["bottom"], rects: [rect((W - lx) / 2, H - m, lx, m)] },
-    { edge: "West", cursor: "e-resize", needs: ["left"], rects: [rect(0, (H - ly) / 2, m, ly)] },
-    { edge: "East", cursor: "w-resize", needs: ["right"], rects: [rect(W - m, (H - ly) / 2, m, ly)] },
+    { edge: "NorthWest", cursor: "nwse-resize", needs: ["top", "left"], rects: [rect(0, 0, a, m), rect(0, 0, m, a)] },
+    { edge: "NorthEast", cursor: "nesw-resize", needs: ["top", "right"], rects: [rect(W - a, 0, a, m), rect(W - m, 0, m, a)] },
+    { edge: "SouthWest", cursor: "nesw-resize", needs: ["bottom", "left"], rects: [rect(0, H - m, a, m), rect(0, H - a, m, a)] },
+    { edge: "SouthEast", cursor: "nwse-resize", needs: ["bottom", "right"], rects: [rect(W - a, H - m, a, m), rect(W - m, H - a, m, a)] },
+    { edge: "North", cursor: "ns-resize", needs: ["top"], rects: [rect(x0, 0, lx, m)] },
+    { edge: "South", cursor: "ns-resize", needs: ["bottom"], rects: [rect(x0, H - m, lx, m)] },
+    { edge: "West", cursor: "ew-resize", needs: ["left"], rects: [rect(0, y0, m, ly)] },
+    { edge: "East", cursor: "ew-resize", needs: ["right"], rects: [rect(W - m, y0, m, ly)] },
   ];
-  return all.filter((g) => g.needs.every((side) => !tiled[side])).map(({ edge, cursor, rects }) => ({ edge, cursor, rects }));
+  return all
+    .filter((g) => g.needs.every((side) => !tiled[side]))
+    // A side with no length left between its corners (a window of at most two
+    // arms, far below the minimum) has no grip.
+    .filter((g) => g.rects.every((r) => r.width > 0 && r.height > 0))
+    .map(({ edge, cursor, rects }) => ({ edge, cursor, rects }));
 }
 
 /** Whether (x, y) lies in the rectangle (its right and bottom edges excluded). */
@@ -120,8 +130,8 @@ export function inRect(r: GripRect, x: number, y: number): boolean {
   return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
 }
 
-/** The grip a press at (x, y) would land on, or null when it lands in the dead
- *  zone of the margin or on the mixer. */
+/** The grip a press at (x, y) would land on, or null when it lands on the
+ *  mixer (the grips cover the whole margin). */
 export function gripAt(grips: readonly Grip[], x: number, y: number): ResizeEdge | null {
   return grips.find((g) => g.rects.some((r) => inRect(r, x, y)))?.edge ?? null;
 }

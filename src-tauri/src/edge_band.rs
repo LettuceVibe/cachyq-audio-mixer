@@ -3,9 +3,11 @@
 //! tao (Tauri 2's windowing layer) connects its own motion, press and touch
 //! handlers to the GTK top-level of an undecorated window. Inside a band of
 //! 5 × the GDK scale factor along every edge, they set an outward resize
-//! cursor and start a resize. Only the page's grips may resize (chapter 50
-//! §5.13), so the shell's handlers, connected first, answer "stop" for
-//! exactly the events tao would act on.
+//! cursor and start a resize. Only the grips in the outer margin may resize
+//! (chapter 50 §5.13; on Linux started by the shell, chapter 30 §7.20), and
+//! the band is wider than the margin, so it would reach over the mixer. So
+//! the shell's handlers, connected first, answer "stop" for exactly the
+//! events tao would act on.
 //!
 //! The band is copied from tao 0.37.2 (the version in `Cargo.lock`):
 //! `src/platform_impl/linux/event_loop.rs`, the `WireUpEvents` handlers, which
@@ -58,20 +60,20 @@ pub fn stops(w: &Window, kind: Kind, x: f64, y: f64) -> bool {
 mod tests {
     use super::*;
 
-    const W: Window = Window { width: 800, height: 420, scale: 2, decorated: false, resizable: true, maximized: false };
+    const W: Window = Window { width: 808, height: 428, scale: 2, decorated: false, resizable: true, maximized: false };
 
     #[test]
     fn p33_the_edge_band() {
-        for (x, y) in [(0.0, 200.0), (9.0, 200.0), (9.9, 200.0), (790.0, 200.0), (400.0, 0.0), (400.0, 9.0), (400.0, 410.0)] {
+        for (x, y) in [(0.0, 200.0), (9.0, 200.0), (9.9, 200.0), (798.0, 200.0), (400.0, 0.0), (400.0, 9.0), (400.0, 418.0)] {
             assert!(stops(&W, Kind::Motion, x, y), "motion at ({x}, {y}) stops");
         }
-        for (x, y) in [(10.0, 200.0), (789.9, 200.0), (400.0, 10.0), (400.0, 409.0), (400.0, 200.0)] {
+        for (x, y) in [(10.0, 200.0), (797.9, 200.0), (400.0, 10.0), (400.0, 417.0), (400.0, 200.0)] {
             assert!(!stops(&W, Kind::Motion, x, y), "motion at ({x}, {y}) propagates");
         }
         assert!(stops(&W, Kind::Press(1), 0.0, 200.0));
         assert!(!stops(&W, Kind::Press(3), 0.0, 200.0));
-        assert!(stops(&W, Kind::TouchBegin, 795.0, 415.0));
-        assert!(!stops(&W, Kind::OtherTouch, 795.0, 415.0));
+        assert!(stops(&W, Kind::TouchBegin, 803.0, 423.0));
+        assert!(!stops(&W, Kind::OtherTouch, 803.0, 423.0));
         assert!(!stops(&W, Kind::Release, 0.0, 200.0));
 
         let one = Window { scale: 1, ..W };

@@ -2,9 +2,9 @@
   /** The window frame (chapter 50 §2, §5.13; chapter 60 §6.3): a transparent
    *  window with the *mixer layer*, a full-window element clipped to the mixer
    *  area (inset by the outer margin M), holding the zoom root and the
-   *  right-click menu; and, outside the layer, the margin dead zone and the
-   *  resize grips. The margins follow the shell's maximise and tiled
-   *  watchers: 2 px on each edge, 0 on a tiled edge, and 0 everywhere while
+   *  right-click menu; and, outside the layer, the resize grips, which cover
+   *  the whole margin. The margins follow the shell's maximise and tiled
+   *  watchers: 6 px on each edge, 0 on a tiled edge, and 0 everywhere while
    *  maximised and outside the shell. When they change, the new margins are
    *  applied first and then a `resize` event is fired on the window, because
    *  the rack re-fits only on window resize and a watcher's report can arrive
@@ -84,7 +84,7 @@
   {@render layer?.()}
 </div>
 {#if anyMargin}
-  <ResizeHandles {width} {height} {tiled} {margins} />
+  <ResizeHandles {width} {height} {tiled} />
 {/if}
 
 <style>
