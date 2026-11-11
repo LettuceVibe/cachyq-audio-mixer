@@ -2,7 +2,7 @@
  *  §5.13). The window is transparent and the mixer is drawn inset by a 2 px
  *  margin on every side; the grips lie in that margin and nowhere else, so no
  *  press on the visible mixer ever resizes the window: L-shaped corners with
- *  32 px arms and the middle third of each side (never shorter than 48 px).
+ *  10 px arms and the middle 20 % of each side (owner decision, 2026-11-11).
  *  The rest of the margin is a dead zone. An edge the desktop has tiled has
  *  no margin and no grips, so the mixer lies flush against the screen there
  *  (owner decision, 2026-11-10). Everything here is a pure function of the
@@ -13,9 +13,9 @@ import type { ResizeEdge } from "../window";
 /** Width of the outer margin M while the window is not maximised, inside the shell. */
 export const OUTER_MARGIN = 2;
 /** Length of each arm of a corner's L, measured from the window's corner. */
-export const GRIP_ARM = 32;
-/** The shortest a side grip may be. */
-export const GRIP_SIDE_MIN = 48;
+export const GRIP_ARM = 10;
+/** The share of its side a side grip covers, centred. No floor (it could not bind). */
+export const GRIP_SIDE_SHARE = 0.2;
 /** The mixer's own minimum size, and the window's (the mixer plus the margin on each side). */
 export const MIXER_MIN = { width: 320, height: 240 } as const;
 export const WINDOW_MIN = { width: MIXER_MIN.width + 2 * OUTER_MARGIN, height: MIXER_MIN.height + 2 * OUTER_MARGIN } as const;
@@ -100,8 +100,8 @@ export const mixerArea = (W: number, H: number, maximized: boolean, tiled: Tiled
 export function gripRects(W: number, H: number, tiled: Tiled = NOT_TILED): Grip[] {
   const m = OUTER_MARGIN;
   const a = GRIP_ARM;
-  const lx = Math.max(GRIP_SIDE_MIN, W / 3);
-  const ly = Math.max(GRIP_SIDE_MIN, H / 3);
+  const lx = W * GRIP_SIDE_SHARE;
+  const ly = H * GRIP_SIDE_SHARE;
   const all: Array<Grip & { needs: Array<keyof Tiled> }> = [
     { edge: "NorthWest", cursor: "se-resize", needs: ["top", "left"], rects: [rect(0, 0, a, m), rect(0, 0, m, a)] },
     { edge: "NorthEast", cursor: "sw-resize", needs: ["top", "right"], rects: [rect(W - a, 0, a, m), rect(W - m, 0, m, a)] },

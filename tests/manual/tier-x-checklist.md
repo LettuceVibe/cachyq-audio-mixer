@@ -331,8 +331,8 @@ Why: on KDE Plasma under Wayland, grabbing just inside the window resized it
 (the 3 px band at the window's edge still lay over the mixer's outermost
 pixels). Since 2026-11-10 the window is transparent and the mixer is inset by
 a 2 px margin; the grips lie only in that margin, at the corners (an L with
-32 px arms) and over the middle third of each side, and no press on the mixer
-resizes. The bar has no double-click maximise, and the maximise button shows
+10 px arms) and over the middle 20 % of each side (since spec e29c976; 32 px
+arms and the middle third before), and no press on the mixer resizes. The bar has no double-click maximise, and the maximise button shows
 the window's state (chapter 50 §2, §4.1, §5.13).
 
 Since 2026-11-10 (after the first try of this check) the top bar also moves
@@ -353,8 +353,8 @@ available), not maximised:
    arrow that points into the window, towards the mixer (down at the top,
    up at the bottom, right at the left side, left at the right side,
    diagonally inwards at each corner; never a double-headed "enlarge"
-   arrow), and the window resizes; the corner grips reach 32 px along each
-   side. If the cursor theme draws any grip's cursor double-headed or
+   arrow), and the window resizes; the corner grips reach 10 px along each
+   side and each side grip covers its middle 20 %. If the cursor theme draws any grip's cursor double-headed or
    pointing outwards, write down for each such grip its name (`North` …),
    the CSS cursor it has (chapter 50 §5.13), what was drawn, and the cursor
    theme (System Settings → Colors & Themes → Cursors) with its version,
@@ -366,11 +366,10 @@ available), not maximised:
    the mixer; on the top bar the window moves, elsewhere the press acts on
    what is under it.
 4. Press and drag in the margin outside the corners and side centres,
-   including beside the top bar outside its middle third, with the left and
+   including beside the top bar outside its middle 20 %, with the left and
    the right button. Look for: nothing happens: the window neither resizes nor
-   moves, nothing in the mixer reacts, no menu opens. (The shell's own
-   resize handling covers the outer 5 px of the window; if the window resizes
-   there, note it: it is not the page's grips.)
+   moves, nothing in the mixer reacts, no menu opens. (Since spec e29c976 the
+   toolkit's own resize band is switched off: step 14.)
 5. Double-click the top bar. Look for: the window does not maximise.
 6. Press the maximise button. Look for: the window maximises and the button
    shows two overlapping squares with the tooltip "Restore". Press it again:
@@ -457,6 +456,17 @@ available), not maximised:
 Evidence: a short screen recording with the cursor visible, the debug lines of
 step 10 (a file with the terminal's output), and
 `echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP`.
+14. **No toolkit resize band** (owner decision, 2026-11-11; spec e29c976,
+    chapter 30 §7.19). With the debug log on, not maximised: along each side,
+    outside its grip (between a corner's 10 px arm and the side's middle
+    20 %), hover and press with the left button (a) in the 2 px margin and
+    (b) on the mixer within 10 px of the window's edge (5 px at 100 %
+    scaling); also just past each corner's arm. Look for: nothing happens,
+    no resize and no resize cursor at all (not the outward arrow); a press on
+    the mixer acts on what is under it (the top bar moves the window). Only
+    the grips resize. The log shows `edge band: own handlers connected before
+    tao` once at start and `edge band: stopped motion|press at x,y (band 10)`
+    the first time each kind is stopped.
 
 ## X-17 Mini rows: row tabs, their buttons and alignment
 
@@ -583,7 +593,7 @@ resize the window while you look.
 | 11 | NVIDIA/Wayland only (X-13) | No protocol error |
 | 12 | Use the title bar and grips | They work (W-03) |
 | 13 | Open a dropdown near a group's edge | It is not clipped and not under the next column |
-| 14 | Move the pointer along the window's edges | Resize cursors appear only in the transparent 2 px margin outside the mixer, at the corners (32 px arms) and the middle third of each side, never over the mixer, and do not fight the title bar (X-16) |
+| 14 | Move the pointer along the window's edges | Resize cursors appear only in the transparent 2 px margin outside the mixer, at the corners (10 px arms) and the middle 20 % of each side, never over the mixer, and do not fight the title bar (X-16) |
 | 15 | Double-click the title bar | Nothing special: each press just starts a move, and the window does not maximise (the maximise button does) |
 | 16 | Start the app cold | Label widths and heights do not change a moment after the window appears |
 
@@ -629,7 +639,7 @@ Under both X11 and Wayland, native and Flatpak:
 4. Move the pointer to each of the four corners and to the centre of each
    side, in the transparent margin just outside the mixer: the right resize
    cursor appears; drag resizes. On the mixer's own outermost pixels, or along
-   the margin outside a corner's arm and a side's middle third, nothing
+   the margin outside a corner's arm and a side's middle 20 %, nothing
    resizes. The margin and the grips are gone while maximised.
 5. Window buttons (minimise, maximise, close) work; close goes to the tray.
 6. Resize, wait half a second, quit and start again: the size is remembered

@@ -1,7 +1,7 @@
 /** Chapter 90 P-12: the rebuilt resize grips' geometry and the mixer area
  *  (chapter 50 §2, §5.13). The grips lie in the 2 px transparent margin
- *  outside the mixer: L-shaped corners with 32 px arms, side grips over the
- *  middle third of each side and never under 48 px; nothing reaches the mixer. */
+ *  outside the mixer: L-shaped corners with 10 px arms, side grips over the
+ *  middle 20 % of each side with no floor; nothing reaches the mixer. */
 import { describe, expect, it } from "vitest";
 import {
   GRIP_ARM,
@@ -37,9 +37,9 @@ describe("P-12 the resize grips' geometry", () => {
   const big = gripRects(1144, 808);
   const at = (x: number, y: number) => gripAt(big, x, y);
 
-  it("uses a 2 px margin and 32 px arms", () => {
+  it("uses a 2 px margin and 10 px arms", () => {
     expect(OUTER_MARGIN).toBe(2);
-    expect(GRIP_ARM).toBe(32);
+    expect(GRIP_ARM).toBe(10);
     expect(WINDOW_MIN).toEqual({ width: 324, height: 244 });
   });
 
@@ -82,41 +82,55 @@ describe("P-12 the resize grips' geometry", () => {
     }
   });
 
-  it("puts the corners in an L of 32 px arms, 2 px thick", () => {
+  it("puts the corners in an L of 10 px arms, 2 px thick", () => {
     for (const [x, y] of [
       [0, 0],
       [1, 1],
-      [31, 1],
-      [1, 31],
-      [1, 20],
+      [9, 1],
+      [1, 9],
+      [1, 5],
     ] as const) {
       expect(at(x, y), `(${x}, ${y})`).toBe("NorthWest");
     }
-    expect(at(32, 1)).toBeNull();
-    expect(at(1, 32)).toBeNull();
+    expect(at(10, 1)).toBeNull();
+    expect(at(1, 10)).toBeNull();
+    expect(at(1, 20)).toBeNull();
     expect(at(1143, 1)).toBe("NorthEast");
-    expect(at(1112, 1)).toBe("NorthEast");
-    expect(at(1111, 1)).toBeNull();
+    expect(at(1134, 1)).toBe("NorthEast");
+    expect(at(1133, 1)).toBeNull();
     expect(at(1143, 807)).toBe("SouthEast");
-    expect(at(1142, 776)).toBe("SouthEast");
-    expect(at(1142, 775)).toBeNull();
+    expect(at(1142, 798)).toBe("SouthEast");
+    expect(at(1142, 797)).toBeNull();
     expect(at(0, 807)).toBe("SouthWest");
   });
 
-  it("puts the side grips over the middle third of each side, in the margin", () => {
+  it("puts the side grips over the middle 20 % of each side, in the margin", () => {
     for (const [x, y] of [
       [572, 0],
       [572, 1],
-      [383, 1],
-      [761, 1],
+      [458, 1],
+      [686, 1],
     ] as const) {
       expect(at(x, y), `(${x}, ${y})`).toBe("North");
     }
-    expect(at(380, 1)).toBeNull();
-    expect(at(764, 1)).toBeNull();
-    expect(at(300, 1)).toBeNull();
-    expect(at(0, 404)).toBe("West");
-    expect(at(1, 404)).toBe("West");
+    for (const [x, y] of [
+      [457, 1],
+      [687, 1],
+      [383, 1],
+      [761, 1],
+    ] as const) {
+      expect(at(x, y), `(${x}, ${y})`).toBeNull();
+    }
+    for (const [x, y] of [
+      [0, 404],
+      [1, 404],
+      [1, 324],
+      [1, 484],
+    ] as const) {
+      expect(at(x, y), `(${x}, ${y})`).toBe("West");
+    }
+    expect(at(1, 323)).toBeNull();
+    expect(at(1, 485)).toBeNull();
     expect(at(1, 100)).toBeNull();
     expect(at(1143, 404)).toBe("East");
     expect(at(1142, 404)).toBe("East");
@@ -124,29 +138,32 @@ describe("P-12 the resize grips' geometry", () => {
     expect(at(572, 806)).toBe("South");
   });
 
-  it("sizes the side grips from the window", () => {
-    expectRect(grip(big, "North").rects[0], 381.33, 0, 381.33, 2);
-    expectRect(grip(big, "South").rects[0], 381.33, 806, 381.33, 2);
-    expectRect(grip(big, "West").rects[0], 0, 269.33, 2, 269.33);
-    expectRect(grip(big, "East").rects[0], 1142, 269.33, 2, 269.33);
+  it("sizes the side grips from the window, with no floor", () => {
+    expectRect(grip(big, "North").rects[0], 457.6, 0, 228.8, 2);
+    expectRect(grip(big, "South").rects[0], 457.6, 806, 228.8, 2);
+    expectRect(grip(big, "West").rects[0], 0, 323.2, 2, 161.6);
+    expectRect(grip(big, "East").rects[0], 1142, 323.2, 2, 161.6);
 
     const min = gripRects(324, 244);
-    expectRect(grip(min, "North").rects[0], 108, 0, 108, 2);
-    expectRect(grip(min, "West").rects[0], 0, 81.33, 2, 81.33);
+    expectRect(grip(min, "North").rects[0], 129.6, 0, 64.8, 2);
+    expectRect(grip(min, "West").rects[0], 0, 97.6, 2, 48.8);
+    // The gaps from a corner's arm to the side grip.
+    expect(grip(min, "North").rects[0]!.x - GRIP_ARM).toBeCloseTo(119.6, 2);
+    expect(grip(min, "West").rects[0]!.y - GRIP_ARM).toBeCloseTo(87.6, 2);
 
-    // Smaller than the window allows: the 48 px floor.
+    // Smaller than the window allows: no floor.
     const tiny = gripRects(120, 120);
-    expectRect(grip(tiny, "North").rects[0], 36, 0, 48, 2);
-    expectRect(grip(tiny, "West").rects[0], 0, 36, 2, 48);
+    expectRect(grip(tiny, "North").rects[0], 48, 0, 24, 2);
+    expectRect(grip(tiny, "West").rects[0], 0, 48, 2, 24);
   });
 
-  it("builds each corner from exactly two rectangles, 32 × 2 and 2 × 32", () => {
+  it("builds each corner from exactly two rectangles, 10 × 2 and 2 × 10", () => {
     for (const edge of ["NorthWest", "NorthEast", "SouthWest", "SouthEast"] as const) {
       const sizes = grip(big, edge).rects.map((r) => `${r.width}x${r.height}`);
-      expect(sizes, edge).toEqual(["32x2", "2x32"]);
+      expect(sizes, edge).toEqual(["10x2", "2x10"]);
     }
-    expectRect(grip(big, "SouthEast").rects[0], 1112, 806, 32, 2);
-    expectRect(grip(big, "SouthEast").rects[1], 1142, 776, 2, 32);
+    expectRect(grip(big, "SouthEast").rects[0], 1134, 806, 10, 2);
+    expectRect(grip(big, "SouthEast").rects[1], 1142, 798, 2, 10);
     for (const edge of ["North", "South", "East", "West"] as const) expect(grip(big, edge).rects, edge).toHaveLength(1);
     expect(big).toHaveLength(8);
   });
@@ -203,8 +220,8 @@ describe("P-12 tiled edges have no margin and no grips (owner decision, 2026-11-
     expect(gripAt(g, 1143, 1)).toBe("NorthEast");
     expect(gripAt(g, 1143, 807)).toBe("SouthEast");
     // The remaining grips keep their rectangles.
-    expectRect(grip(g, "North").rects[0], 381.33, 0, 381.33, 2);
-    expectRect(grip(g, "East").rects[0], 1142, 269.33, 2, 269.33);
+    expectRect(grip(g, "North").rects[0], 457.6, 0, 228.8, 2);
+    expectRect(grip(g, "East").rects[0], 1142, 323.2, 2, 161.6);
   });
 
   it("top-left quarter: only South, East and SouthEast", () => {

@@ -7,6 +7,7 @@
 //! them to Tauri and the engine.
 
 pub mod autostart;
+pub mod edge_band;
 pub mod exit;
 pub mod move_handle;
 pub mod nvidia;

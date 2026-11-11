@@ -168,6 +168,38 @@ mod gtk_watcher {
             .collect()
     }
 
+    /// The edge-band answer for one event (chapter 30 §7.19), with the
+    /// debug line the first time each kind is stopped.
+    fn band_stops(win: &gtk::ApplicationWindow, kind: crate::edge_band::Kind, root: (f64, f64), logged: &Cell<u8>) -> bool {
+        use crate::edge_band::{band, stops, Kind, Window};
+        let Some(w) = win.window() else { return false };
+        // On Wayland the top-level's origin is (0, 0); elsewhere this turns
+        // root coordinates into the top-level's own, as tao does.
+        let (left, top) = w.position();
+        let (x, y) = (root.0 - left as f64, root.1 - top as f64);
+        let state = Window {
+            width: w.width(),
+            height: w.height(),
+            scale: w.scale_factor(),
+            decorated: win.is_decorated(),
+            resizable: win.is_resizable(),
+            maximized: win.is_maximized(),
+        };
+        let stop = stops(&state, kind, x, y);
+        if stop {
+            let (bit, name) = match kind {
+                Kind::Motion => (1, "motion"),
+                Kind::Press(_) => (2, "press"),
+                _ => (4, "touch"),
+            };
+            if logged.get() & bit == 0 {
+                logged.set(logged.get() | bit);
+                log::debug!("edge band: stopped {name} at {},{} (band {})", x.trunc(), y.trunc(), band(state.scale));
+            }
+        }
+        stop
+    }
+
     pub fn connect(window: &gtk::ApplicationWindow, state: TiledState, app: AppHandle, areas: crate::work_areas::WorkAreasFile) {
         let start = window.window().map(|w| from_state(w.state())).unwrap_or_default();
         state.update(start);
@@ -222,19 +254,39 @@ mod gtk_watcher {
                 g.filter.borrow_mut().drop_configure((w as i32, h as i32))
             });
         }
-        // The windowing layer (tao) sets its own resize cursor on the
-        // top-level within 5 px of each edge of an undecorated window, and the
-        // page's cursor-less mixer inherits it there: a second, outward-pointing
-        // cursor on the mixer's outer pixels. Only the page's grips have resize
-        // cursors (chapter 50 §2), so it is cleared after every such motion.
-        window.connect_motion_notify_event(|win, _| {
-            if let Some(w) = win.window() {
-                if w.cursor().is_some() {
-                    w.set_cursor(None);
+        // Chapter 30 §7.19: tao's own resize band is switched off. These are
+        // connected before tao wires the window up, so they run first.
+        {
+            use crate::edge_band::Kind;
+            let logged = Rc::new(Cell::new(0u8));
+            let l = logged.clone();
+            window.connect_motion_notify_event(move |win, event| {
+                if band_stops(win, Kind::Motion, event.root(), &l) {
+                    if let Some(w) = win.window() {
+                        if w.cursor().is_some() {
+                            w.set_cursor(None);
+                        }
+                    }
+                    return Propagation::Stop;
                 }
-            }
-            Propagation::Proceed
-        });
+                Propagation::Proceed
+            });
+            let l = logged.clone();
+            window.connect_button_press_event(move |win, event| {
+                if band_stops(win, Kind::Press(event.button()), event.root(), &l) {
+                    return Propagation::Stop;
+                }
+                Propagation::Proceed
+            });
+            window.connect_touch_event(move |win, event| {
+                let kind = if event.event_type() == gtk::gdk::EventType::TouchBegin { Kind::TouchBegin } else { Kind::OtherTouch };
+                match event.root_coords() {
+                    Some(root) if band_stops(win, kind, root, &logged) => Propagation::Stop,
+                    _ => Propagation::Proceed,
+                }
+            });
+            log::debug!("edge band: own handlers connected before tao");
+        }
         window.connect_window_state_event(move |win, event| {
             let s = event.new_window_state();
             let actions = g.holder.borrow_mut().on(geo::Event::State {
