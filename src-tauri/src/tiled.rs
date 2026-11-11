@@ -115,12 +115,18 @@ mod gtk_watcher {
         }
     }
 
-    /// The size of the monitor the top-level is on, in logical px.
-    fn monitor_size(win: &gtk::ApplicationWindow) -> Option<(i32, i32)> {
-        let gdk_window = win.window()?;
-        let monitor = gdk_window.display().monitor_at_window(&gdk_window)?;
-        let g = monitor.geometry();
-        Some((g.width(), g.height()))
+    /// The sizes of every monitor of the display, in logical px. Every one:
+    /// on Wayland GDK cannot tell which monitor the window is on (its
+    /// margin can enter a neighbouring output), chapter 30 §7.18 item 3.
+    fn monitor_sizes(win: &gtk::ApplicationWindow) -> Vec<(i32, i32)> {
+        let display = WidgetExt::display(win);
+        (0..display.n_monitors())
+            .filter_map(|i| display.monitor(i))
+            .map(|m| {
+                let g = m.geometry();
+                (g.width(), g.height())
+            })
+            .collect()
     }
 
     pub fn connect(window: &gtk::ApplicationWindow, state: TiledState, app: AppHandle) {
@@ -154,7 +160,7 @@ mod gtk_watcher {
             // Runs after GTK's own allocation, which resets the shadow width.
             let (holder, last) = (holder.clone(), last.clone());
             window.connect_size_allocate(move |win, alloc| {
-                let event = geo::Event::Allocate { window: (alloc.width(), alloc.height()), monitor: monitor_size(win) };
+                let event = geo::Event::Allocate { window: (alloc.width(), alloc.height()), monitors: monitor_sizes(win) };
                 let actions = holder.borrow_mut().on(event);
                 carry_out(win, actions, &last);
             });

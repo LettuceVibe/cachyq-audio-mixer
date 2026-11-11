@@ -10,6 +10,9 @@ use crate::tiled::Tiled;
 
 /// The outer margin on an edge that is not tiled, in logical px (chapter 50 §2).
 pub const MARGIN: i32 = 2;
+/// A mixer within this many px of a monitor's size, in both dimensions,
+/// is maximised (chapter 30 §7.18 item 3, owner decision 2026-11-10).
+pub const SNAP_TO_MAXIMISE_PX: i32 = 15;
 /// The window's default size, margin included (chapter 30 §7.10).
 pub const DEFAULT_SIZE: (i32, i32) = (800, 420);
 
@@ -30,13 +33,14 @@ pub fn margins(maximized: bool, tiled: Tiled) -> Margins {
 }
 
 /// What happened to the top-level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// The top-level's GDK window exists now.
     Realize,
-    /// A size allocation: the window's size (margin included) and the size
-    /// of the monitor it is on, both in logical px (`None`: not known).
-    Allocate { window: (i32, i32), monitor: Option<(i32, i32)> },
+    /// A size allocation: the window's size (margin included) and the sizes
+    /// of every monitor of the display, all in logical px. Every monitor,
+    /// because on Wayland GDK cannot tell which one the window is on.
+    Allocate { window: (i32, i32), monitors: Vec<(i32, i32)> },
     /// A window state: the maximised bit and the four tiled flags.
     State { maximized: bool, tiled: Tiled },
 }
@@ -52,19 +56,25 @@ pub enum Action {
     Maximize,
 }
 
+/// The guard after a restore: until the default size has been allocated
+/// every allocation is skipped (GTK still allocates old sizes before the
+/// compositor applies the restore); after that, the next allocation of
+/// another size ends it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Guard {
+    #[default]
+    Off,
+    AwaitingDefault,
+    AtDefault,
+}
+
 /// The holder. Starts not maximised, nothing tiled.
 #[derive(Debug, Default)]
 pub struct Holder {
     maximized: bool,
     tiled: Tiled,
-    /// Item 2's set-size was made and no allocation of another size than
-    /// the default or the last maximised one has come since: item 3 is
-    /// skipped (the guard).
-    guard: bool,
-    /// The window size of the last allocation seen while maximised. GTK can
-    /// still allocate it once or twice after leaving maximise, before the
-    /// compositor applies the restore (owner's test, 2026-11-10).
-    maximized_size: Option<(i32, i32)>,
+    /// The guard after item 2's set-size: item 3 is skipped.
+    guard: Guard,
 }
 
 impl Holder {
@@ -89,12 +99,12 @@ impl Holder {
                 out.push(Action::SetShadow(self.margins()));
                 if left_maximise {
                     out.push(Action::SetSize(DEFAULT_SIZE.0, DEFAULT_SIZE.1));
-                    self.guard = true;
+                    self.guard = Guard::AwaitingDefault;
                 }
             }
-            Event::Allocate { window, monitor } => {
+            Event::Allocate { window, monitors } => {
                 out.push(Action::SetShadow(self.margins()));
-                if self.full_monitor(window, monitor) {
+                if self.full_monitor(window, &monitors) {
                     out.push(Action::Maximize);
                 }
             }
@@ -103,21 +113,30 @@ impl Holder {
     }
 
     /// Item 3, with the guard after a restore.
-    fn full_monitor(&mut self, window: (i32, i32), monitor: Option<(i32, i32)>) -> bool {
+    fn full_monitor(&mut self, window: (i32, i32), monitors: &[(i32, i32)]) -> bool {
         if self.maximized {
-            self.maximized_size = Some(window);
             return false;
         }
-        if self.guard {
-            if window == DEFAULT_SIZE || Some(window) == self.maximized_size {
+        match self.guard {
+            Guard::Off => {}
+            Guard::AwaitingDefault => {
+                if window == DEFAULT_SIZE {
+                    self.guard = Guard::AtDefault;
+                }
                 return false;
             }
-            self.guard = false;
+            Guard::AtDefault => {
+                if window == DEFAULT_SIZE {
+                    return false;
+                }
+                self.guard = Guard::Off;
+            }
         }
-        let Some((mw, mh)) = monitor else { return false };
         let m = self.margins();
         let mixer = (window.0 - m.left - m.right, window.1 - m.top - m.bottom);
-        mixer.0 >= mw && mixer.1 >= mh
+        monitors
+            .iter()
+            .any(|&(mw, mh)| (mixer.0 - mw).abs() <= SNAP_TO_MAXIMISE_PX && (mixer.1 - mh).abs() <= SNAP_TO_MAXIMISE_PX)
     }
 }
 
@@ -169,22 +188,22 @@ mod tests {
     #[test]
     fn p24b_one_shadow_set_after_every_event() {
         let left = t(false, false, false, true);
-        let mon = Some((1920, 1080));
+        let mon = vec![(1920, 1080)];
         let events = [
             Event::Realize,
-            Event::Allocate { window: (800, 420), monitor: mon },
-            Event::Allocate { window: (800, 420), monitor: mon },
+            Event::Allocate { window: (800, 420), monitors: mon.clone() },
+            Event::Allocate { window: (800, 420), monitors: mon.clone() },
             Event::State { maximized: false, tiled: left },
-            Event::Allocate { window: (798, 420), monitor: mon },
+            Event::Allocate { window: (798, 420), monitors: mon.clone() },
             Event::State { maximized: true, tiled: left },
-            Event::Allocate { window: (1920, 1080), monitor: mon },
+            Event::Allocate { window: (1920, 1080), monitors: mon.clone() },
             Event::State { maximized: false, tiled: NONE },
-            Event::Allocate { window: (800, 420), monitor: mon },
+            Event::Allocate { window: (800, 420), monitors: mon.clone() },
         ];
         let mut h = Holder::new();
         let mut all = Vec::new();
         for e in events {
-            let out = h.on(e);
+            let out = h.on(e.clone());
             assert_eq!(shadows(&out).len(), 1, "exactly one shadow set after {e:?}");
             all.extend(shadows(&out));
         }
@@ -233,8 +252,8 @@ mod tests {
         assert_eq!(per_event[5], [(800, 420)]);
     }
 
-    fn maximises(h: &mut Holder, window: (i32, i32), monitor: (i32, i32)) -> bool {
-        let out = h.on(Event::Allocate { window, monitor: Some(monitor) });
+    fn maximises(h: &mut Holder, window: (i32, i32), monitors: &[(i32, i32)]) -> bool {
+        let out = h.on(Event::Allocate { window, monitors: monitors.to_vec() });
         assert!(sizes(&out).is_empty(), "no set-size from an allocation");
         out.contains(&Action::Maximize)
     }
@@ -248,46 +267,52 @@ mod tests {
     }
 
     #[test]
-    fn p26_a_full_monitor_mixer_maximises() {
-        let mon = (1920, 1080);
+    fn p26_a_mixer_within_15_px_of_a_monitor_maximises() {
+        let one = [(1920, 1080)];
         let lr = t(false, true, false, true);
         let all = t(true, true, true, true);
-        assert!(maximises(&mut holder(false, NONE), (1924, 1084), mon), "equal");
-        assert!(!maximises(&mut holder(false, NONE), (1923, 1084), mon), "one short in width");
-        assert!(!maximises(&mut holder(false, NONE), (1924, 1083), mon), "one short in height");
-        assert!(maximises(&mut holder(false, NONE), (2000, 1200), mon));
-        assert!(maximises(&mut holder(false, lr), (1920, 1084), mon), "left and right tiled");
-        assert!(maximises(&mut holder(false, all), (1920, 1080), mon), "all four tiled");
-        assert!(!maximises(&mut holder(false, all), (1919, 1080), mon));
-        assert!(!maximises(&mut holder(true, NONE), (1920, 1080), mon), "already maximised");
+        let fresh = |w, m: &[(i32, i32)]| maximises(&mut holder(false, NONE), w, m);
+        assert!(fresh((1924, 1084), &one), "(a) equal");
+        assert!(fresh((1909, 1069), &one), "(b) 15 short in both");
+        assert!(!fresh((1908, 1084), &one), "(c) 16 short in width");
+        assert!(fresh((1939, 1099), &one), "(d) 15 over in both");
+        assert!(!fresh((1940, 1084), &one), "(e) 16 over in width");
+        assert!(maximises(&mut holder(false, lr), (1920, 1084), &one), "(f) left and right tiled");
+        assert!(maximises(&mut holder(false, all), (1920, 1080), &one), "(g) all four tiled");
+        assert!(!maximises(&mut holder(true, NONE), (1920, 1080), &one), "(h) already maximised");
+        assert!(!fresh((1924, 1084), &[]), "(i) no monitor");
+        let owner = [(1707, 960), (1920, 1080), (1200, 675)];
+        assert!(!fresh((1711, 943), &owner), "(j) the owner's case");
+        assert!(fresh((1204, 679), &owner), "(k) a monitor of that size");
+        assert!(!fresh((800, 420), &[(640, 360)]), "(l) far over a small monitor");
+        assert!(fresh((800, 420), &[(796, 416)]), "(m)");
 
-        // A small monitor: the guard after item 2's own set-size.
-        let small = (640, 360);
+        // The restore guard waits for the default size.
         let mut h = Holder::new();
         h.on(Event::State { maximized: true, tiled: NONE });
-        let out = h.on(Event::State { maximized: false, tiled: NONE });
-        assert_eq!(sizes(&out), [(800, 420)]);
-        assert!(!maximises(&mut h, (800, 420), small), "guarded");
-        assert!(!maximises(&mut h, (800, 420), small), "still guarded");
-        assert!(maximises(&mut h, (806, 420), small), "the guard ends when the size differs");
-        assert!(maximises(&mut holder(false, NONE), (800, 420), small), "a fresh holder has no guard");
-
-        // The old maximised size allocated again after the restore (found in
-        // the owner's test, 2026-11-10).
-        let mut h = Holder::new();
-        h.on(Event::State { maximized: true, tiled: NONE });
-        assert!(!maximises(&mut h, (1924, 1084), mon), "while maximised");
+        assert!(!maximises(&mut h, (1924, 1084), &one), "(2) while maximised");
         assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
-        assert!(!maximises(&mut h, (1924, 1084), mon), "the stale maximised size is guarded");
-        assert!(!maximises(&mut h, (800, 420), mon));
-        assert!(!maximises(&mut h, (1200, 900), mon), "another size ends the guard");
-        assert!(maximises(&mut h, (1924, 1084), mon), "after the guard the rule applies");
+        assert!(!maximises(&mut h, (1924, 1084), &one), "(4)");
+        assert!(!maximises(&mut h, (1711, 943), &one), "(5)");
+        assert!(!maximises(&mut h, (1924, 1084), &one), "(6)");
+        assert!(!maximises(&mut h, (800, 420), &one), "(7)");
+        assert!(!maximises(&mut h, (800, 420), &one), "(8)");
+        assert!(maximises(&mut h, (1924, 1084), &one), "(9) the guard has ended");
+
+        // On a small monitor.
+        let small = [(796, 416)];
+        let mut h = Holder::new();
+        h.on(Event::State { maximized: true, tiled: NONE });
+        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
+        assert!(!maximises(&mut h, (800, 420), &small));
+        assert!(!maximises(&mut h, (800, 420), &small));
+        assert!(maximises(&mut h, (802, 422), &small), "a different size ends the guard");
     }
 
     #[test]
     fn an_unknown_monitor_never_maximises() {
         let mut h = Holder::new();
-        let out = h.on(Event::Allocate { window: (5000, 5000), monitor: None });
+        let out = h.on(Event::Allocate { window: (5000, 5000), monitors: vec![] });
         assert!(!out.contains(&Action::Maximize));
     }
 }

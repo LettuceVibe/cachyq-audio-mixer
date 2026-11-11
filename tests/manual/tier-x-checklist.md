@@ -405,6 +405,14 @@ available), not maximised:
     7f24914), not at the size it had before, and stays restored. The log
     shows one `window restored: set size 800x420` per restore and no `window as large as its monitor:
     maximising` after it.
+13. **Near full size maximises** (owner decision, 2026-11-10; spec 9c8a98b).
+    Resize the window by its grips until every edge of the mixer is within
+    about 15 px of the screen's edges, and let go. Look for: it maximises
+    (one `window as large as its monitor: maximising`) and stays maximised;
+    a window clearly smaller (more than 15 px short in width or height) does
+    not. Then drag the maximised window by its top bar: it comes back at
+    800 × 420 and stays restored, also on the third and later tries. Do it
+    on each monitor.
 
 10. **The window move with the pointer in motion.** Run the app from a
     terminal with `RUST_LOG=debug` (the Flatpak:
