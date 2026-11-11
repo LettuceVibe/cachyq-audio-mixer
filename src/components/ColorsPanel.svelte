@@ -346,7 +346,7 @@
             <div class="swatches">
               {#each SWATCHES.main as s (s.t)}{@render swatch(s.t, s.label)}{/each}
             </div>
-            <label class="dimrow" title="Dim the main app colors: the borders, glows, dividers and title bar">
+            <label class="dimrow">
               <span class="dimlabel">DIM</span>
               <input type="range" min="0" max="100" step="1" value={Math.round((prefs.theme.mainDim ?? 0) * 100)} oninput={(e) => prefs.setMainDim(Number(e.currentTarget.value) / 100)} />
               <span class="dimvalue">{Math.round((prefs.theme.mainDim ?? 0) * 100)}%</span>

@@ -124,7 +124,8 @@
     {#if hover !== null}
       <b>LIGHT {hover + 1}</b> · {dbOf(hover).toFixed(1)} dB · {colors[hover]}
     {:else}
-      Drag to paint · Shift-drag: gradient Bottom→Top · Alt-click: pick a color
+      <!-- Empty at rest (owner decision, 2026-11-11); the space keeps the line's height. -->
+      &nbsp;
     {/if}
   </div>
 </div>
