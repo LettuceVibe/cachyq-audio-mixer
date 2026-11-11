@@ -64,7 +64,7 @@
     max-width: calc(100% - 16px);
     padding: 12px;
     background: var(--bg-2);
-    border: 1px solid var(--border-1);
+    border: 1px solid var(--edge);
     border-radius: 6px;
     box-shadow:
       inset 0 1px 0 var(--hl-top),

@@ -347,13 +347,28 @@
     position: relative;
   }
   .grouplabel {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
     font-size: 11px;
     font-weight: 600;
-    letter-spacing: 0.08em;
+    letter-spacing: 0.24em;
     text-transform: uppercase;
-    color: var(--text-2);
+    white-space: nowrap;
+    color: var(--neon);
     padding-left: 2px;
     cursor: grab;
+  }
+  /* The rule after the label, to the group's right edge (chapter 50 §3.1;
+     chapter 60 §7.9): decorative, it takes no press and no width of its own. */
+  .grouplabel::after {
+    content: "";
+    flex: 1 1 0;
+    min-width: 0;
+    height: 1px;
+    background: var(--rule);
+    pointer-events: none;
   }
   .grouplabel:hover {
     color: var(--text-1);

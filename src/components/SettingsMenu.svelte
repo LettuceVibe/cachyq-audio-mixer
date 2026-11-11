@@ -89,7 +89,8 @@
   .gear {
     width: 28px;
     height: 24px;
-    color: var(--text-2);
+    border-radius: 2px;
+    color: var(--icon);
   }
   .grow {
     flex: 1 1 auto;

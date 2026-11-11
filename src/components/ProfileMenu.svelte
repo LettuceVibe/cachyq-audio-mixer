@@ -172,24 +172,24 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    height: 24px;
-    max-width: 280px;
+    height: 22px;
     padding: 0 8px;
-    background: var(--bg-3);
-    border: 1px solid var(--border-0);
-    border-radius: 2px;
+    background: var(--bg-1);
+    border: 1px solid var(--edge);
+    border-radius: 4px;
     box-shadow: inset 0 1px 0 var(--hl-top);
     font-size: 12px;
-    color: var(--text-1);
+    color: var(--icon);
   }
   .chip:hover {
     background: var(--bg-4);
   }
   .chip svg {
     flex: none;
-    color: var(--text-3);
+    color: var(--neon);
   }
   .chip .pname {
+    max-width: 140px;
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;

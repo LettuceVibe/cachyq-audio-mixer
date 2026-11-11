@@ -125,9 +125,9 @@
     min-width: var(--input-col-w);
     padding: 8px;
     background: var(--bg-2);
-    border: 1px solid var(--border-0);
-    border-radius: 4px;
-    box-shadow: inset 0 1px 0 var(--hl-top);
+    border: 1px solid var(--edge);
+    border-radius: 5px;
+    box-shadow: inset 0 1px 0 var(--hl-top), 0 0 5px color-mix(in srgb, var(--edge) 35%, transparent);
     container-type: inline-size;
     contain: layout style;
     position: relative;

@@ -27,22 +27,30 @@
 }
 
 :root {
-  /* Surfaces, darkest first. */
-  --bg-0: #0a0b0d;
-  --bg-1: #121317;
-  --bg-2: #17181d;
-  --bg-3: #1e2026;
-  --bg-4: #262932;
-  --border-0: #26282f;
-  --border-1: #34373f;
-  --hl-top: rgba(255, 255, 255, 0.05);
+  /* The Night skyline look (chapter 50 §1.1, §1.8; owner decision
+     2026-11-11). Surfaces, darkest first. */
+  --bg-0: #020504;
+  --bg-1: #020604;
+  --bg-2: #040b08;
+  --bg-3: #020604;
+  --bg-4: #0a1f17;
+  --border-0: #081c15;
+  --border-1: #0f4d36;
+  --hl-top: rgba(142, 225, 189, 0.05);
   /* Text. Plain hex: the colours panel parses some of these by script. */
-  --text-1: #e8eaed;
-  --text-2: #9ba1ab;
-  --text-3: #5c616b;
-  --accent: #ffb020;
-  --accent-hot: #ffc554;
-  --accent-glow: rgba(255, 176, 32, 0.14);
+  --text-1: #effaf5;
+  --text-2: #b7d6c9;
+  --text-3: #6a9382;
+  --accent: #8ee1bd;
+  --accent-hot: #b9eed6;
+  --accent-glow: rgba(142, 225, 189, 0.14);
+  /* The neon core and its glow, the cards' edge, the top bar's ink and the
+     rule after a group label. */
+  --neon: #8ee1bd;
+  --neon-glow: #0a9458;
+  --edge: #135c41;
+  --icon: #effaf5;
+  --rule: #0b2a1e;
   --note-playing: #2bd96a;
   --meter-peak: rgba(255, 255, 255, 0.85);
   --mute: #e5484d;
@@ -54,7 +62,7 @@
   --look-lit: #00ba69;
   --look-pointer: #b4b4b4;
 
-  --scrim: rgba(10, 11, 13, 0.7);
+  --scrim: rgba(2, 5, 4, 0.7);
   --float-shadow: 0 8px 24px rgba(0, 0, 0, 0.6);
   --track-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
 
