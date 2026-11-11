@@ -73,6 +73,9 @@
   /* The stock column look (chapter 50 §1.1, §1.7; owner decision 2026-11-10):
      the fallback of the knob ring and every lit look button, and the stock
      knob pointer. `--accent`, `--mute` and `--solo` keep their other roles. */
+  /* The share of brightness the DIM control leaves (1 = not dimmed): lit
+     buttons, knobs and meters are drawn through it (chapter 50 §6.5). */
+  --dim-factor: 1;
   --look-lit: #00ba69;
   --look-pointer: #b4b4b4;
 

@@ -156,6 +156,10 @@
     color: var(--lit);
     border-color: var(--lit);
   }
+  /* The DIM control darkens every lit button (chapter 50 §6.5). */
+  .mute.lit {
+    filter: brightness(var(--dim-factor, 1));
+  }
   .mute.rowbtn {
     flex: none;
     width: var(--row-btn-w);

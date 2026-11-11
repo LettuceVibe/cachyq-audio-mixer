@@ -237,6 +237,12 @@
   .solo.lit {
     --lit: var(--btn-solo, var(--look-lit));
   }
+  /* The DIM control darkens every lit button (chapter 50 §6.5). */
+  .route.lit,
+  .mute.lit,
+  .solo.lit {
+    filter: brightness(var(--dim-factor, 1));
+  }
 
   /* Mini rows (chapter 50 §3.4): the row tab on top, the row body under it.
      No top padding, so the tab hangs from the card's edge; set with a selector

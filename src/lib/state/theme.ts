@@ -10,7 +10,7 @@
  *  ask for `ledColors(meterKey)`, which finds the column through
  *  `setMeterColumns` (meter keys carry ids, column colours are keyed by name).
  */
-import { MAIN_TOKENS, mainTokens } from "../utils/mainColor";
+import { MAIN_TOKENS, dimFactor, mainTokens } from "../utils/mainColor";
 import type { Theme } from "../types";
 import { ensurePalette, withAlpha } from "../utils/led";
 import { LOOK_VARS, lookVars } from "../utils/looks";
@@ -108,6 +108,10 @@ export function applyTheme(theme: Theme): void {
     }
     // The MAIN APP colour: every token it gives goes on the root; unset, they
     // come off and the stylesheet's stock values apply (chapter 50 §1.9).
+    // The DIM control: one factor for every piece with a colour of its own.
+    const f = dimFactor(theme.mainDim);
+    if (f < 1) style.setProperty("--dim-factor", String(Math.round(f * 1000) / 1000));
+    else style.removeProperty("--dim-factor");
     const main = theme.mainColor || (theme.mainDim ?? 0) > 0 ? mainTokens(theme.mainColor, theme.mainDim ?? 0) : null;
     for (const name of Object.keys(MAIN_TOKENS)) {
       if (main) style.setProperty(name, main[name]!);

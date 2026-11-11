@@ -307,6 +307,14 @@
       </button>
     </header>
 
+    <!-- One dim for every colour the panel sets, on every tab: the lit
+         buttons, the knobs, the meters and the main app look together. -->
+    <label class="dimrow">
+      <span class="dimlabel">DIM</span>
+      <input type="range" min="0" max="100" step="1" value={Math.round((prefs.theme.mainDim ?? 0) * 100)} oninput={(e) => prefs.setMainDim(Number(e.currentTarget.value) / 100)} />
+      <span class="dimvalue">{Math.round((prefs.theme.mainDim ?? 0) * 100)}%</span>
+    </label>
+
     {#if tab === "buttons"}
       <section>
         <div class="sechead">
@@ -346,11 +354,6 @@
             <div class="swatches">
               {#each SWATCHES.main as s (s.t)}{@render swatch(s.t, s.label)}{/each}
             </div>
-            <label class="dimrow">
-              <span class="dimlabel">DIM</span>
-              <input type="range" min="0" max="100" step="1" value={Math.round((prefs.theme.mainDim ?? 0) * 100)} oninput={(e) => prefs.setMainDim(Number(e.currentTarget.value) / 100)} />
-              <span class="dimvalue">{Math.round((prefs.theme.mainDim ?? 0) * 100)}%</span>
-            </label>
             <div class="demo"><MainAppPreview color={current} dim={prefs.theme.mainDim ?? 0} /></div>
           </div>
         </div>
@@ -413,6 +416,7 @@
 <style>
   .dimrow {
     display: flex;
+    margin: 0 12px 8px;
     align-items: center;
     gap: 8px;
     font-family: var(--mono);

@@ -133,6 +133,12 @@
   .plate.dyn.on {
     --lit: var(--btn-dyn, var(--look-lit));
   }
+  /* The DIM control darkens every lit button (chapter 50 §6.5). */
+  .colortab.on,
+  .plate.eq.on,
+  .plate.dyn.on {
+    filter: brightness(var(--dim-factor, 1));
+  }
   .plate:hover:not(.on) {
     background: var(--bg-4);
     color: var(--text-2);

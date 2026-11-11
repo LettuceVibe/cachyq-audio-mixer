@@ -128,6 +128,7 @@
     min-height: var(--fader-h);
   }
   .vmeter canvas {
+    filter: brightness(var(--dim-factor, 1));
     position: absolute;
     left: 0;
     top: 0;
@@ -137,6 +138,7 @@
     display: block;
   }
   .hmeter {
+    filter: brightness(var(--dim-factor, 1));
     display: block;
     width: 100%;
     height: 7px;
