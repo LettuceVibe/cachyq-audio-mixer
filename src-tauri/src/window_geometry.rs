@@ -93,6 +93,10 @@ pub struct Holder {
     armed: bool,
     /// Work areas learned while maximised, most recent first.
     learned: Vec<(i32, i32)>,
+    /// Item 3 asked to maximise and the maximised size has not settled yet:
+    /// leaving maximise now means the compositor refused it (e.g. during an
+    /// interactive resize), not a restore (owner's test, 2026-11-11).
+    own_pending: bool,
 }
 
 impl Holder {
@@ -122,13 +126,17 @@ impl Holder {
             Event::Realize => out.push(Action::SetShadow(self.margins())),
             Event::State { maximized, tiled } => {
                 let left_maximise = self.maximized && !maximized;
+                let refused = left_maximise && std::mem::take(&mut self.own_pending);
+                if refused {
+                    log::debug!("window maximise refused by the compositor: size kept, trying again once it settles");
+                }
                 self.maximized = maximized;
                 self.tiled = tiled;
                 if maximized && std::mem::take(&mut self.armed) {
                     out.push(Action::CancelSettle);
                 }
                 out.push(Action::SetShadow(self.margins()));
-                if left_maximise {
+                if left_maximise && !refused {
                     out.push(Action::SetSize(DEFAULT_SIZE.0, DEFAULT_SIZE.1));
                     self.guard = Guard::AwaitingDefault;
                 }
@@ -147,6 +155,7 @@ impl Holder {
                     return out;
                 }
                 if self.maximized {
+                    self.own_pending = false;
                     // Margins are 0: the window is the work area.
                     if let Some(size) = self.size {
                         if crate::work_areas::learn(&mut self.learned, size) {
@@ -154,6 +163,7 @@ impl Holder {
                         }
                     }
                 } else if self.full_monitor(&monitors) {
+                    self.own_pending = true;
                     out.push(Action::Maximize);
                 }
             }
@@ -550,6 +560,36 @@ mod tests {
         assert!(!fresh(vec![(1707, 938), (1707, 900)], (1707, 900), &dp2));
         // (ab) the owner's earlier case.
         assert!(fresh(l(), (1707, 939), &dp2));
+    }
+
+    #[test]
+    fn p26_a_refused_maximise_is_not_a_restore() {
+        let one = [(1920, 1080)];
+        // (ac) refused before its size settled: no set-size, no guard.
+        let mut h = Holder::new();
+        alloc(&mut h, (1924, 1084));
+        assert!(settled(&mut h, &one));
+        h.on(Event::State { maximized: true, tiled: NONE });
+        let out = h.on(Event::State { maximized: false, tiled: NONE });
+        assert!(sizes(&out).is_empty(), "refused: no set-size");
+        assert!(alloc(&mut h, (1910, 1070)));
+        assert!(settled(&mut h, &one), "tries again; no guard");
+
+        // (ad) settled while maximised: a real maximise, restored as usual.
+        let mut h = Holder::new();
+        alloc(&mut h, (1924, 1084));
+        assert!(settled(&mut h, &one));
+        h.on(Event::State { maximized: true, tiled: NONE });
+        alloc(&mut h, (1920, 1080));
+        h.on(Event::Settled { monitors: one.to_vec() });
+        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
+        alloc(&mut h, (1924, 1084));
+        assert!(!settled(&mut h, &one), "the guard is on");
+
+        // (ae) not ours (the button): restored at once.
+        let mut h = Holder::new();
+        h.on(Event::State { maximized: true, tiled: NONE });
+        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
     }
 
     #[test]
