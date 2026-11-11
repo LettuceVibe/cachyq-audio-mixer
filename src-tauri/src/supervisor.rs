@@ -1,5 +1,6 @@
-//! Keeping an engine running: the start retries (chapter 30 §7.13) and the
-//! reconnect after a running engine is lost (§7.14).
+//! Keeping an engine running: the start retries (chapter 30 §7.13), the
+//! reconnect after a running engine is lost (§7.14), and the restart after a
+//! stuck engine (§7.17).
 //!
 //! A plain state machine over a millisecond clock, so it can be tested with a
 //! fake one. The shell feeds it events and the clock, and carries out the
@@ -26,6 +27,11 @@ const LONG_PAUSE_MS: u64 = 15_000;
 const SHORT_PAUSES_FOR_MS: u64 = 30_000;
 /// A reconnect attempt with no snapshot this long after its spawn has failed.
 const ATTEMPT_TIMEOUT_MS: u64 = 15_000;
+/// An engine told to shut down that has not ended this long after is stuck.
+pub const STUCK_AFTER_MS: u64 = 5_000;
+/// In the reconnect phase a stuck engine restarts the application only once
+/// the process has run this long.
+pub const RECONNECT_RESTART_AFTER_MS: u64 = 60_000;
 
 /// Something the shell must do now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +50,15 @@ pub enum Action {
     MetersEnabled(bool),
     /// Leave through the normal exit path.
     Exit,
+    /// Log the current engine's start step (a start retry, or an attempt
+    /// judged failed).
+    LogStep,
+    /// The engine told to shut down is stuck: log its step and re-execute
+    /// the application in place with the restart marker.
+    Restart,
+    /// The engine is stuck in a process started with the marker, before its
+    /// first snapshot: log its step and leave through the normal exit path.
+    StuckExit,
 }
 
 /// Where the shell stands with its engines.
@@ -64,8 +79,9 @@ enum Phase {
 enum Engine {
     /// Running and taking commands.
     Live { spawned_ms: u64 },
-    /// Told to shut down; its queue has not closed yet.
-    Stopping,
+    /// Told to shut down at `since_ms`; its queue has not closed yet.
+    /// `judged` once the 5 s stuck rule has been applied to it.
+    Stopping { since_ms: u64, judged: bool },
     /// Its queue closed at this moment.
     Ended { at_ms: u64 },
 }
@@ -80,6 +96,10 @@ pub struct Supervisor {
     /// A replacement is due: spawned once the current engine has ended and
     /// both this moment and the end plus 800 ms have passed.
     spawn_not_before: Option<u64>,
+    /// Started with the restart marker (chapter 30 §7.17).
+    marked: bool,
+    /// A snapshot has arrived at some time in this process.
+    had_snapshot: bool,
 }
 
 impl Supervisor {
@@ -92,7 +112,15 @@ impl Supervisor {
             retry: 0,
             engine: Engine::Live { spawned_ms: launch_ms },
             spawn_not_before: None,
+            marked: false,
+            had_snapshot: false,
         }
+    }
+
+    /// Whether this process was started with the restart marker.
+    pub fn with_marker(mut self, marked: bool) -> Self {
+        self.marked = marked;
+        self
     }
 
     /// The current engine sent a state snapshot.
@@ -102,6 +130,7 @@ impl Supervisor {
         if !matches!(self.engine, Engine::Live { .. }) {
             return Vec::new();
         }
+        self.had_snapshot = true;
         match self.phase {
             Phase::Starting | Phase::Reconnecting { .. } => self.phase = Phase::Running,
             Phase::Running | Phase::Leaving => {}
@@ -128,7 +157,7 @@ impl Supervisor {
             Phase::Reconnecting { loss_ms } => {
                 // The attempt failed: its stream ended without a snapshot.
                 self.spawn_not_before = Some(now_ms + pause_after(loss_ms, now_ms));
-                Vec::new()
+                vec![Action::LogStep]
             }
         }
     }
@@ -139,6 +168,10 @@ impl Supervisor {
         match self.phase {
             Phase::Leaving | Phase::Running => return out,
             Phase::Starting => {
+                if let Some(stuck) = self.judge_stuck(now_ms) {
+                    out.push(stuck);
+                    return out;
+                }
                 if now_ms >= self.launch_ms + GIVE_UP_MS {
                     self.phase = Phase::Leaving;
                     self.spawn_not_before = None;
@@ -149,15 +182,21 @@ impl Supervisor {
                 if self.retry < START_RETRIES && now_ms >= next_retry_ms {
                     self.retry += 1;
                     out.push(Action::StartRetryNotice { retry: self.retry, of: START_RETRIES });
-                    self.stop_current(&mut out);
+                    out.push(Action::LogStep);
+                    self.stop_current(&mut out, now_ms);
                     // Wait for the queue to close, then the names to free up.
                     self.spawn_not_before = Some(now_ms + NAMES_FREE_MS);
                 }
             }
             Phase::Reconnecting { loss_ms } => {
+                if let Some(stuck) = self.judge_stuck(now_ms) {
+                    out.push(stuck);
+                    return out;
+                }
                 if let Engine::Live { spawned_ms } = self.engine {
                     if now_ms >= spawned_ms + ATTEMPT_TIMEOUT_MS {
-                        self.stop_current(&mut out);
+                        out.push(Action::LogStep);
+                        self.stop_current(&mut out, now_ms);
                         self.spawn_not_before = Some(now_ms + pause_after(loss_ms, now_ms));
                     }
                 }
@@ -167,11 +206,34 @@ impl Supervisor {
         out
     }
 
-    fn stop_current(&mut self, out: &mut Vec<Action>) {
+    fn stop_current(&mut self, out: &mut Vec<Action>, now_ms: u64) {
         if let Engine::Live { .. } = self.engine {
             out.push(Action::ShutdownEngine);
-            self.engine = Engine::Stopping;
+            self.engine = Engine::Stopping { since_ms: now_ms, judged: false };
         }
+    }
+
+    /// The 5 s rule of chapter 30 §7.17, applied once per engine told to shut
+    /// down: `Restart` or `StuckExit` (and the phase becomes `Leaving`), or
+    /// nothing when the engine is not stuck or the restart is not allowed.
+    fn judge_stuck(&mut self, now_ms: u64) -> Option<Action> {
+        let Engine::Stopping { since_ms, judged: false } = self.engine else { return None };
+        if now_ms < since_ms + STUCK_AFTER_MS {
+            return None;
+        }
+        self.engine = Engine::Stopping { since_ms, judged: true };
+        let action = match self.phase {
+            Phase::Starting if self.marked && !self.had_snapshot => Action::StuckExit,
+            Phase::Starting => Action::Restart,
+            Phase::Reconnecting { .. } if now_ms.saturating_sub(self.launch_ms) >= RECONNECT_RESTART_AFTER_MS => {
+                Action::Restart
+            }
+            // Too soon after launch: the reconnect goes on waiting for it.
+            _ => return None,
+        };
+        self.phase = Phase::Leaving;
+        self.spawn_not_before = None;
+        Some(action)
     }
 
     fn spawn_if_due(&mut self, now_ms: u64, out: &mut Vec<Action>) {

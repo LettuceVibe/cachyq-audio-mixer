@@ -14,7 +14,9 @@ use cachyq_shell::nvidia::dmabuf_override;
 use cachyq_shell::prefs::{self, PrefsFile};
 use cachyq_shell::pump::{run_pump, Emitter};
 use cachyq_shell::state_cell::LatestState;
+use cachyq_shell::restart::{self, restart_args, restart_env, wait_for_claim, CLAIM_WAIT};
 use cachyq_shell::supervisor::{forward, Action, CommandSink, Supervisor, START_RETRIES};
+use std::ffi::OsString;
 use cachyq_shell::window_policy::*;
 use cachyq_shell::{ENGINE_NOT_READY, ENGINE_UNAVAILABLE};
 
@@ -122,14 +124,17 @@ fn s02_a_late_snapshot_ends_the_retries() {
 }
 
 #[test]
-fn s03_a_stuck_engine_still_exits_at_75_s() {
+fn s03_a_stuck_engine_restarts_instead_of_waiting_to_75_s() {
+    // Chapter 30 §7.17 (owner decision, 2026-11-10): the first engine never
+    // ends its queue; 5 s after retry 1's shutdown the application restarts.
     let mut sup = Supervisor::new(0, false);
     let mut log = Vec::new();
-    run(&mut sup, 0, 44_900, &mut log, engine_closes(Some(300)));
-    // From retry 3 on the old engine's queue never closes.
-    run(&mut sup, 44_900, 80_000, &mut log, engine_closes(None));
-    assert!(times_of(&log, Action::SpawnEngine).iter().all(|&t| t < 45_000), "retry 4 waits for the queue");
-    assert_eq!(times_of(&log, Action::Exit), [75_000]);
+    run(&mut sup, 0, 80_000, &mut log, engine_closes(None));
+    assert_eq!(times_of(&log, Action::Restart), [20_000]);
+    assert!(times_of(&log, Action::SpawnEngine).is_empty(), "no engine is spawned for retry 1");
+    assert!(times_of(&log, Action::Exit).is_empty(), "not still waiting at 75 s");
+    assert!(times_of(&log, Action::StuckExit).is_empty());
+    assert_eq!(notices(&log).len(), 1, "nothing after the restart");
 }
 
 #[test]
@@ -457,4 +462,152 @@ fn s13_the_pause_decides_when_the_stream_ends_quickly() {
     assert_eq!(times_of(&log, Action::ShutdownEngine)[0], 21_000);
     assert_eq!(spawned[..2], [6_000, 23_000]);
     assert_eq!(times_of(&log, Action::ShutdownEngine)[1], 38_000);
+}
+
+// ---------------------------------------------------------------------------
+// A stuck engine and the start-step log (chapter 30 §7.17, owner decision
+// 2026-11-10)
+// ---------------------------------------------------------------------------
+
+/// The re-execution the shell would make, from the supervisor's `Restart`:
+/// what the fake seam records (S-14).
+fn restart_call(args: &[&str], hidden: bool) -> (Vec<OsString>, Vec<(OsString, OsString)>) {
+    let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+    (restart_args(&args, hidden), restart_env())
+}
+
+#[test]
+fn s14_a_stuck_engine_restarts_the_application_once() {
+    let mut sup = Supervisor::new(0, false);
+    let mut log = Vec::new();
+    run(&mut sup, 0, 30_000, &mut log, engine_closes(None));
+    // At 15 s: the notice, the step line, then the shutdown command.
+    let at15: Vec<Action> = log.iter().filter(|(t, _)| *t == 15_000).map(|(_, a)| *a).collect();
+    assert_eq!(at15, [Action::StartRetryNotice { retry: 1, of: 4 }, Action::LogStep, Action::ShutdownEngine]);
+    // At 20 s, exactly one restart and nothing else; nothing after it.
+    assert_eq!(times_of(&log, Action::Restart), [20_000]);
+    assert_eq!(log.iter().filter(|(t, _)| *t >= 20_000).count(), 1);
+    assert!(times_of(&log, Action::SpawnEngine).is_empty());
+    assert!(times_of(&log, Action::Exit).is_empty());
+
+    // The seam's call: same arguments, the marker set; --minimized added
+    // only for a hidden window, and only once.
+    let (args, env) = restart_call(&[], false);
+    assert!(args.is_empty());
+    assert_eq!(env, [(OsString::from("CACHYQ_RESTARTED"), OsString::from("1"))]);
+    assert_eq!(restart_call(&["--verbose"], true).0, ["--verbose", "--minimized"]);
+    assert_eq!(restart_call(&["--minimized"], true).0, ["--minimized"]);
+    assert_eq!(restart_call(&["--minimized"], false).0, ["--minimized"], "the same arguments");
+}
+
+#[test]
+fn s14_the_same_at_a_later_retry() {
+    // Retries 1 and 2 end in 300 ms; from retry 3 on the engine never ends.
+    let mut sup = Supervisor::new(0, true);
+    let mut log = Vec::new();
+    run(&mut sup, 0, 44_900, &mut log, engine_closes(Some(300)));
+    run(&mut sup, 44_900, 80_000, &mut log, engine_closes(None));
+    assert_eq!(times_of(&log, Action::Restart), [50_000]);
+    assert_eq!(times_of(&log, Action::SpawnEngine), [16_100, 31_100]);
+    assert!(sup.window_hidden(), "the restart adds --minimized from this");
+}
+
+#[test]
+fn s15_a_marked_process_does_not_restart_twice_before_it_has_worked() {
+    let mut sup = Supervisor::new(0, false).with_marker(true);
+    let mut log = Vec::new();
+    run(&mut sup, 0, 80_000, &mut log, engine_closes(None));
+    assert_eq!(times_of(&log, Action::StuckExit), [20_000]);
+    assert!(times_of(&log, Action::Restart).is_empty());
+    assert!(times_of(&log, Action::Exit).is_empty(), "one way out only");
+
+    // Once it has had a snapshot, a stuck reconnect attempt after 60 s
+    // restarts it, marker or not (as S-16).
+    let log = stuck_attempt(true, 70_000);
+    assert_eq!(times_of(&log, Action::Restart).len(), 1);
+}
+
+/// A process connected at 1 s and lost at `loss`, whose first reconnect
+/// attempt sends nothing and then never ends its queue.
+fn stuck_attempt(marked: bool, loss: u64) -> Vec<(u64, Action)> {
+    let mut sup = Supervisor::new(0, false).with_marker(marked);
+    let mut log = Vec::new();
+    run(&mut sup, 0, 1_000, &mut log, |_, _, _| {});
+    for a in sup.on_snapshot(1_000) {
+        log.push((1_000, a));
+    }
+    run(&mut sup, 1_000, loss - STEP, &mut log, |_, _, _| {});
+    for a in sup.on_stream_end(loss) {
+        log.push((loss, a));
+    }
+    run(&mut sup, loss - STEP, loss + 120_000, &mut log, engine_closes(None));
+    log
+}
+
+#[test]
+fn s16_a_stuck_reconnect_attempt_restarts_only_after_60_s() {
+    // Loss at 30 s: attempt at 31 s, judged failed at 46 s, stuck at 51 s,
+    // before 60 s of running: no restart; it waits and spawns nothing more.
+    let early = stuck_attempt(false, 30_000);
+    assert_eq!(times_of(&early, Action::SpawnEngine), [31_000]);
+    assert_eq!(times_of(&early, Action::ShutdownEngine), [46_000]);
+    assert!(times_of(&early, Action::Restart).is_empty());
+    assert!(times_of(&early, Action::Exit).is_empty() && times_of(&early, Action::StuckExit).is_empty());
+
+    // Loss at 50 s: stuck at 71 s, after 60 s: one restart then.
+    let late = stuck_attempt(false, 50_000);
+    assert_eq!(times_of(&late, Action::ShutdownEngine), [66_000]);
+    assert_eq!(times_of(&late, Action::Restart), [71_000]);
+    assert_eq!(times_of(&late, Action::SpawnEngine), [51_000], "nothing spawned after it");
+}
+
+#[test]
+fn s17_one_step_line_per_retry_or_failed_attempt() {
+    // S-01: one line at each retry, just before its shutdown command.
+    let mut sup = Supervisor::new(0, false);
+    let mut log = Vec::new();
+    run(&mut sup, 0, 80_000, &mut log, engine_closes(Some(300)));
+    assert_eq!(times_of(&log, Action::LogStep), [15_000, 30_000, 45_000, 60_000]);
+
+    // S-11: one line per attempt whose stream ended without a snapshot.
+    let (mut sup, _) = connected();
+    let mut log = Vec::new();
+    for a in sup.on_stream_end(5_000) {
+        log.push((5_000, a));
+    }
+    run(&mut sup, 5_000, 40_000, &mut log, |t, sup, log| {
+        if log.last().is_some_and(|(at, a)| *a == Action::SpawnEngine && *at == t - STEP) {
+            for a in sup.on_stream_end(t) {
+                log.push((t, a));
+            }
+        }
+    });
+    let failed: Vec<u64> = times_of(&log, Action::SpawnEngine).iter().map(|t| t + STEP).filter(|t| *t <= 40_000).collect();
+    assert_eq!(times_of(&log, Action::LogStep), failed);
+
+    // S-13: one line at the 15 s mark; the stream's later end adds none.
+    let log = silent_attempts(3_000, 60_000);
+    assert_eq!(times_of(&log, Action::LogStep), times_of(&log, Action::ShutdownEngine));
+}
+
+#[test]
+fn s18_a_marked_process_waits_for_the_old_claim() {
+    // Released after 1 s: the wait ends then, and the rule applies after.
+    let now = Cell::new(Duration::ZERO);
+    let free = wait_for_claim(|| now.get() < Duration::from_secs(1), |d| now.set(now.get() + d));
+    assert!(free);
+    assert_eq!(now.get(), Duration::from_secs(1));
+
+    // Never released: it gives up at 2 s and the rule applies as usual.
+    let mut waited = Duration::ZERO;
+    let free = wait_for_claim(|| true, |d| waited += d);
+    assert!(!free);
+    assert_eq!(waited, CLAIM_WAIT);
+    assert_eq!(CLAIM_WAIT, Duration::from_secs(2));
+
+    // Not held at all: no wait.
+    let mut waited = Duration::ZERO;
+    assert!(wait_for_claim(|| false, |d| waited += d));
+    assert_eq!(waited, Duration::ZERO);
+    assert_eq!(restart::claim_name(), "io.github.LettuceVibe.CachyQ.SingleInstance");
 }

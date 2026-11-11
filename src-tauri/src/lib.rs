@@ -12,6 +12,7 @@ pub mod move_handle;
 pub mod nvidia;
 pub mod prefs;
 pub mod pump;
+pub mod restart;
 pub mod state_cell;
 pub mod supervisor;
 pub mod tiled;
@@ -66,6 +67,15 @@ pub fn run() {
 
     let args: Vec<String> = std::env::args().collect();
     let hidden = wants_minimized(&args);
+
+    // A process the shell re-executed after a stuck engine (chapter 30
+    // §7.17) first waits for the replaced process's single-instance claim to
+    // go (§7.8), then applies the rule as usual.
+    let marked = restart::is_marked(std::env::var_os(restart::marker_name()).as_deref());
+    if marked {
+        let free = restart::wait_for_claim(restart::claim_owned, std::thread::sleep);
+        log::info!("restarted after a stuck engine; the old instance's claim is {}", if free { "gone" } else { "still held after 2 s" });
+    }
 
     // The window-move flag (chapter 30 §7.15): set by the command, read by the
     // Linux press handler.
@@ -141,7 +151,7 @@ pub fn run() {
             connect_move_handler(app, move_handle);
             #[cfg(target_os = "linux")]
             connect_tiled_watcher(app, tiled);
-            let shell = app::start(&handle, PrefsFile::at(config_dir), hidden);
+            let shell = app::start(&handle, PrefsFile::at(config_dir), hidden, marked);
             app.manage(shell.clone());
             shell.apply(&handle, on_start(&args));
             tray::start(shell.clone(), handle.clone());

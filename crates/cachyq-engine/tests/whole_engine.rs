@@ -204,6 +204,53 @@ fn starter_check(s: &AppState) {
     assert_eq!(s.profiles, ["Default"]);
 }
 
+/// E-58: the start-step record, read from another thread every 10 ms from
+/// spawn to shutdown (chapter 20 §1, owner decision 2026-11-10).
+fn start_steps_in_order() {
+    use cachyq_engine::steps::StartStep;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    let e = engine::spawn();
+    let record = e.steps.clone();
+    let done = Arc::new(AtomicBool::new(false));
+    let seen: Arc<Mutex<Vec<(StartStep, Instant)>>> = Arc::default();
+    let reader = {
+        let (record, done, seen) = (record.clone(), done.clone(), seen.clone());
+        thread::spawn(move || {
+            while !done.load(Ordering::Acquire) {
+                let (step, held) = record.read();
+                let entered = Instant::now() - held;
+                let mut v = seen.lock().unwrap();
+                if v.last().map(|(s, _)| *s) != Some(step) {
+                    v.push((step, entered));
+                }
+                drop(v);
+                thread::sleep(Duration::from_millis(10));
+            }
+        })
+    };
+    let started = Instant::now();
+    let _ = wait_for(&e, "the first snapshot", |_| true);
+    assert!(started.elapsed() <= Duration::from_secs(20), "reading the record does not hold the engine");
+    assert!(record.read().0 >= StartStep::FirstSnapshot, "at least the first snapshot once it arrived: {:?}", record.read());
+    eventually("running", || (record.read().0 >= StartStep::Running).then_some(()));
+    let _ = e.cmd_tx.send(EngineCommand::Shutdown);
+    assert_disconnects(&e, Duration::from_secs(5));
+    assert_eq!(record.read().0, StartStep::ShuttingDown, "after the shutdown command");
+    thread::sleep(Duration::from_millis(30));
+    done.store(true, Ordering::Release);
+    reader.join().unwrap();
+    let seen = seen.lock().unwrap().clone();
+    for w in seen.windows(2) {
+        assert!(w[0].0 < w[1].0, "steps never go backwards: {seen:?}");
+        // Entry times come from a millisecond clock: allow its rounding.
+        assert!(w[1].1 + Duration::from_millis(2) >= w[0].1, "entry times in order: {seen:?}");
+    }
+    assert_eq!(seen.last().map(|(s, _)| *s), Some(StartStep::ShuttingDown), "{seen:?}");
+    thread::sleep(Duration::from_millis(800));
+}
+
 // ---------------------------------------------------------------------------
 // H0: one null sink, no `default` metadata
 // ---------------------------------------------------------------------------
@@ -232,6 +279,13 @@ mod h0 {
         assert!(graph().linked_to(&name("bus.a1.out")).iter().all(|n| is_tap(n)));
         stop(e);
         daemon::assert_none_of_ours("after shutdown");
+    }
+
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e58_start_steps_in_order() {
+        begin(V);
+        start_steps_in_order();
     }
 
     #[test]
@@ -1034,6 +1088,13 @@ mod h1 {
             assert!(b.online, "{id:?} online");
         }
         stop(e);
+    }
+
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e58_start_steps_in_order() {
+        begin_h1();
+        start_steps_in_order();
     }
 
     #[test]

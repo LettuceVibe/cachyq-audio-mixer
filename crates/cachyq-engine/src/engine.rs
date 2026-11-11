@@ -27,6 +27,7 @@ use crate::appname::{display_app, display_title};
 use crate::apps::{self, ClientInfo, StreamLink};
 use crate::devices::{hardware_devices, is_hardware, NodeInfo};
 use crate::linking::{match_ports, Direction, Linker, Removal, RouteSet};
+use crate::steps::{StartStep, StepRecord};
 use crate::meter::{app_entries, Accumulator, FrameCounter, StreamLevels, FLOOR_DB};
 use crate::mixer::{starter_layout, Devices, Mixer, Outcome, Save, Shape, Write};
 use crate::modargs::{bus_args, hold_sink_props, strip_args};
@@ -69,6 +70,8 @@ pub struct EngineHandle {
     /// Snapshots and meter frames. Reports a disconnect once the engine thread
     /// has released everything and ended.
     pub evt_rx: Receiver<EngineEvent>,
+    /// The start step the engine is in (chapter 20 §1, diagnostic only).
+    pub steps: Arc<StepRecord>,
 }
 
 /// Start the engine thread and return at once. The engine connects, follows
@@ -79,21 +82,29 @@ pub fn spawn() -> EngineHandle {
     let (evt_tx, evt_rx) = mpsc::channel();
     let alive = Arc::new(AtomicBool::new(true));
     let flag = alive.clone();
+    let steps = Arc::new(StepRecord::new());
+    let record = steps.clone();
     let spawned = thread::Builder::new().name("cachyq-engine".into()).spawn(move || {
-        run_thread(cmd_rx, evt_tx, &flag);
+        run_thread(cmd_rx, evt_tx, &flag, record);
     });
     if let Err(e) = spawned {
         log::error!("could not start the engine thread: {e}");
         alive.store(false, Ordering::Release);
     }
-    EngineHandle { cmd_tx: CommandSender { inner: cmd_tx, alive }, evt_rx }
+    EngineHandle { cmd_tx: CommandSender { inner: cmd_tx, alive }, evt_rx, steps }
 }
 
-fn run_thread(cmd_rx: pw::channel::Receiver<EngineCommand>, evt_tx: Sender<EngineEvent>, alive: &AtomicBool) {
+fn run_thread(
+    cmd_rx: pw::channel::Receiver<EngineCommand>,
+    evt_tx: Sender<EngineEvent>,
+    alive: &AtomicBool,
+    steps: Arc<StepRecord>,
+) {
     let conn = match Connection::connect(APP_NAME) {
         Ok(c) => c,
         Err(e) => {
             log::error!("the engine could not connect to PipeWire: {e}");
+            steps.enter(StartStep::ShuttingDown);
             alive.store(false, Ordering::Release);
             return;
         }
@@ -104,7 +115,7 @@ fn run_thread(cmd_rx: pw::channel::Receiver<EngineCommand>, evt_tx: Sender<Engin
         let queue = queue.clone();
         move |cmd| queue.borrow_mut().push_back(cmd)
     });
-    let mut engine = Engine::new(conn, queue, evt_tx);
+    let mut engine = Engine::new(conn, queue, evt_tx, steps);
     engine.run();
     // Everything is released inside `finish`; the connection closes when it
     // is dropped there. The event stream ends last.
@@ -272,6 +283,7 @@ struct Engine {
     conn: Connection,
     commands: Rc<RefCell<VecDeque<EngineCommand>>>,
     evt_tx: Sender<EngineEvent>,
+    steps: Arc<StepRecord>,
     store: Store,
 
     // ---- the mixer state ----
@@ -378,12 +390,18 @@ fn stream_kind(n: &NodeRecord) -> StreamKind {
 }
 
 impl Engine {
-    fn new(conn: Connection, commands: Rc<RefCell<VecDeque<EngineCommand>>>, evt_tx: Sender<EngineEvent>) -> Engine {
+    fn new(
+        conn: Connection,
+        commands: Rc<RefCell<VecDeque<EngineCommand>>>,
+        evt_tx: Sender<EngineEvent>,
+        steps: Arc<StepRecord>,
+    ) -> Engine {
         let now = Instant::now();
         Engine {
             conn,
             commands,
             evt_tx,
+            steps,
             store: Store::at(persist::config_dir()),
             mixer: Mixer::new(Vec::new(), Vec::new()),
             profile_name: String::new(),
@@ -427,8 +445,10 @@ impl Engine {
 
     fn run(&mut self) {
         if !self.startup() {
+            self.steps.enter(StartStep::ShuttingDown);
             return;
         }
+        self.steps.enter(StartStep::Running);
         while !self.quit {
             let now = Instant::now();
             let mut next = self.next_slow;
@@ -453,12 +473,14 @@ impl Engine {
     /// Waits for the first enumeration (and for the `default` metadata's
     /// values when it was found), then builds once (chapter 20 §1.1).
     fn startup(&mut self) -> bool {
+        self.steps.enter(StartStep::FirstEnumeration);
         let Some(seq) = self.conn.sync() else { return false };
         let metadata_found = self.wait_done(seq);
         if self.lost {
             return false;
         }
         if metadata_found {
+            self.steps.enter(StartStep::MetadataRoundTrip);
             let Some(seq) = self.conn.sync() else { return false };
             self.wait_done(seq);
             if self.lost {
@@ -521,6 +543,7 @@ impl Engine {
     }
 
     fn finish(self) -> Sender<EngineEvent> {
+        self.steps.enter(StartStep::ShuttingDown);
         let Engine { mut conn, evt_tx, .. } = self;
         conn.release_all();
         drop(conn);
@@ -1138,6 +1161,7 @@ impl Engine {
         let migration = self.store.migrate_legacy_routes(&self.profile_name, &mut self.app_routes);
         // A leftover node of ours (an engine that has not quite gone) is
         // waited for, up to 2 s, before names are reused (chapter 20 §15).
+        self.steps.enter(StartStep::WaitingForLeftovers);
         let deadline = Instant::now() + STALE_WAIT;
         while self.conn.nodes().values().any(|n| is_ours(&n.name)) && Instant::now() < deadline && !self.lost {
             self.conn.iterate(Duration::from_millis(20));
@@ -1175,6 +1199,7 @@ impl Engine {
         self.refresh_online();
         // Modules: kept ones get their values at once; the rest load and get
         // them when their control node appears.
+        self.steps.enter(StartStep::LoadingModules);
         self.sync_modules();
         let strips: Vec<(u32, String)> =
             self.mixer.strips.iter().map(|s| (s.id, strip_nodes(s.id, s.kind).base)).collect();
@@ -1190,8 +1215,10 @@ impl Engine {
             }
         }
         // Every tap is new.
+        self.steps.enter(StartStep::Taps);
         self.drop_all_taps();
         self.sync_taps();
+        self.steps.enter(StartStep::RoutesAndLinks);
         self.rebuild_routes();
         self.queue_remembered_placements();
         self.reconcile();
@@ -1199,8 +1226,11 @@ impl Engine {
             // Nothing could be written: the flag keeps its value.
         }
         self.built = true;
+        self.steps.enter(StartStep::Settling);
         self.settle();
+        self.steps.enter(StartStep::Saving);
         self.save_now();
+        self.steps.enter(StartStep::FirstSnapshot);
         self.full_snapshot();
     }
 
@@ -2233,6 +2263,7 @@ impl Engine {
     /// The shutdown command (chapter 20 §15): save, back up, release
     /// everything, stop. The event stream ends when the thread returns.
     fn shutdown(&mut self) {
+        self.steps.enter(StartStep::ShuttingDown);
         if self.built && !self.parking() {
             self.save_now();
             if let Some(p) = &self.last_saved {

@@ -11,12 +11,14 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cachyq_engine::engine::{self, CommandSender};
+use cachyq_engine::steps::StepRecord;
 use cachyq_protocol::{AppState, EngineCommand, MeterFrame};
 use serde_json::json;
 use tauri::{AppHandle, Emitter as _, Manager};
 
 use crate::prefs::PrefsFile;
 use crate::pump::{run_pump, Emitter};
+use crate::restart;
 use crate::state_cell::LatestState;
 use crate::supervisor::{forward, Action, CommandSink, Supervisor};
 use crate::window_policy::WindowAction;
@@ -55,6 +57,10 @@ pub struct Shell {
     leaving: AtomicBool,
     /// Fires (or disconnects) when the newest engine's event stream has ended.
     stream_done: Mutex<Option<mpsc::Receiver<()>>>,
+    /// The newest engine's start-step record (chapter 30 §7.17).
+    steps: Mutex<Option<Arc<StepRecord>>>,
+    /// The re-execution seam (chapter 30 §7.17).
+    reexec: restart::Reexec,
 }
 
 impl Shell {
@@ -88,6 +94,7 @@ impl Shell {
         let handle = engine::spawn();
         let number = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         *lock(&self.engine) = Some(handle.cmd_tx);
+        *lock(&self.steps) = Some(handle.steps.clone());
         let notes = lock(&self.notes).clone();
         let (done_tx, done_rx) = mpsc::channel();
         *lock(&self.stream_done) = Some(done_rx);
@@ -132,8 +139,48 @@ impl Shell {
                     let (shell, app) = (self.clone(), app.clone());
                     thread::spawn(move || shell.leave(&app));
                 }
+                Action::LogStep => log::warn!("{}", self.step_line("still at", "")),
+                Action::Restart => {
+                    log::warn!("{}", self.step_line("stuck at", "; restarting"));
+                    self.restart(app);
+                }
+                Action::StuckExit => {
+                    log::error!("{}", self.step_line("stuck at", "; already restarted once, quitting"));
+                    let (shell, app) = (self.clone(), app.clone());
+                    thread::spawn(move || shell.leave(&app));
+                }
             }
         }
+    }
+
+    /// "engine 2 still at loading modules after 15.2 s" for the newest engine.
+    fn step_line(&self, verb: &str, tail: &str) -> String {
+        let n = self.generation.load(Ordering::SeqCst);
+        match lock(&self.steps).as_ref().map(|r| r.read()) {
+            Some((step, held)) => format!("engine {n} {verb} {} after {:.1} s{tail}", step.name(), held.as_secs_f64()),
+            None => format!("engine {n} {verb} an unknown step{tail}"),
+        }
+    }
+
+    /// Re-executes the application in place with the restart marker
+    /// (chapter 30 §7.17). Nothing is saved for the stuck engine. If the
+    /// re-execution fails, the normal exit path follows.
+    fn restart(self: &Arc<Self>, app: &AppHandle) {
+        let hidden = lock(&self.supervisor).window_hidden();
+        let mut argv = std::env::args_os();
+        let argv0 = argv.next();
+        let args = restart::restart_args(&argv.collect::<Vec<_>>(), hidden);
+        let Some(program) = restart::program(std::env::current_exe(), argv0.as_deref()) else {
+            log::error!("cannot find this program to restart it; quitting");
+            let (shell, app) = (self.clone(), app.clone());
+            thread::spawn(move || shell.leave(&app));
+            return;
+        };
+        log::info!("restarting: {} {:?}", program.display(), args);
+        let e = (self.reexec)(&program, &args, &restart::restart_env());
+        log::error!("cannot restart ({e}); quitting");
+        let (shell, app) = (self.clone(), app.clone());
+        thread::spawn(move || shell.leave(&app));
     }
 
     /// The normal exit path (chapter 30 §7.9). Runs once, off the interface
@@ -232,18 +279,20 @@ impl Emitter for WindowEmitter {
 
 /// Spawns the first engine and starts the supervisor thread. Returns the
 /// shared shell for the commands, the tray and the signal handler.
-pub fn start(app: &AppHandle, prefs: PrefsFile, hidden: bool) -> Arc<Shell> {
+pub fn start(app: &AppHandle, prefs: PrefsFile, hidden: bool, marked: bool) -> Arc<Shell> {
     let (tx, rx) = mpsc::channel();
     let shell = Arc::new(Shell {
         latest: Arc::new(LatestState::new()),
         prefs,
         engine: Mutex::new(None),
         generation: AtomicU64::new(0),
-        supervisor: Mutex::new(Supervisor::new(0, hidden)),
+        supervisor: Mutex::new(Supervisor::new(0, hidden).with_marker(marked)),
         notes: Mutex::new(tx),
         clock: Instant::now(),
         leaving: AtomicBool::new(false),
         stream_done: Mutex::new(None),
+        steps: Mutex::new(None),
+        reexec: restart::reexec,
     });
     shell.spawn_engine(app);
     if hidden {
