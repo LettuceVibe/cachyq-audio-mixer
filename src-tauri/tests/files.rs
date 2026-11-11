@@ -396,3 +396,17 @@ fn f29_work_areas_toml_is_not_used() {
         }
     }
 }
+
+/// S-24: the launcher entry is the short "CachyQ" with the generic name
+/// "Virtual Audio Mixer" (owner request, 2026-11-11); the metainfo keeps the
+/// full product name.
+#[test]
+fn s24_the_launcher_entry_is_named_cachyq() {
+    let entry = include_str!("../../packaging/flatpak/io.github.LettuceVibe.CachyQ.desktop");
+    let lines: Vec<&str> = entry.lines().collect();
+    assert!(lines.contains(&"Name=CachyQ"), "{entry}");
+    assert!(lines.contains(&"GenericName=Virtual Audio Mixer"), "{entry}");
+    assert_eq!(lines.iter().filter(|l| l.starts_with("Name=")).count(), 1);
+    let metainfo = include_str!("../../packaging/flatpak/io.github.LettuceVibe.CachyQ.metainfo.xml");
+    assert!(metainfo.contains(&format!("<name>{}</name>", cachyq_protocol::product::APP_NAME)), "{metainfo}");
+}
