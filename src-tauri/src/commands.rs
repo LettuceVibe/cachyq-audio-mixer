@@ -42,10 +42,14 @@ pub async fn get_ui_prefs(shell: Shared<'_>) -> Result<UiPrefs, String> {
 #[tauri::command]
 pub async fn set_ui_prefs(app: tauri::AppHandle, shell: Shared<'_>, prefs: UiPrefs) -> Result<UiPrefs, String> {
     let shell = Arc::clone(&shell);
-    let saved = tauri::async_runtime::spawn_blocking(move || shell.prefs.save(prefs)).await.map_err(|e| e.to_string())?;
-    // The application icon's neon follows the MAIN APP colour (app_icon.rs).
-    crate::app_icon::after_save(&app, &saved);
-    saved
+    tauri::async_runtime::spawn_blocking(move || {
+        let saved = shell.prefs.save(prefs);
+        // The application icon's neon follows the MAIN APP colour (app_icon.rs).
+        crate::app_icon::after_save_off_runtime(&app, &saved);
+        saved
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

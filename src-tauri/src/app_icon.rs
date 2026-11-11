@@ -212,7 +212,19 @@ pub fn start(app: &AppHandle, main_color: Option<&str>) {
     log::info!("app icon: neon in {}", applied());
 }
 
-/// After every "set UI preferences".
+/// After every "set UI preferences", from a command's thread. The tray
+/// library's blocking calls start a runtime of their own, which panics on
+/// any thread that belongs to the commands' async runtime (the first build of
+/// this did, so the tray only changed at the next start). So the follow runs
+/// on a plain thread of its own and is waited for, which keeps saves in order.
+pub fn after_save_off_runtime<E: Sync>(app: &AppHandle, saved: &Result<UiPrefs, E>) {
+    let done = std::thread::scope(|s| s.spawn(|| after_save(app, saved)).join());
+    if done.is_err() {
+        log::error!("app icon: following the saved colour failed");
+    }
+}
+
+/// After every "set UI preferences" (on a thread outside any async runtime).
 pub fn after_save<E>(app: &AppHandle, saved: &Result<UiPrefs, E>) {
     if follower().after_save(saved, &mut AppSink(app)) {
         log::info!("app icon: neon in {}", applied());

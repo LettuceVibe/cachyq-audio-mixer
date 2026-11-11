@@ -122,3 +122,49 @@ pub fn start(shell: Arc<Shell>, app: AppHandle, pictures: &[Picture]) {
         Err(e) => log::info!("tray: not available ({e}); running without a tray icon"),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Probe {
+        icons: Vec<Icon>,
+    }
+
+    impl Tray for Probe {
+        fn id(&self) -> String {
+            "cachyq-test-probe".into()
+        }
+        fn icon_pixmap(&self) -> Vec<Icon> {
+            self.icons.clone()
+        }
+    }
+
+    /// The icon change as "set UI preferences" makes it: from a blocking task
+    /// of the commands' async runtime, through a plain thread. Needs a session
+    /// bus and shows a tray item for a moment, so it is run by hand:
+    /// `cargo test -p cachyq-audio-mixer --lib tray -- --ignored`.
+    #[test]
+    #[ignore = "needs a session bus; shows a tray item for a moment"]
+    fn the_icon_changes_from_a_commands_thread() {
+        let handle = Probe { icons: Vec::new() }.disable_dbus_name(true).assume_sni_available(true).spawn().expect("session bus");
+        let icon = || Icon { width: 1, height: 1, data: vec![255, 1, 2, 3] };
+
+        // Straight from an async task the library's blocking call panics
+        // (what the first build did).
+        let direct = handle.clone();
+        let crashed = tauri::async_runtime::block_on(tauri::async_runtime::spawn(async move {
+            direct.update(|t: &mut Probe| t.icons = vec![]);
+        }));
+        assert!(crashed.is_err(), "a blocking tray call inside the async runtime panics");
+
+        // The way the shell does it.
+        let via = handle.clone();
+        let len = tauri::async_runtime::block_on(tauri::async_runtime::spawn_blocking(move || {
+            std::thread::scope(|s| s.spawn(|| via.update(|t: &mut Probe| { t.icons = vec![icon()]; t.icons.len() })).join())
+        }));
+        assert_eq!(len.expect("task ran").expect("thread ran"), Some(1));
+        assert_eq!(handle.update(|t: &mut Probe| t.icons.len()), Some(1));
+        handle.shutdown().wait();
+    }
+}
