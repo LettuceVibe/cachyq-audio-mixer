@@ -343,3 +343,45 @@ fn f26_autostart_entries() {
     let plain = AutostartEnv { xdg_config_home: None, ..env(&root, false) };
     assert_eq!(autostart::entry_path(&plain).unwrap(), root.join("home/.config/autostart").join(format!("{APP}.desktop")));
 }
+
+/// F-30 and F-31: the MAIN APP colour and the dim are app-wide theme fields;
+/// the dim is cleaned to unset, or to hundredths from just above 0 up to 1.
+#[test]
+fn f31_the_main_colour_and_the_dim_are_cleaned_and_kept() {
+    let dim = |text: &str| prefs::from_toml(&format!("[theme]\nledColors = []\n{text}\n")).map(|p| prefs::clean(p).theme.main_dim);
+    assert_eq!(dim("mainDim = 0.456"), Ok(Some(0.46)));
+    assert_eq!(dim("mainDim = 0.5"), Ok(Some(0.5)));
+    assert_eq!(dim("mainDim = 1.7"), Ok(Some(1.0)));
+    assert_eq!(dim("mainDim = 0.004"), Ok(None), "rounds to 0: unset");
+    for unset in ["mainDim = -0.2", "mainDim = 0", "mainDim = 0.0", "mainDim = nan", ""] {
+        assert_eq!(dim(unset), Ok(None), "{unset:?}");
+    }
+
+    let p = prefs::clean(prefs::from_toml("[theme]\nledColors = []\nmainColor = \"#4da3ff\"\nmainDim = 0.25\n").expect("loads"));
+    assert_eq!(p.theme.main_color, some("#4DA3FF"));
+    assert_eq!(p.theme.main_dim, Some(0.25));
+    // Written back with both keys; a stock theme writes neither.
+    let text = prefs::to_toml(&p);
+    assert!(text.contains("mainColor = \"#4DA3FF\"") && text.contains("mainDim = 0.25"), "{text}");
+    let stock = prefs::to_toml(&prefs::stock());
+    assert!(!stock.contains("mainColor") && !stock.contains("mainDim"), "{stock}");
+    // An older theme has neither and loads unset.
+    let old = prefs::from_toml("[theme]\nknobColor = \"#112233\"\nledColors = []\n").expect("loads");
+    assert_eq!((old.theme.main_color, old.theme.main_dim), (None, None));
+    // Not a colour: unset.
+    let bad = prefs::clean(prefs::from_toml("[theme]\nledColors = []\nmainColor = \"green\"\n").expect("loads"));
+    assert_eq!(bad.theme.main_color, None);
+}
+
+/// F-29: `work-areas.toml` is no longer used: the shell's sources never name it.
+#[test]
+fn f29_work_areas_toml_is_not_used() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in fs::read_dir(&src).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "rs") {
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(!text.contains("work-areas"), "{} names work-areas.toml", path.display());
+        }
+    }
+}

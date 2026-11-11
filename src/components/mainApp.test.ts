@@ -1,0 +1,218 @@
+// @vitest-environment jsdom
+/** Chapter 90 P-37, P-41 and P-42 (interface side): the MAIN APP tab, the DIM
+ *  row under the header and what they put on the page, with the preferences
+ *  store talking to a spy; and P-40 and the dim rules, read from the
+ *  components' own styles. */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushSync, mount, unmount } from "svelte";
+import { appState, clone } from "../test/fixtures";
+import { ipc } from "../lib/ipc";
+import { mixer } from "../lib/state/mixer.svelte";
+import { prefs } from "../lib/state/prefs.svelte";
+import { applyTheme } from "../lib/state/theme";
+import { ui } from "../lib/state/ui.svelte";
+import { stockTheme } from "../lib/utils/looks";
+import type { UiPrefs } from "../lib/types";
+import ColorsPanel from "./ColorsPanel.svelte";
+
+const mounted: Array<Record<string, unknown>> = [];
+let saved: UiPrefs[] = [];
+const rootStyle = () => document.documentElement.style;
+
+const click = (el: Element) => {
+  el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  flushSync();
+};
+const must = <T,>(el: T | null | undefined, what: string): T => {
+  expect(el, `${what} is on screen`).toBeTruthy();
+  return el!;
+};
+const buttonByText = (root: ParentNode, text: string) =>
+  must([...root.querySelectorAll("button")].find((b) => b.textContent?.trim() === text), `button ${text}`);
+function pick(root: ParentNode, hex: string) {
+  const input = must(root.querySelector<HTMLInputElement>('input[aria-label="Hex colour"]'), "hex field");
+  input.value = hex;
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+function dimTo(root: ParentNode, percent: number) {
+  const slider = must(root.querySelector<HTMLInputElement>(".dimrow input[type=range]"), "the DIM slider");
+  slider.value = String(percent);
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+  flushSync();
+}
+async function writes(): Promise<UiPrefs[]> {
+  await vi.advanceTimersByTimeAsync(400);
+  return saved.splice(0);
+}
+function open(tab: "buttons" | "knobs" | "meters" | "main" = "buttons") {
+  ui.colorsNav = { tab, target: tab === "buttons" ? "a" : tab === "knobs" ? "ring" : tab === "meters" ? "bottom" : "main", column: null };
+  const root = document.createElement("div");
+  document.body.append(root);
+  mounted.push(mount(ColorsPanel, { target: root, props: {} }));
+  flushSync();
+  return root;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const s = clone(appState());
+  mixer.strips = s.strips;
+  mixer.buses = s.buses;
+  mixer.devices = s.devices;
+  mixer.order = s.order!;
+  mixer.connected = true;
+  saved = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(ipc, "setUiPrefs").mockImplementation(async (p: UiPrefs) => {
+    saved.push(clone(p));
+    return p;
+  });
+  prefs.theme = stockTheme();
+  applyTheme(prefs.theme);
+  ui.colorsOpen = true;
+});
+
+afterEach(() => {
+  while (mounted.length) unmount(mounted.pop()!);
+  document.body.innerHTML = "";
+  applyTheme(stockTheme());
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("P-37 the MAIN APP tab and the DIM row", () => {
+  it("has four tabs, no title, and the DIM row under the header on every tab, with no tooltip", () => {
+    const root = open();
+    const tabs = [...root.querySelectorAll('[role="tab"]')].map((b) => b.textContent!.trim());
+    expect(tabs).toEqual(["BUTTONS", "KNOBS", "METERS", "MAIN APP"]);
+    expect(root.querySelector(".title"), "no COLORS title").toBeNull();
+    expect(must(root.querySelector("header"), "the header").textContent).not.toMatch(/COLORS/);
+    for (const tab of tabs) {
+      click(buttonByText(root, tab));
+      const row = must(root.querySelector(".dimrow"), `the DIM row on ${tab}`);
+      expect(root.querySelectorAll(".dimrow")).toHaveLength(1);
+      expect(row.previousElementSibling?.tagName, "directly under the header").toBe("HEADER");
+      expect(row.hasAttribute("title")).toBe(false);
+      expect(row.querySelector(".dimlabel")!.textContent).toBe("DIM");
+      expect(row.querySelector(".dimvalue")!.textContent).toBe("0%");
+      const slider = row.querySelector<HTMLInputElement>("input")!;
+      expect([slider.min, slider.max, slider.step]).toEqual(["0", "100", "1"]);
+    }
+  });
+
+  it("edits the one app-wide colour, which recolours the look's tokens", async () => {
+    const root = open("main");
+    await writes();
+    const sw = [...root.querySelectorAll(".sw")];
+    expect(sw).toHaveLength(1);
+    expect(sw[0]!.querySelector(".swl")!.textContent!.trim()).toBe("MAIN APP");
+    expect(sw[0]!.querySelector(".swh")!.textContent!.trim()).toBe("#8EE1BD");
+    expect(rootStyle().getPropertyValue("--accent")).toBe("");
+
+    pick(root, "#4DA3FF");
+    expect(prefs.theme.mainColor).toBe("#4DA3FF");
+    expect(rootStyle().getPropertyValue("--accent")).toBe("#70B5FF");
+    expect(rootStyle().getPropertyValue("--border-1")).toBe("#00409B");
+    expect(rootStyle().getPropertyValue("--bg-0")).toBe("#010306");
+    // The near-white text and the colours with controls of their own stay.
+    expect(rootStyle().getPropertyValue("--text-1")).toBe("");
+    expect(rootStyle().getPropertyValue("--look-lit")).toBe("");
+    const out = await writes();
+    expect(out.at(-1)!.theme.mainColor).toBe("#4DA3FF");
+  });
+
+  it("dims through one factor, and RESET clears the colour and the dim in one write", async () => {
+    const root = open("main");
+    await writes();
+    pick(root, "#4DA3FF");
+    dimTo(root, 50);
+    expect(prefs.theme.mainDim).toBe(0.5);
+    expect(root.querySelector(".dimvalue")!.textContent).toBe("50%");
+    expect(rootStyle().getPropertyValue("--dim-factor")).toBe("0.625");
+    expect(rootStyle().getPropertyValue("--accent")).toBe("#006FE5");
+    dimTo(root, 100);
+    expect(rootStyle().getPropertyValue("--dim-factor")).toBe("0.25");
+    await writes();
+
+    click(buttonByText(root, "RESET"));
+    expect(prefs.theme.mainColor ?? null).toBeNull();
+    expect(prefs.theme.mainDim ?? null).toBeNull();
+    expect(rootStyle().getPropertyValue("--dim-factor")).toBe("");
+    expect(rootStyle().getPropertyValue("--accent")).toBe("");
+    expect(root.querySelector(".dimvalue")!.textContent).toBe("0%");
+    expect(await writes()).toHaveLength(1);
+  });
+
+  it("dims the stock colour when no colour is set, and is app-wide with a column chosen", () => {
+    const root = open("buttons");
+    dimTo(root, 100);
+    expect(rootStyle().getPropertyValue("--accent")).toBe("#134931");
+    expect(prefs.theme.mainColor ?? null).toBeNull();
+    dimTo(root, 0);
+    expect(rootStyle().getPropertyValue("--accent")).toBe("");
+    expect(rootStyle().getPropertyValue("--dim-factor")).toBe("");
+  });
+});
+
+describe("P-41 the meter lights' status line", () => {
+  it("shows no hint while no light is hovered", () => {
+    const root = open("meters");
+    expect(root.textContent).not.toMatch(/Drag to paint|Shift-drag|Alt-click/);
+    const status = must(root.querySelector(".status"), "the status line");
+    expect(status.textContent!.trim()).toBe("");
+  });
+});
+
+describe("P-40 and P-42 the styles, as the components hold them", () => {
+  const css = (file: string) => readFileSync(resolve(__dirname, file), "utf8");
+  const rule = (text: string, selector: string) => {
+    const at = text.indexOf(`\n  ${selector} {`);
+    expect(at, `${selector} has a rule`).toBeGreaterThanOrEqual(0);
+    return text.slice(at, text.indexOf("\n  }", at));
+  };
+
+  it("draws the fader caps 30 × 16 and 12 × 16, rounded, with a groove and an index line, in tokens only", () => {
+    const fader = css("Fader.svelte");
+    const cap = rule(fader, ".handle");
+    expect(cap).toMatch(/width: 30px;/);
+    expect(cap).toMatch(/height: 16px;/);
+    expect(cap).toMatch(/border-radius: 6px;/);
+    expect(cap).toMatch(/var\(--track-fill\) 47%,\s*var\(--track-fill\) 53%/);
+    expect(cap).toMatch(/repeating-linear-gradient\(to bottom/);
+    const line = rule(fader, ".handle::after");
+    expect(line).toMatch(/height: 2px;/);
+    expect(line).toMatch(/background: var\(--hot-white\);/);
+    const flat = rule(fader, ".horizontal .handle");
+    expect(flat).toMatch(/width: 12px;/);
+    expect(flat).toMatch(/height: 16px;/);
+    expect(flat).toMatch(/border-radius: 5px;/);
+    expect(rule(fader, ".track")).toMatch(/width: 6px;/);
+    expect(rule(fader, ".fader:hover .handle")).toMatch(/brightness\(1\.2\)/);
+    expect(rule(fader, ".fader.dragging .handle")).toMatch(/brightness\(1\.3\)/);
+    // No literal colours but white and black.
+    const style = fader.slice(fader.indexOf("<style>"));
+    expect(style.match(/#[0-9a-fA-F]{3,8}\b/g)).toBeNull();
+    for (const m of style.matchAll(/rgba?\(([^)]*)\)/g)) expect(m[1]!.replace(/\s/g, "")).toMatch(/^(255,255,255|0,0,0),/);
+  });
+
+  it("dims every lit button and the knob by the factor, and the meters by an eighth of it", () => {
+    for (const file of ["InputStrip.svelte", "KnobRow.svelte", "BusStrip.svelte"]) {
+      expect(css(file), file).toMatch(/filter: brightness\(var\(--dim-factor, 1\)\);/);
+    }
+    const knob = css("Knob.svelte");
+    expect(knob.match(/calc\(var\(--dim-factor, 1\) \* 100%\), black\)/g)).toHaveLength(4);
+    const meter = css("Meter.svelte");
+    expect(meter.match(/brightness\(calc\(1 - \(1 - var\(--dim-factor, 1\)\) \* 0\.125\)\)/g)).toHaveLength(2);
+  });
+});
