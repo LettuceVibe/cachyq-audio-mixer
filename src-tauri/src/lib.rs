@@ -6,6 +6,7 @@
 //! shell's share of group F); `app`, `commands`, `tray` and `run` connect
 //! them to Tauri and the engine.
 
+pub mod app_icon;
 pub mod autostart;
 pub mod edge_band;
 pub mod edge_resize;
@@ -158,7 +159,9 @@ pub fn run() {
             let shell = app::start(&handle, PrefsFile::at(config_dir), hidden, marked);
             app.manage(shell.clone());
             shell.apply(&handle, on_start(&args));
-            tray::start(shell.clone(), handle.clone());
+            // The icon's neon in the saved MAIN APP colour, from the first frame.
+            app_icon::start(&handle, shell.prefs.load().theme.main_color.as_deref());
+            tray::start(shell.clone(), handle.clone(), &app_icon::tray_pictures(&app_icon::applied()));
             signals::start(shell, handle);
             Ok(())
         })

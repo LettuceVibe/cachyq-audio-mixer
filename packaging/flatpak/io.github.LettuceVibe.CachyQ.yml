@@ -228,7 +228,7 @@ modules:
       - install -Dm644 packaging/flatpak/io.github.LettuceVibe.CachyQ.desktop -t /app/share/applications
       - install -Dm644 packaging/flatpak/io.github.LettuceVibe.CachyQ.metainfo.xml -t /app/share/metainfo
       - |
-        for size in 32 64 128 256; do
+        for size in 16 24 32 48 64 128 256; do
           install -Dm644 src-tauri/icons/${size}x${size}.png \
             /app/share/icons/hicolor/${size}x${size}/apps/io.github.LettuceVibe.CachyQ.png
         done
@@ -253,6 +253,8 @@ modules:
         skip:
           - gen
           - target
+          # The palm artwork at full size: only scripts/make-app-icons.py reads it.
+          - icons/palm/palm-neon-base.png
       - type: dir
         path: ../../dist
         dest: dist

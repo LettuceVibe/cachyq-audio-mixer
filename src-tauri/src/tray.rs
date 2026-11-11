@@ -3,20 +3,18 @@
 //! process. The icon goes as pixel data, so a host outside the Flatpak
 //! sandbox never has to resolve a path or a theme name.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread;
 
 use cachyq_protocol::product::{APP, APP_NAME};
-use ksni::blocking::TrayMethods;
+use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::StandardItem;
 use ksni::{Category, Icon, MenuItem, OfflineReason, Status, ToolTip, Tray};
 use tauri::AppHandle;
 
 use crate::app::Shell;
+use crate::app_icon::Picture;
 use crate::window_policy::on_show_mixer;
-
-/// The icon sizes sent to the host.
-const ICONS: [&[u8]; 2] = [include_bytes!("../icons/32x32.png"), include_bytes!("../icons/64x64.png")];
 
 struct MixerTray {
     shell: Arc<Shell>,
@@ -24,11 +22,27 @@ struct MixerTray {
     icons: Vec<Icon>,
 }
 
+/// The running item, so its icon can follow the MAIN APP colour (`app_icon`).
+static RUNNING: OnceLock<Handle<MixerTray>> = OnceLock::new();
+
 /// RGBA pixels as ARGB32 in network byte order.
-fn argb_icon(png: &[u8]) -> Option<Icon> {
-    let image = tauri::image::Image::from_bytes(png).ok()?;
-    let data = image.rgba().chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
-    Some(Icon { width: i32::try_from(image.width()).ok()?, height: i32::try_from(image.height()).ok()?, data })
+fn argb_icon(p: &Picture) -> Option<Icon> {
+    let side = i32::try_from(p.size).ok()?;
+    let data = p.rgba.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+    Some(Icon { width: side, height: side, data })
+}
+
+fn argb_icons(pictures: &[Picture]) -> Vec<Icon> {
+    pictures.iter().filter_map(argb_icon).collect()
+}
+
+/// Shows `pictures` as the item's icon (the host is told it changed). Nothing
+/// before the item runs.
+pub fn set_icons(pictures: &[Picture]) {
+    if let Some(handle) = RUNNING.get() {
+        let icons = argb_icons(pictures);
+        handle.update(move |t: &mut MixerTray| t.icons = icons);
+    }
 }
 
 impl Tray for MixerTray {
@@ -91,18 +105,20 @@ impl Tray for MixerTray {
     }
 }
 
-/// Starts the tray item on its own thread. Without a session bus there is no
-/// icon; the application carries on.
-pub fn start(shell: Arc<Shell>, app: AppHandle) {
-    let icons = ICONS.iter().filter_map(|png| argb_icon(png)).collect();
+/// Starts the tray item on its own thread, showing `pictures`. Without a
+/// session bus there is no icon; the application carries on.
+pub fn start(shell: Arc<Shell>, app: AppHandle, pictures: &[Picture]) {
+    let icons = argb_icons(pictures);
     let in_flatpak = std::env::var("FLATPAK_ID").is_ok_and(|v| !v.is_empty());
     let tray = MixerTray { shell, app, icons };
     // Inside the sandbox only names under the app id may be owned, so the
     // item registers under its connection's unique name instead.
     let spawned = tray.disable_dbus_name(in_flatpak).assume_sni_available(true).spawn();
     match spawned {
-        // The service runs on its own thread whether or not the handle is kept.
-        Ok(_handle) => {}
+        // The service runs on its own thread; the handle is kept to change the icon.
+        Ok(handle) => {
+            let _ = RUNNING.set(handle);
+        }
         Err(e) => log::info!("tray: not available ({e}); running without a tray icon"),
     }
 }
