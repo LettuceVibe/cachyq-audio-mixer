@@ -360,8 +360,24 @@
     };
   }
 
+  /** The library preset last applied from the menu: when several presets
+   *  have the same bands, the box names this one. */
+  let lastLibrary = $state<string | null>(null);
+  /** The preset this strip's EQ is set to, for the box left of SAVE: the
+   *  person's own preset that matches, else a built-in one; none when the EQ
+   *  matches no preset. */
+  const current = $derived.by((): string | null => {
+    if (matched) return matched.name;
+    if (!eq) return null;
+    const now = panelBands(eq.bands);
+    const hits = everyEntry.filter((e) => sameBands(e.bands, now));
+    return (hits.find((e) => libraryKey(e.category, e.name) === lastLibrary) ?? hits[0])?.name ?? null;
+  });
+
   function applyLibrary(p: LibraryPreset) {
     if (!eq) return;
+    const entry = everyEntry.find((e) => e.name === p.name && sameBands(e.bands, p.bands));
+    lastLibrary = entry ? libraryKey(entry.category, entry.name) : null;
     setEq({ enabled: true, bands: applyPanelBands(eq.bands, p.bands.map((b) => ({ ...b }))) });
     presetsOpen = false;
   }
@@ -424,6 +440,9 @@
 
 {#snippet plates()}
   {#if eq}
+    <div class="current" class:none={!current} title={current ? `Preset: ${current}` : "The EQ matches no preset"} aria-label="Current preset">
+      <span class="ptext">{current ?? "NO PRESET"}</span>
+    </div>
     <PopMenu bind:open={saveOpen} width={230} align="left">
       {#snippet trigger()}
         <button class="plate" class:on={saveOpen} title="Save this EQ as a preset" onclick={() => ((saveOpen = !saveOpen), (presetsOpen = false))}>SAVE</button>
@@ -450,7 +469,7 @@
     <PopMenu bind:open={presetsOpen} width={330} align="right">
       {#snippet trigger()}
         <button class="plate presets" class:on={!!matched} onclick={() => ((presetsOpen = !presetsOpen), (saveOpen = false))}>
-          <span class="ptext">{matched ? matched.name : "PRESETS"}</span>
+          <span class="ptext">PRESETS</span>
           <svg viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.25" /></svg>
         </button>
       {/snippet}
@@ -577,7 +596,7 @@
 {/snippet}
 
 {#if strip && eq}
-  <Panel title="EQ" name={strip.label} width={460} onclose={close} {plates} capture {escape}>
+  <Panel title="EQ" name={strip.label} width={540} onclose={close} {plates} capture {escape}>
     <canvas
       bind:this={canvas}
       class="graph"
@@ -767,6 +786,28 @@
   .presets {
     gap: 5px;
     max-width: 130px;
+  }
+  /* The box that names the preset in force: sunk, not a button. */
+  .current {
+    display: flex;
+    align-items: center;
+    width: 128px;
+    height: 22px;
+    padding: 0 8px;
+    box-sizing: border-box;
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+    background: rgba(0, 0, 0, 0.35);
+    box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.5);
+    font-family: var(--mono);
+    font-size: 10px;
+    font-weight: 500;
+    letter-spacing: 0.04em;
+    color: var(--accent, var(--text-1));
+    white-space: nowrap;
+  }
+  .current.none {
+    color: var(--text-3);
   }
   .ptext {
     min-width: 0;

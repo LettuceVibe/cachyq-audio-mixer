@@ -370,3 +370,41 @@ describe("P-48 the header: SAVE and the reset icon", () => {
     expect(ui.eqStrip).toBeNull();
   });
 });
+
+describe("P-49 the current-preset box", () => {
+  it("names the preset in force, a person's first, and follows every edit", () => {
+    open();
+    const panel = must(document.querySelector<HTMLElement>(".panel"), "the panel");
+    expect(panel.style.width).toBe("540px");
+    const box = () => must(header().querySelector<HTMLElement>('[aria-label="Current preset"]'), "the box");
+    // Left of SAVE, and not a button.
+    expect(box().tagName).toBe("DIV");
+    expect(box().nextElementSibling!.contains(plate("SAVE"))).toBe(true);
+
+    // A library preset applied from the menu.
+    click(presetsPlate());
+    click(tab("MUSIC"));
+    const first = libraryPresets("music")[0]!;
+    click(must(rows()[0]!.querySelector(".pname"), "the first MUSIC preset"));
+    expect(box().textContent!.trim()).toBe(first.name);
+    expect(box().title).toBe(`Preset: ${first.name}`);
+    expect(box().classList.contains("none")).toBe(false);
+    expect(presetsPlate().textContent!.trim()).toBe("PRESETS");
+    expect(presetsPlate().classList.contains("on")).toBe(false);
+
+    // The person's own preset with the same bands comes first.
+    click(plate("SAVE"));
+    type(must(document.querySelector<HTMLInputElement>(".saveform input"), "the name field"), "Vox");
+    key(document.querySelector(".saveform input")!, "Enter");
+    expect(box().textContent!.trim()).toBe("Vox");
+    expect(presetsPlate().textContent!.trim()).toBe("PRESETS");
+    expect(presetsPlate().classList.contains("on")).toBe(true);
+
+    // An edit: no preset matches any more.
+    click(plate("+ BAND"));
+    expect(box().textContent!.trim()).toBe("NO PRESET");
+    expect(box().title).toBe("The EQ matches no preset");
+    expect(box().classList.contains("none")).toBe(true);
+    expect(presetsPlate().classList.contains("on")).toBe(false);
+  });
+});
