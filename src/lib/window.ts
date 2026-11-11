@@ -6,6 +6,7 @@ import { LogicalSize, getCurrentWindow } from "@tauri-apps/api/window";
 import { APP } from "./product";
 import { IS_TAURI } from "./ipc";
 import { NOT_TILED, marginsFor, restoredSize, sameTiled, type Margins, type Tiled } from "./utils/grips";
+import { ZoomSmoother } from "./utils/zoomSmooth";
 
 export type ResizeEdge =
   | "North"
@@ -118,17 +119,50 @@ export async function logicalWindowSize(): Promise<{ width: number; height: numb
 }
 
 let appliedZoom = 1;
+let smoother: ZoomSmoother | null = null;
 
-export async function setUiZoom(zoom: number): Promise<void> {
-  if (typeof document === "undefined" || !Number.isFinite(zoom)) return;
-  if (Math.abs(zoom - appliedZoom) < ZOOM_DEAD_BAND) return;
-  appliedZoom = zoom;
+/** The value last written to the zoom property, by setUiZoom or a frame. */
+let writtenZoom = 1;
+
+function writeZoom(zoom: number): void {
+  writtenZoom = zoom;
   document.documentElement.style.setProperty(ZOOM_PROPERTY, String(zoom));
 }
 
-/** The zoom last applied (1 until the first change). */
+/** The smoother of chapter 50 §3.5, made on first use where animation frames
+ *  exist; elsewhere (no frames) the zoom is written directly. */
+function zoomSmoother(): ZoomSmoother | null {
+  if (smoother || typeof requestAnimationFrame !== "function" || typeof window === "undefined") return smoother;
+  smoother = new ZoomSmoother({
+    write: writeZoom,
+    frame: (cb) => void requestAnimationFrame(cb),
+    size: () => ({ width: window.innerWidth, height: window.innerHeight }),
+  });
+  // Frames are paused while hidden: shown again, the first frame shows the
+  // rack's last value at once.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") smoother?.reset();
+    else smoother?.hide();
+  });
+  window.addEventListener("resize", () => smoother?.nudge());
+  return smoother;
+}
+
+/** The rack's zoom (chapter 50 §3.5): written at once so its overflow
+ *  correction measures the layout for it; what is shown follows once per
+ *  frame, direction-locked, with hysteresis and a 120 ms ease-out. */
+export async function setUiZoom(zoom: number): Promise<void> {
+  if (typeof document === "undefined" || !Number.isFinite(zoom)) return;
+  if (Math.abs(zoom - writtenZoom) < ZOOM_DEAD_BAND) return;
+  appliedZoom = zoom;
+  const s = zoomSmoother();
+  if (s) s.request(zoom);
+  else writeZoom(zoom);
+}
+
+/** The zoom last shown (1 until the first change). */
 export function currentUiZoom(): number {
-  return appliedZoom;
+  return smoother?.shown() ?? appliedZoom;
 }
 
 // ---- the title bar's buttons and surface ----------------------------------------
