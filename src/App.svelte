@@ -1,8 +1,8 @@
 <script lang="ts">
   /** The root (chapter 50 §2; chapter 60 §6.3): the frame's mixer layer holds
    *  the zoom root (the top bar, the rack or "connecting…", and the floating
-   *  panels) and, in real window coordinates, the right-click menu; the resize
-   *  grips, which fill the outer margin, lie outside it. */
+   *  panels) and, in real window coordinates, the right-click menu; the margin
+   *  dead zone and the resize grips lie outside it. */
   import { onMount } from "svelte";
   import { startMeters } from "./lib/state/meterLoop";
   import { mixer } from "./lib/state/mixer.svelte";

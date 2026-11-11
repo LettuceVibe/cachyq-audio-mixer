@@ -1,10 +1,10 @@
-/** The outer margin and the window's resize grips (chapter 50 §2, §5.13). The
- *  window is transparent and the mixer is drawn inset by a 6 px margin on
- *  every side. The grips cover that whole margin and nothing else, so the
- *  window resizes from anywhere along an edge and from every corner, as other
- *  desktop applications do, and no press on the visible mixer ever resizes
- *  it: L-shaped corners with 20 px arms, and each side between its corners
- *  (owner decision, 2026-11-11). An edge the desktop has tiled has no margin
+/** The outer margin and where the window's resize grips lie (chapter 50 §2,
+ *  §5.13). The window is transparent and the mixer is drawn inset by a 6 px
+ *  margin on every side; the grips lie in that margin and nowhere else, so no
+ *  press on the visible mixer ever resizes the window. They are the zones the
+ *  owner marked (2026-11-11): an L with 40 px arms at each corner and a 144 px
+ *  piece centred on each side, the same length at every window size. The rest
+ *  of the margin is a dead zone. An edge the desktop has tiled has no margin
  *  and no grips, so the mixer lies flush against the screen there (owner
  *  decision, 2026-11-10). Everything here is a pure function of the page's
  *  inner size in CSS px and the tiled flags, so it can be tested without a
@@ -15,7 +15,9 @@ import type { ResizeEdge } from "../window";
 /** Width of the outer margin M while the window is not maximised, inside the shell. */
 export const OUTER_MARGIN = 6;
 /** Length of each arm of a corner's L, measured from the window's corner. */
-export const GRIP_ARM = 20;
+export const GRIP_ARM = 40;
+/** Length of each side grip, centred on its side; not a share of the side. */
+export const GRIP_SIDE = 144;
 /** The mixer's own minimum size, and the window's (the mixer plus the margin on each side). */
 export const MIXER_MIN = { width: 320, height: 240 } as const;
 export const WINDOW_MIN = { width: MIXER_MIN.width + 2 * OUTER_MARGIN, height: MIXER_MIN.height + 2 * OUTER_MARGIN } as const;
@@ -89,38 +91,38 @@ export function mixerAreaFor(W: number, H: number, m: number | Margins): GripRec
 export const mixerArea = (W: number, H: number, maximized: boolean, tiled: Tiled = NOT_TILED): GripRect =>
   mixerAreaFor(W, H, marginsFor(maximized, true, tiled));
 
+/** Where a side grip lies along a side of the given length: `GRIP_SIDE` px,
+ *  centred. On a side too short for that between the two corners' arms (far
+ *  below the minimum window) it is what lies between the arms. */
+export function sideSpan(length: number): { start: number; length: number } {
+  if (length >= GRIP_SIDE + 2 * GRIP_ARM) return { start: (length - GRIP_SIDE) / 2, length: GRIP_SIDE };
+  return { start: GRIP_ARM, length: length - 2 * GRIP_ARM };
+}
+
 /** The grips of a W × H window (not maximised, inside the shell), as in the
  *  table of chapter 50 §5.13. A side grip exists only while its side is not
  *  tiled, a corner only while both its sides are not (a corner touching a
- *  tiled edge goes whole). A side grip covers its side between the corners'
- *  arms; where a corner is missing because the neighbouring side is tiled, it
- *  runs to that end of the side. The corners come first: where a corner and
- *  a side would overlap, the corner wins. */
+ *  tiled edge goes whole); the grips that remain keep their rectangles,
+ *  measured from the window's edges. The corners come first: where a corner
+ *  and a side would overlap, the corner wins. */
 export function gripRects(W: number, H: number, tiled: Tiled = NOT_TILED): Grip[] {
   const m = OUTER_MARGIN;
   const a = GRIP_ARM;
-  // Where each side grip starts and ends: an arm's length in from a corner
-  // that exists, the window's edge where the neighbouring side is tiled.
-  const x0 = tiled.left ? 0 : a;
-  const x1 = tiled.right ? W : W - a;
-  const y0 = tiled.top ? 0 : a;
-  const y1 = tiled.bottom ? H : H - a;
-  const lx = x1 - x0;
-  const ly = y1 - y0;
+  const sx = sideSpan(W);
+  const sy = sideSpan(H);
   const all: Array<Grip & { needs: Array<keyof Tiled> }> = [
     { edge: "NorthWest", cursor: "nwse-resize", needs: ["top", "left"], rects: [rect(0, 0, a, m), rect(0, 0, m, a)] },
     { edge: "NorthEast", cursor: "nesw-resize", needs: ["top", "right"], rects: [rect(W - a, 0, a, m), rect(W - m, 0, m, a)] },
     { edge: "SouthWest", cursor: "nesw-resize", needs: ["bottom", "left"], rects: [rect(0, H - m, a, m), rect(0, H - a, m, a)] },
     { edge: "SouthEast", cursor: "nwse-resize", needs: ["bottom", "right"], rects: [rect(W - a, H - m, a, m), rect(W - m, H - a, m, a)] },
-    { edge: "North", cursor: "ns-resize", needs: ["top"], rects: [rect(x0, 0, lx, m)] },
-    { edge: "South", cursor: "ns-resize", needs: ["bottom"], rects: [rect(x0, H - m, lx, m)] },
-    { edge: "West", cursor: "ew-resize", needs: ["left"], rects: [rect(0, y0, m, ly)] },
-    { edge: "East", cursor: "ew-resize", needs: ["right"], rects: [rect(W - m, y0, m, ly)] },
+    { edge: "North", cursor: "ns-resize", needs: ["top"], rects: [rect(sx.start, 0, sx.length, m)] },
+    { edge: "South", cursor: "ns-resize", needs: ["bottom"], rects: [rect(sx.start, H - m, sx.length, m)] },
+    { edge: "West", cursor: "ew-resize", needs: ["left"], rects: [rect(0, sy.start, m, sy.length)] },
+    { edge: "East", cursor: "ew-resize", needs: ["right"], rects: [rect(W - m, sy.start, m, sy.length)] },
   ];
   return all
     .filter((g) => g.needs.every((side) => !tiled[side]))
-    // A side with no length left between its corners (a window of at most two
-    // arms, far below the minimum) has no grip.
+    // A side with no length left between its corners' arms has no grip.
     .filter((g) => g.rects.every((r) => r.width > 0 && r.height > 0))
     .map(({ edge, cursor, rects }) => ({ edge, cursor, rects }));
 }
@@ -130,8 +132,8 @@ export function inRect(r: GripRect, x: number, y: number): boolean {
   return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
 }
 
-/** The grip a press at (x, y) would land on, or null when it lands on the
- *  mixer (the grips cover the whole margin). */
+/** The grip a press at (x, y) would land on, or null when it lands in the dead
+ *  zone of the margin or on the mixer. */
 export function gripAt(grips: readonly Grip[], x: number, y: number): ResizeEdge | null {
   return grips.find((g) => g.rects.some((r) => inRect(r, x, y)))?.edge ?? null;
 }

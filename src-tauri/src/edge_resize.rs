@@ -1,12 +1,13 @@
 //! Resizing from the outer margin, started inside the press (chapter 30 §7.20).
 //!
-//! The window resizes from anywhere along an edge and from every corner: the
-//! grips cover the whole outer margin (chapter 50 §5.13). On Linux the shell
-//! starts the interactive resize itself, *inside* the button-press event, for
-//! the same reason as the top-bar move (`move_handle`): the compositor takes
-//! such a request only for the press it has just delivered, and a request
-//! made by the page arrives after it, which fails when the pointer is already
-//! moving as the button goes down.
+//! The window resizes from the grips in the outer margin: an L at each
+//! corner and a piece at the middle of each side (chapter 50 §5.13); the
+//! rest of the margin is a dead zone. On Linux the shell starts the
+//! interactive resize itself, *inside* the button-press event, for the same
+//! reason as the top-bar move (`move_handle`): the compositor takes such a
+//! request only for the press it has just delivered, and a request made by
+//! the page arrives after it, which fails when the pointer is already moving
+//! as the button goes down.
 //!
 //! This module holds the grips' geometry, the same rule as the page's
 //! (`src/lib/utils/grips.ts`), as pure functions with no toolkit types, and
@@ -18,7 +19,10 @@ use crate::window_geometry::MARGIN;
 
 /// The length of each arm of a corner's L, from the window's corner, in
 /// logical px (chapter 50 §5.13).
-pub const ARM: i32 = 20;
+pub const ARM: i32 = 40;
+/// The length of each side grip, centred on its side, in logical px; not a
+/// share of the side.
+pub const SIDE: i32 = 144;
 
 /// The edge or corner a resize starts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,19 +56,28 @@ fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
     Rect { x, y, width, height }
 }
 
+/// Where a side grip lies along a side of the given length, as (start,
+/// length): `SIDE` px, centred. On a side too short for that between the two
+/// corners' arms (far below the minimum window) it is what lies between the
+/// arms.
+pub fn side_span(length: f64) -> (f64, f64) {
+    let (a, s) = (ARM as f64, SIDE as f64);
+    if length >= s + 2.0 * a {
+        ((length - s) / 2.0, s)
+    } else {
+        (a, length - 2.0 * a)
+    }
+}
+
 /// The grips of a `w` × `h` window that is not maximised, corners first: a
 /// side grip exists only while its side is not tiled, a corner only while
-/// both of its sides are not. A side grip covers its side between the
-/// corners' arms; where a corner is missing because the neighbouring side is
-/// tiled, it runs to that end of the side.
+/// both of its sides are not. The grips that remain keep their rectangles,
+/// measured from the window's edges.
 pub fn grips(w: f64, h: f64, tiled: Tiled) -> Vec<(Edge, Vec<Rect>)> {
     let m = MARGIN as f64;
     let a = ARM as f64;
-    let x0 = if tiled.left { 0.0 } else { a };
-    let x1 = if tiled.right { w } else { w - a };
-    let y0 = if tiled.top { 0.0 } else { a };
-    let y1 = if tiled.bottom { h } else { h - a };
-    let (lx, ly) = (x1 - x0, y1 - y0);
+    let (x0, lx) = side_span(w);
+    let (y0, ly) = side_span(h);
     let (top, right, bottom, left) = (!tiled.top, !tiled.right, !tiled.bottom, !tiled.left);
     let all = [
         (top && left, Edge::NorthWest, vec![rect(0.0, 0.0, a, m), rect(0.0, 0.0, m, a)]),
@@ -78,14 +91,15 @@ pub fn grips(w: f64, h: f64, tiled: Tiled) -> Vec<(Edge, Vec<Rect>)> {
     ];
     all.into_iter()
         .filter(|(exists, ..)| *exists)
-        // A side with no length left between its corners has no grip.
+        // A side with no length left between its corners' arms has no grip.
         .filter(|(_, _, rects)| rects.iter().all(|r| r.width > 0.0 && r.height > 0.0))
         .map(|(_, edge, rects)| (edge, rects))
         .collect()
 }
 
-/// The grip at (x, y) of a `w` × `h` window, or `None` on the mixer. A
-/// maximised window has no margin and no grips.
+/// The grip at (x, y) of a `w` × `h` window, or `None` on the mixer and in
+/// the dead zone of the margin. A maximised window has no margin and no
+/// grips.
 pub fn grip_at(w: f64, h: f64, maximized: bool, tiled: Tiled, x: f64, y: f64) -> Option<Edge> {
     if maximized {
         return None;
@@ -253,28 +267,41 @@ mod tests {
     #[test]
     fn p34a_the_grips_are_the_pages() {
         use Edge::*;
-        assert_eq!((MARGIN, ARM), (6, 20));
+        assert_eq!((MARGIN, ARM, SIDE), (6, 40, 144));
         // The mixer's outermost pixels are in no grip.
         for (x, y) in [(6, 6), (6, 20), (572, 6), (6, 404), (1137, 404), (572, 801), (6, 801), (1137, 801)] {
             assert_eq!(at(x as f64, y as f64), None, "({x}, {y})");
         }
         let cases: [(&[(i32, i32)], Edge); 8] = [
-            (&[(0, 0), (5, 5), (19, 0), (0, 19), (19, 5), (5, 19)], NorthWest),
-            (&[(1143, 0), (1124, 5), (1138, 19), (1124, 0)], NorthEast),
-            (&[(0, 807), (19, 802), (5, 788)], SouthWest),
-            (&[(1143, 807), (1124, 802), (1138, 788)], SouthEast),
-            (&[(20, 0), (572, 0), (572, 5), (1123, 5), (20, 5), (1123, 0)], North),
-            (&[(20, 807), (572, 802), (1123, 807)], South),
-            (&[(0, 20), (0, 404), (5, 404), (5, 787), (5, 20)], West),
-            (&[(1143, 20), (1138, 404), (1143, 787), (1138, 787)], East),
+            (&[(0, 0), (5, 5), (39, 0), (39, 5), (0, 39), (5, 39)], NorthWest),
+            (&[(1143, 0), (1104, 5), (1138, 39)], NorthEast),
+            (&[(0, 807), (39, 802), (5, 768)], SouthWest),
+            (&[(1143, 807), (1104, 802), (1138, 768)], SouthEast),
+            (&[(500, 0), (572, 0), (572, 5), (643, 5)], North),
+            (&[(500, 807), (572, 802), (643, 807)], South),
+            (&[(0, 332), (0, 404), (5, 404), (5, 475)], West),
+            (&[(1143, 332), (1138, 404), (1143, 475)], East),
         ];
         for (points, edge) in cases {
             for (x, y) in points {
                 assert_eq!(at(*x as f64, *y as f64), Some(edge), "({x}, {y})");
             }
         }
+        // The rest of the margin is the dead zone: in no grip.
+        for (x, y) in [
+            (40, 5), (5, 40), (1103, 5), (1138, 40), (1138, 767), (1103, 802), (40, 802), (5, 767),
+            (499, 1), (644, 1), (300, 1), (900, 1), (300, 805), (644, 805),
+            (1, 331), (1, 476), (1, 100), (1, 700), (1141, 331), (1141, 476), (1141, 100),
+            // The points of chapter 90 P-12.
+            (40, 0), (0, 40), (1103, 0), (0, 767), (1103, 807), (499, 0), (644, 0), (499, 807),
+            (0, 331), (0, 476), (1143, 331), (1143, 476), (300, 0), (1143, 600), (800, 807),
+        ] {
+            assert_eq!(at(x as f64, y as f64), None, "({x}, {y})");
+        }
         // Between whole px the rectangles' edges decide.
         assert_eq!(at(572.0, 5.9), Some(North));
+        assert_eq!(at(499.9, 1.0), None);
+        assert_eq!(at(643.9, 1.0), Some(North));
         assert_eq!(at(5.9, 404.0), Some(West));
         assert_eq!(at(1137.9, 404.0), None);
         assert_eq!(at(572.0, 801.9), None);
@@ -294,59 +321,69 @@ mod tests {
     fn p34a_the_rectangles_are_the_pages() {
         use Edge::*;
         let (w, h) = (1144.0, 808.0);
-        assert_eq!(side(w, h, NONE, North), Some(rect(20.0, 0.0, 1104.0, 6.0)));
-        assert_eq!(side(w, h, NONE, South), Some(rect(20.0, 802.0, 1104.0, 6.0)));
-        assert_eq!(side(w, h, NONE, West), Some(rect(0.0, 20.0, 6.0, 768.0)));
-        assert_eq!(side(w, h, NONE, East), Some(rect(1138.0, 20.0, 6.0, 768.0)));
-        let corner = grips(w, h, NONE).into_iter().find(|(e, _)| *e == SouthEast).unwrap().1;
-        assert_eq!(corner, [rect(1124.0, 802.0, 20.0, 6.0), rect(1138.0, 788.0, 6.0, 20.0)]);
+        assert_eq!(side(w, h, NONE, North), Some(rect(500.0, 0.0, 144.0, 6.0)));
+        assert_eq!(side(w, h, NONE, South), Some(rect(500.0, 802.0, 144.0, 6.0)));
+        assert_eq!(side(w, h, NONE, West), Some(rect(0.0, 332.0, 6.0, 144.0)));
+        assert_eq!(side(w, h, NONE, East), Some(rect(1138.0, 332.0, 6.0, 144.0)));
+        let corner = |edge: Edge| grips(w, h, NONE).into_iter().find(|(e, _)| *e == edge).unwrap().1;
+        assert_eq!(corner(NorthWest), [rect(0.0, 0.0, 40.0, 6.0), rect(0.0, 0.0, 6.0, 40.0)]);
+        assert_eq!(corner(SouthEast), [rect(1104.0, 802.0, 40.0, 6.0), rect(1138.0, 768.0, 6.0, 40.0)]);
         assert_eq!(edges(w, h, NONE), [NorthWest, NorthEast, SouthWest, SouthEast, North, South, West, East]);
 
-        // The minimum window, and windows smaller than it allows.
-        assert_eq!(side(332.0, 252.0, NONE, North), Some(rect(20.0, 0.0, 292.0, 6.0)));
-        assert_eq!(side(332.0, 252.0, NONE, West), Some(rect(0.0, 20.0, 6.0, 212.0)));
-        assert_eq!(side(44.0, 44.0, NONE, North), Some(rect(20.0, 0.0, 4.0, 6.0)));
-        assert_eq!(side(44.0, 44.0, NONE, West), Some(rect(0.0, 20.0, 6.0, 4.0)));
-        assert_eq!(edges(40.0, 40.0, NONE), [NorthWest, NorthEast, SouthWest, SouthEast], "no side grip without length");
+        // The same length at every window size: the default, the minimum, a large one.
+        assert_eq!(side(808.0, 428.0, NONE, North), Some(rect(332.0, 0.0, 144.0, 6.0)));
+        assert_eq!(side(808.0, 428.0, NONE, West), Some(rect(0.0, 142.0, 6.0, 144.0)));
+        assert_eq!(side(332.0, 252.0, NONE, North), Some(rect(94.0, 0.0, 144.0, 6.0)));
+        assert_eq!(side(332.0, 252.0, NONE, South), Some(rect(94.0, 246.0, 144.0, 6.0)));
+        assert_eq!(side(332.0, 252.0, NONE, West), Some(rect(0.0, 54.0, 6.0, 144.0)));
+        assert_eq!(side(332.0, 252.0, NONE, East), Some(rect(326.0, 54.0, 6.0, 144.0)));
+        assert_eq!(side(2561.0, 1407.0, NONE, North), Some(rect(1208.5, 0.0, 144.0, 6.0)));
+        assert_eq!(side(2561.0, 1407.0, NONE, West), Some(rect(0.0, 631.5, 6.0, 144.0)));
 
-        // Left tiled only: the top and bottom grips run to the left edge.
+        // Smaller than the window allows: what lies between the arms, or nothing.
+        assert_eq!(side_span(224.0), (40.0, 144.0));
+        assert_eq!(side_span(223.0), (40.0, 143.0));
+        assert_eq!(side(200.0, 200.0, NONE, North), Some(rect(40.0, 0.0, 120.0, 6.0)));
+        assert_eq!(side(200.0, 200.0, NONE, West), Some(rect(0.0, 40.0, 6.0, 120.0)));
+        let min = |x: i32, y: i32| grip_at(332.0, 252.0, false, NONE, x as f64, y as f64);
+        assert_eq!((min(40, 0), min(93, 0), min(94, 0)), (None, None, Some(North)));
+        assert_eq!((min(0, 53), min(0, 54)), (None, Some(West)));
+        assert_eq!(edges(80.0, 80.0, NONE), [NorthWest, NorthEast, SouthWest, SouthEast], "no side grip without length");
+
+        // Left tiled only: the grips that remain keep their rectangles.
         let left = t(false, false, false, true);
-        assert_eq!(side(w, h, left, North), Some(rect(0.0, 0.0, 1124.0, 6.0)));
-        assert_eq!(side(w, h, left, South), Some(rect(0.0, 802.0, 1124.0, 6.0)));
-        assert_eq!(side(w, h, left, East), Some(rect(1138.0, 20.0, 6.0, 768.0)));
+        assert_eq!(side(w, h, left, North), Some(rect(500.0, 0.0, 144.0, 6.0)));
+        assert_eq!(side(w, h, left, South), Some(rect(500.0, 802.0, 144.0, 6.0)));
+        assert_eq!(side(w, h, left, East), Some(rect(1138.0, 332.0, 6.0, 144.0)));
         assert_eq!(edges(w, h, left), [NorthEast, SouthEast, North, South, East]);
         let on = |x: i32, y: i32| grip_at(w, h, false, left, x as f64, y as f64);
-        assert_eq!((on(0, 0), on(19, 5), on(572, 0)), (Some(North), Some(North), Some(North)));
-        assert_eq!(on(0, 807), Some(South));
         assert_eq!((on(0, 404), on(1, 20)), (None, None), "the mixer's, on the tiled edge");
-        assert_eq!((on(1143, 0), on(1143, 807)), (Some(NorthEast), Some(SouthEast)));
+        assert_eq!((on(0, 0), on(39, 5), on(1, 1), on(0, 807)), (None, None, None, None), "the dead zone");
+        assert_eq!((on(572, 0), on(1143, 0), on(1143, 807)), (Some(North), Some(NorthEast), Some(SouthEast)));
 
-        // Top-left quarter.
+        // Top-left quarter; left half; all four.
         let quarter = t(true, false, false, true);
-        assert_eq!(side(w, h, quarter, South), Some(rect(0.0, 802.0, 1124.0, 6.0)));
-        assert_eq!(side(w, h, quarter, East), Some(rect(1138.0, 0.0, 6.0, 788.0)));
         assert_eq!(edges(w, h, quarter), [SouthEast, South, East]);
         let on = |x: i32, y: i32| grip_at(w, h, false, quarter, x as f64, y as f64);
-        assert_eq!((on(572, 0), on(1143, 0), on(0, 807), on(1143, 807)), (None, Some(East), Some(South), Some(SouthEast)));
-
-        // Left half; left and right; all four.
+        assert_eq!((on(572, 0), on(1143, 0), on(1143, 1), on(0, 807)), (None, None, None, None));
+        assert_eq!((on(572, 807), on(1143, 404), on(1143, 807)), (Some(South), Some(East), Some(SouthEast)));
         let half = t(true, false, true, true);
-        assert_eq!(side(w, h, half, East), Some(rect(1138.0, 0.0, 6.0, 808.0)));
+        assert_eq!(side(w, h, half, East), Some(rect(1138.0, 332.0, 6.0, 144.0)));
         assert_eq!(edges(w, h, half), [East]);
         let lr = t(false, true, false, true);
-        assert_eq!(side(w, h, lr, North), Some(rect(0.0, 0.0, 1144.0, 6.0)));
-        assert_eq!(side(w, h, lr, South), Some(rect(0.0, 802.0, 1144.0, 6.0)));
         assert_eq!(edges(w, h, lr), [North, South]);
+        assert_eq!(side(w, h, lr, North), Some(rect(500.0, 0.0, 144.0, 6.0)));
+        assert_eq!(side(w, h, lr, South), Some(rect(500.0, 802.0, 144.0, 6.0)));
         assert!(grips(w, h, t(true, true, true, true)).is_empty());
     }
 
     /// P-34 (a): for every integer point and each of the 16 tiled
-    /// combinations, a point outside the mixer area lies in exactly one
-    /// grip, a point of it in none, and no grip lies on a tiled edge.
+    /// combinations, no grip contains a point of the mixer area, no two
+    /// grips share a point, and no grip lies on a tiled edge.
     #[test]
-    fn p34a_the_grips_cover_the_margin_once_and_never_the_mixer() {
+    fn p34a_the_grips_lie_in_the_margin_only() {
         use Edge::*;
-        for (w, h) in [(1144, 808), (332, 252), (44, 44)] {
+        for (w, h) in [(1144, 808), (332, 252), (200, 200)] {
             for bits in 0u8..16 {
                 let tiled = t(bits & 1 != 0, bits & 2 != 0, bits & 4 != 0, bits & 8 != 0);
                 let g = grips(w as f64, h as f64, tiled);
@@ -373,12 +410,12 @@ mod tests {
                         }
                         let (px, py) = (x as f64, y as f64);
                         let holding = g.iter().filter(|(_, rects)| rects.iter().any(|r| r.contains(px, py))).count();
-                        assert_eq!(holding, if on_mixer { 0 } else { 1 }, "{w}×{h} ({x}, {y}) with {tiled:?}");
+                        assert!(holding <= if on_mixer { 0 } else { 1 }, "{w}×{h} ({x}, {y}) with {tiled:?}: in {holding} grips");
                     }
                 }
             }
         }
-        // And the interior, at one point per window.
+        // And the interior, at one point.
         assert_eq!(grip_at(1144.0, 808.0, false, NONE, 572.0, 404.0), None);
     }
 
@@ -394,9 +431,11 @@ mod tests {
         // The repeat events in a grip are stopped, with no request.
         assert_eq!(d(1, Double, false, 572.0, 0.0), StopRepeat(Edge::North));
         assert_eq!(d(1, Triple, false, 572.0, 0.0), StopRepeat(Edge::North));
-        // In the mixer every kind is passed on.
+        // In the mixer and in the dead zone of the margin every kind is passed on.
         for kind in [Single, Double, Triple] {
             assert_eq!(d(1, kind, false, 572.0, 404.0), Pass, "{kind:?} in the mixer");
+            assert_eq!(d(1, kind, false, 300.0, 0.0), Pass, "{kind:?} in the dead zone");
+            assert_eq!(d(1, kind, false, 1.0, 300.0), Pass, "{kind:?} in the dead zone");
         }
         assert_eq!(d(3, Single, false, 572.0, 0.0), Pass, "button 3");
         assert_eq!(d(1, Single, true, 572.0, 0.0), Pass, "maximised");

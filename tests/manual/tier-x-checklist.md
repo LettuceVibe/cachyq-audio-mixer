@@ -66,7 +66,7 @@ Record each row in the table: date, desktop and build, pass or fail, note.
 | X-13 | Flatpak tray, NVIDIA/Wayland and GNOME | | | | |
 | X-14 | PipeWire stopped at launch | 2026-11-10 | KDE Plasma 6.8.2 Wayland, native 4872641 and Flatpak 9a2bd72 | Pass (native) | Native: retries every 15 s; PipeWire back at +20 s, mixer up at the next retry (+32 s). Flatpak, PipeWire never back: exits at 75.2 s. Flatpak cannot recover if PipeWire is down at launch: the sandbox only gets the socket if it exists at launch, so it retries until 75 s and exits. |
 | X-15 | Layout in the packaged window | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak 9a2bd72 | Pass (full layout) | Minimum (320 × 240), medium and maximised: everything scales, nothing overflows or is cut at the bottom. Chat dragged before New Music, minimised and restored. A mini virtual strip shows MAIN at the top with empty space below, as ch 50 §3.3 says. Whole-window Mini (row) layout not checked. |
-| X-16 | Transparent margin, grips, top bar and maximise button; the window move with the pointer in motion | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak a326f03 | Pass (step 10) | Owner: the top-bar move with the pointer already moving now works (shell-side `begin_move_drag` inside the press event). Earlier pass (2026-11-10, KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a): Fail (top-bar move). Margin grips resize with inward-pointing arrows; pressing and dragging on the mixer up to its edge resizes nothing; double-click on the bar does nothing; maximise shows the restore icon and tooltip. Pressing the top bar to drag while the pointer is already moving did not grab the window, also with the retry of 46efa48. Not recorded then: snapped-window gaps, evidence recording. Step 10 passed on a326f03 (see above). Step 1 passed with the 4 px margin (owner, 2026-11-10, Flatpak 5e5a0c8). Step 8 passed (owner, 2026-11-10, Flatpak 11fc9bb): KWin reported the right edges for left, right, top and bottom halves and a quarter, all false after moving away. Steps 11 and 12 passed (owner, 2026-11-10, native test build of the change after spec 3fb3981): snapped edges flush, restore by button and by drag back at the default size, no re-maximise in the log. Step 13 passed (owner, 2026-11-10, Flatpak dd0a911, 2 px margin, default 800 × 420): resizing to within 15 px maximised on DP-2 (panel, learned 1707 × 938) and DP-3 (1920 × 1080), four times, each top-bar drag restored 800 × 420, no maximise/restore loop in the log. **Still to report: step 3 (no resize from the mixer's outermost pixel); steps 11 and 12 again in the Flatpak. Since spec 5965474 and e5b1d49 (2026-11-11) the whole 6 px margin resizes with the standard cursors and the shell starts the resize inside the press: steps 1, 2, 4, 8 and 14 are rewritten and wait for the owner on that build.** |
+| X-16 | Transparent margin, grips, top bar and maximise button; the window move with the pointer in motion | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak a326f03 | Pass (step 10) | Owner: the top-bar move with the pointer already moving now works (shell-side `begin_move_drag` inside the press event). Earlier pass (2026-11-10, KDE Plasma 6.8.2 Wayland, Flatpak 0726d9a): Fail (top-bar move). Margin grips resize with inward-pointing arrows; pressing and dragging on the mixer up to its edge resizes nothing; double-click on the bar does nothing; maximise shows the restore icon and tooltip. Pressing the top bar to drag while the pointer is already moving did not grab the window, also with the retry of 46efa48. Not recorded then: snapped-window gaps, evidence recording. Step 10 passed on a326f03 (see above). Step 1 passed with the 4 px margin (owner, 2026-11-10, Flatpak 5e5a0c8). Step 8 passed (owner, 2026-11-10, Flatpak 11fc9bb): KWin reported the right edges for left, right, top and bottom halves and a quarter, all false after moving away. Steps 11 and 12 passed (owner, 2026-11-10, native test build of the change after spec 3fb3981): snapped edges flush, restore by button and by drag back at the default size, no re-maximise in the log. Step 13 passed (owner, 2026-11-10, Flatpak dd0a911, 2 px margin, default 800 × 420): resizing to within 15 px maximised on DP-2 (panel, learned 1707 × 938) and DP-3 (1920 × 1080), four times, each top-bar drag restored 800 × 420, no maximise/restore loop in the log. **Still to report: step 3 (no resize from the mixer's outermost pixel); steps 11 and 12 again in the Flatpak. Since spec 5965474 and e5b1d49 (2026-11-11) the margin is 6 px, the cursors are the standard ones and the shell starts the resize inside the press; the owner tried the whole-margin build 13992f7 and asked the same day for the zones marked in a screenshot (spec 5d723f0: 40 px corners, a 144 px piece at the middle of each side, the rest a dead zone). Steps 1, 2, 4, 8 and 14 are rewritten and wait for the owner on that build.** |
 | X-17 | Mini rows: row tabs, their buttons and alignment | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak a326f03 | Pass (step 6) | Owner: the reset and minimise buttons on the row tab, after the name, work. Earlier pass (Flatpak 0726d9a): Pass; the owner had asked for those buttons there. |
 | X-18 | New stock colours; DYN, EQ and COLOR swatches; M and S lit like the other buttons; RESET and USE ALL reset everything | 2026-11-10 | KDE Plasma 6.8.2 Wayland, Flatpak a326f03 | Pass (step 4) | Owner: RESET and USE ALL now reset every colour. Earlier pass (Flatpak 0726d9a): Pass, "perfect"; the owner had asked for that behaviour. |
 | W-01 | WebKitGTK: chapter 50 §7 items 1–16 | | | | |
@@ -332,14 +332,15 @@ outermost 2 px to the mixer's edge (accepted with the 6 px margin, chapter 50
 Why: on KDE Plasma under Wayland, grabbing just inside the window resized it
 (the 3 px band at the window's edge still lay over the mixer's outermost
 pixels). Since 2026-11-10 the window is transparent and the mixer is inset by
-a margin, and no press on the mixer resizes. Since 2026-11-11 (spec 5965474,
-e5b1d49; owner: "just make like modern desktop apps") the margin is 6 px and
-the whole of it resizes, as in other desktop applications: each corner within
-20 px of the window's corner, each side everywhere between, with the standard
-double-headed cursors; there is no dead zone, and on Linux the shell starts
-the resize inside the press (chapter 30 §7.20). The bar has no double-click
-maximise, and the maximise button shows the window's state (chapter 50 §2,
-§4.1, §5.13).
+a margin, and no press on the mixer resizes. Since 2026-11-11 the margin is
+6 px, the cursors are the standard double-headed ones and on Linux the shell
+starts the resize inside the press (spec 5965474, e5b1d49; chapter 30 §7.20).
+The grips are the zones the owner marked in a screenshot the same day (spec
+5d723f0): each corner within 40 px of the window's corner, and a 144 px piece
+centred on each side, the same length at every window size; the rest of the
+margin is a dead zone. (For one build, 13992f7, the whole margin resized.)
+The bar has no double-click maximise, and the maximise button shows the
+window's state (chapter 50 §2, §4.1, §5.13).
 
 Since 2026-11-10 (after the first try of this check) the top bar also moves
 the window when the pointer is already moving as the button goes down: on
@@ -354,19 +355,19 @@ available), not maximised:
 
 1. Look at the window's edge. Look for: the desktop shows through a 6 px
    margin on every side of the mixer.
-2. **Every point of the margin resizes.** Run the app with
+2. **The marked zones resize.** Run the app with
    `flatpak run --env=RUST_LOG=debug io.github.LettuceVibe.CachyQ` and keep
    its standard error in view. Hover, then drag, in the margin just outside
-   the mixer at each of the four corners and at several points along each
-   side, near its ends as well as its centre: first with the pointer at rest,
-   then **with the pointer already moving as the button goes down** (sweep
-   towards the edge and press without stopping), ten tries at each corner and
-   each side. Look for: the theme's standard double-headed resize cursor
-   (up-down at the top and bottom, left-right at the sides, diagonal at the
-   corners; during the drag the desktop shows its own), and **the window
-   resizes in every try**, at rest and in motion; each corner resizes from
-   within 20 px of the window's corner along both sides, each side everywhere
-   between. Each try shows a debug line `window resize: press taken,
+   the mixer at each of the four corners and at the middle of each side:
+   first with the pointer at rest, then **with the pointer already moving as
+   the button goes down** (sweep towards the edge and press without
+   stopping), ten tries at each corner and each side. Look for: the theme's
+   standard double-headed resize cursor (up-down at the top and bottom,
+   left-right at the sides, diagonal at the corners; during the drag the
+   desktop shows its own), and **the window resizes in every try**, at rest
+   and in motion; each corner resizes from within 40 px of the window's
+   corner along both sides, each side from a 144 px piece centred on it.
+   Each try shows a debug line `window resize: press taken,
    begin_resize_drag(<grip>, button 1, x …, y …, time …)` with a time that is
    not 0. If a try fails, write down the pace, the grip, whether a line
    appeared and what it said, and report it to the owner; the step does not
@@ -376,10 +377,13 @@ available), not maximised:
    bar included. Look for: nothing resizes and no resize cursor appears over
    the mixer; on the top bar the window moves, elsewhere the press acts on
    what is under it.
-4. Press in the margin with the right button, along each side and at each
-   corner. Look for: nothing happens: the window neither resizes nor moves,
-   nothing in the mixer reacts, no menu opens. (There is no dead zone any
-   more: with the left button every point of the margin resizes, step 2.)
+4. **The dead zone.** Hover, then press and drag, in the margin between a
+   corner's 40 px arm and the side's middle piece (at the default window that
+   is 292 px along the top and bottom and 102 px along the sides), including
+   beside the top bar, with the left and the right button; and press a grip
+   with the right button. Look for: nothing happens: the cursor stays the
+   default one, the window neither resizes nor moves, nothing in the mixer
+   reacts, no menu opens.
 5. Double-click the top bar. Look for: the window does not maximise.
 6. Press the maximise button. Look for: the window maximises and the button
    shows two overlapping squares with the tooltip "Restore". Press it again:
@@ -394,8 +398,8 @@ available), not maximised:
    the screen edge or corner until the tile preview shows). Look for: on every
    tiled edge the mixer lies flush against the screen (no gap) and no resize
    cursor appears there; the other edges keep the 6 px margin and their grips,
-   which still resize along their whole length (for a left half: the whole
-   right side; for a top-left quarter: the bottom and right sides and the
+   where they always are (for a left half: only the right side's middle
+   piece; for a top-left quarter: the bottom and right sides' pieces and the
    bottom-right corner);
    un-tiling (drag away or Meta+arrow back) restores the margin on every edge.
    Note the `window tiled: top=… right=… bottom=… left=…` lines the terminal
@@ -477,8 +481,8 @@ step 10 (a file with the terminal's output), and
     6 px margin). Look for: on the mixer nothing resizes and no resize cursor
     appears (in particular not the toolkit's outward arrow); a press acts on
     what is under it (the top bar moves the window). In the margin only the
-    grips' own cursors appear. The log shows `edge band: own handlers
-    connected before tao` once at start.
+    grips' own cursors appear, and none in the dead zone. The log shows `edge
+    band: own handlers connected before tao` once at start.
 
 ## X-17 Mini rows: row tabs, their buttons and alignment
 
@@ -605,7 +609,7 @@ resize the window while you look.
 | 11 | NVIDIA/Wayland only (X-13) | No protocol error |
 | 12 | Use the title bar and grips | They work (W-03) |
 | 13 | Open a dropdown near a group's edge | It is not clipped and not under the next column |
-| 14 | Move the pointer along the window's edges | The standard double-headed resize cursors appear everywhere in the transparent 6 px margin outside the mixer (the corners within 20 px of the window's corner, the sides between), never over the mixer, and do not fight the title bar (X-16) |
+| 14 | Move the pointer along the window's edges | The standard double-headed resize cursors appear only in the transparent 6 px margin outside the mixer, at the corners (within 40 px of the window's corner) and over the 144 px piece at the middle of each side, never over the mixer or in the rest of the margin, and do not fight the title bar (X-16) |
 | 15 | Double-click the title bar | Nothing special: each press just starts a move, and the window does not maximise (the maximise button does) |
 | 16 | Start the app cold | Label widths and heights do not change a moment after the window appears |
 
@@ -648,12 +652,13 @@ Under both X11 and Wayland, native and Flatpak:
 3. Double-click the bar: the window does not maximise (each press starts a
    move). The maximise button maximises, then shows "Restore" with two
    overlapping squares; pressing it again restores.
-4. Move the pointer to each of the four corners and to several points along
-   each side, in the transparent 6 px margin just outside the mixer: the
-   standard double-headed resize cursor appears; drag resizes, also when the
-   pointer is already moving as the button goes down. On the mixer's own
-   outermost pixels nothing resizes. The margin and the grips are gone while
-   maximised.
+4. Move the pointer to each of the four corners and to the middle of each
+   side, in the transparent 6 px margin just outside the mixer: the standard
+   double-headed resize cursor appears; drag resizes, also when the pointer
+   is already moving as the button goes down. On the mixer's own outermost
+   pixels, and along the margin between a corner's 40 px arm and a side's
+   144 px middle piece, nothing resizes. The margin and the grips are gone
+   while maximised.
 5. Window buttons (minimise, maximise, close) work; close goes to the tray.
 6. Resize, wait half a second, quit and start again: the size is remembered
    (not when maximised).
