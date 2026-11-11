@@ -320,6 +320,42 @@
   const libraryMatch = $derived(eq && libraryShown ? libraryList.find((p) => sameBands(p.bands, panelBands(eq.bands))) : undefined);
   const categoryLabel = (c: LibraryCategory) => LIBRARY_CATEGORIES.find((x) => x.key === c)!.label;
 
+  /** The list shown: it is as tall as the window leaves room for under the
+   *  menu (240 px at most, 72 px at least), so the rows after it stay on
+   *  screen; and the wheel scrolls it directly, since the web view does not
+   *  always scroll a list inside the scaled mixer layer on its own. */
+  function libraryRows(node: HTMLElement, _shown: unknown) {
+    const fit = () => {
+      const menu = node.closest<HTMLElement>(".menu");
+      if (!menu || menu.offsetHeight === 0) return;
+      const m = menu.getBoundingClientRect();
+      const scale = m.height / menu.offsetHeight;
+      const rest = menu.offsetHeight - node.offsetHeight;
+      const room = (window.innerHeight - 8 - m.top) / scale - rest;
+      node.style.maxHeight = `${Math.round(Math.min(240, Math.max(72, room)))}px`;
+    };
+    const wheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.deltaY === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? node.clientHeight : 1;
+      node.scrollTop += e.deltaY * step;
+    };
+    fit();
+    node.addEventListener("wheel", wheel, { passive: false });
+    window.addEventListener("resize", fit);
+    return {
+      update: () => {
+        node.scrollTop = 0;
+        requestAnimationFrame(fit);
+      },
+      destroy: () => {
+        node.removeEventListener("wheel", wheel);
+        window.removeEventListener("resize", fit);
+      },
+    };
+  }
+
   function applyLibrary(p: LibraryPreset) {
     if (!eq) return;
     setEq({ enabled: true, bands: applyPanelBands(eq.bands, p.bands.map((b) => ({ ...b }))) });
@@ -397,7 +433,14 @@
       </div>
       <div class="libsearch">
         <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><circle cx="5" cy="5" r="3.4" fill="none" stroke="currentColor" stroke-width="1.25" /><path d="M7.6 7.6 11 11" stroke="currentColor" stroke-width="1.25" /></svg>
-        <input type="search" placeholder="Search presets" aria-label="Search presets" spellcheck="false" autocomplete="off" bind:value={librarySearch} onkeydown={(e) => e.stopPropagation()} />
+        <input type="search" placeholder="Search presets" aria-label="Search presets" spellcheck="false" autocomplete="off" bind:value={librarySearch} onkeydown={(e) => {
+            // Escape clears typed text first; with none, it closes the menu.
+            if (e.key !== "Escape") e.stopPropagation();
+            else if (librarySearch) {
+              e.stopPropagation();
+              librarySearch = "";
+            }
+          }} />
         {#if librarySearch}
           <button class="clear" aria-label="Clear search" onclick={() => (librarySearch = "")}>×</button>
         {/if}
@@ -412,7 +455,7 @@
         {/if}
       {/if}
       {#if libraryShown}
-        <div class="librows" role="listbox" aria-label="Built-in presets">
+        <div class="librows" role="listbox" aria-label="Built-in presets" use:libraryRows={library}>
           {#each libraryList as p (libraryKey(p.category, p.name))}
             {@const fav = eqLibrary.favourites.includes(libraryKey(p.category, p.name))}
             <div class="librow">
@@ -628,8 +671,20 @@
     display: flex;
     flex-direction: column;
     max-height: 240px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
+    overflow-y: scroll;
+    min-height: 0;
+    flex: none;
+  }
+  /* The thumb must show on the menu's own shade. */
+  .librows::-webkit-scrollbar {
+    width: 8px;
+  }
+  .librows::-webkit-scrollbar-thumb {
+    background: var(--text-3);
+    border-radius: 4px;
+  }
+  .librows::-webkit-scrollbar-track {
+    background: rgba(0, 0, 0, 0.3);
   }
   .librow {
     flex: none;
