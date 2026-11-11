@@ -3,8 +3,6 @@
  *  row under the header and what they put on the page, with the preferences
  *  store talking to a spy; and P-40 and the dim rules, read from the
  *  components' own styles. */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, unmount } from "svelte";
 import { appState, clone } from "../test/fixtures";
@@ -16,6 +14,13 @@ import { ui } from "../lib/state/ui.svelte";
 import { stockTheme } from "../lib/utils/looks";
 import type { UiPrefs } from "../lib/types";
 import ColorsPanel from "./ColorsPanel.svelte";
+// The components' own source text, for the style checks.
+import busStripSrc from "./BusStrip.svelte?raw";
+import faderSrc from "./Fader.svelte?raw";
+import inputStripSrc from "./InputStrip.svelte?raw";
+import knobSrc from "./Knob.svelte?raw";
+import knobRowSrc from "./KnobRow.svelte?raw";
+import meterSrc from "./Meter.svelte?raw";
 
 const mounted: Array<Record<string, unknown>> = [];
 let saved: UiPrefs[] = [];
@@ -175,7 +180,15 @@ describe("P-41 the meter lights' status line", () => {
 });
 
 describe("P-40 and P-42 the styles, as the components hold them", () => {
-  const css = (file: string) => readFileSync(resolve(__dirname, file), "utf8");
+  const SOURCES: Record<string, string> = {
+    "BusStrip.svelte": busStripSrc,
+    "Fader.svelte": faderSrc,
+    "InputStrip.svelte": inputStripSrc,
+    "Knob.svelte": knobSrc,
+    "KnobRow.svelte": knobRowSrc,
+    "Meter.svelte": meterSrc,
+  };
+  const css = (file: string) => SOURCES[file]!;
   const rule = (text: string, selector: string) => {
     const at = text.indexOf(`\n  ${selector} {`);
     expect(at, `${selector} has a rule`).toBeGreaterThanOrEqual(0);
@@ -206,13 +219,13 @@ describe("P-40 and P-42 the styles, as the components hold them", () => {
     for (const m of style.matchAll(/rgba?\(([^)]*)\)/g)) expect(m[1]!.replace(/\s/g, "")).toMatch(/^(255,255,255|0,0,0),/);
   });
 
-  it("dims every lit button and the knob by the factor, and the meters by an eighth of it", () => {
+  it("dims every lit button and the knob by the factor, and leaves the meters alone", () => {
     for (const file of ["InputStrip.svelte", "KnobRow.svelte", "BusStrip.svelte"]) {
       expect(css(file), file).toMatch(/filter: brightness\(var\(--dim-factor, 1\)\);/);
     }
     const knob = css("Knob.svelte");
     expect(knob.match(/calc\(var\(--dim-factor, 1\) \* 100%\), black\)/g)).toHaveLength(4);
-    const meter = css("Meter.svelte");
-    expect(meter.match(/brightness\(calc\(1 - \(1 - var\(--dim-factor, 1\)\) \* 0\.125\)\)/g)).toHaveLength(2);
+    // The meters are not dimmed at all.
+    expect(css("Meter.svelte")).not.toMatch(/--dim-factor/);
   });
 });
