@@ -157,7 +157,10 @@
          press on any of it moves the window. -->
     <Banner color={prefs.theme.mainColor ?? null} markX={place.x} />
     <div class="fade" aria-hidden="true"></div>
-    <div class="cluster" bind:this={clusterEl}>
+  </div>
+  <!-- Outside the banner, which clips its artwork: the menus these open must
+       be free to drop below the bar. -->
+  <div class="cluster" bind:this={clusterEl}>
       <div class="profile"><ProfileMenu /></div>
       <SettingsMenu />
       <span class="sep" aria-hidden="true"></span>
@@ -181,7 +184,6 @@
       <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.25" /></svg>
     </button>
       </div>
-    </div>
   </div>
 </header>
 
@@ -216,9 +218,9 @@
   }
   .cluster {
     position: absolute;
-    right: 4px;
-    top: 0;
-    bottom: 0;
+    right: 6px;
+    top: 3px;
+    height: 34px;
     display: flex;
     align-items: center;
     gap: 8px;
