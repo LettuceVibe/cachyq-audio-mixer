@@ -172,47 +172,73 @@
     cursor: pointer;
     touch-action: none;
   }
+  /* A slot cut into the panel: dark, with a lit edge and an inner shadow. */
   .track {
     position: absolute;
     left: 50%;
     top: 0;
     bottom: 0;
-    width: 4px;
-    margin-left: -2px;
-    background: var(--bg-0);
-    border-radius: 2px;
-    box-shadow: var(--track-shadow);
+    width: 6px;
+    margin-left: -3px;
+    background: var(--track-fill);
+    border: 1px solid var(--track-edge);
+    border-radius: 3px;
+    box-shadow:
+      inset 0 2px 3px rgba(0, 0, 0, 0.8),
+      0 1px 0 var(--hl-top);
+    box-sizing: border-box;
   }
+  /* The cap of a mixing-desk fader: bevelled towards a groove across its
+     middle, ridged for grip, with a bright index line in the groove and a
+     shadow under it. Its colours come from the look's tokens, so it follows
+     the MAIN APP colour. */
   .handle {
     position: absolute;
-    left: 0;
-    width: 34px;
-    height: 14px;
+    left: 2px;
+    width: 30px;
+    height: 24px;
     transform: translateY(-50%);
-    background: var(--bg-3);
-    border: 1px solid var(--border-1);
-    border-radius: 2px;
+    border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--knob-cap-edge));
+    border-radius: 3px;
+    background:
+      repeating-linear-gradient(to bottom, rgba(255, 255, 255, 0.07) 0 1px, transparent 1px 3px),
+      linear-gradient(
+        to bottom,
+        color-mix(in srgb, var(--text-2) 34%, var(--handle-fill)) 0%,
+        color-mix(in srgb, var(--text-2) 14%, var(--handle-fill)) 22%,
+        var(--handle-fill) 42%,
+        var(--track-fill) 47%,
+        var(--track-fill) 53%,
+        var(--handle-fill) 58%,
+        color-mix(in srgb, var(--text-2) 8%, var(--handle-fill)) 80%,
+        color-mix(in srgb, var(--text-2) 18%, var(--handle-fill)) 100%
+      );
     box-shadow:
-      inset 0 1px 0 var(--hl-top),
-      0 1px 2px rgba(0, 0, 0, 0.4);
+      inset 0 1px 0 rgba(255, 255, 255, 0.22),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.7),
+      0 3px 5px rgba(0, 0, 0, 0.75),
+      0 0 6px color-mix(in srgb, var(--panel-glow) 40%, transparent);
     pointer-events: none;
   }
+  /* The index line, lying in the groove. */
   .handle::after {
     content: "";
     position: absolute;
-    left: 4px;
-    right: 4px;
+    left: 3px;
+    right: 3px;
     top: 50%;
     height: 2px;
     margin-top: -1px;
     border-radius: 1px;
-    background: var(--text-1);
+    background: var(--hot-white);
+    box-shadow: 0 0 4px color-mix(in srgb, var(--accent) 70%, transparent);
   }
   .fader:hover .handle {
-    background: var(--bg-4);
+    filter: brightness(1.2);
   }
   .fader.dragging .handle {
     border-color: var(--accent);
+    filter: brightness(1.3);
   }
 
   .fader.horizontal {
@@ -226,8 +252,8 @@
     top: 50%;
     bottom: auto;
     width: auto;
-    height: 4px;
-    margin: -2px 0 0;
+    height: 6px;
+    margin: -3px 0 0;
   }
   .metertrack {
     position: absolute;
@@ -248,10 +274,21 @@
     pointer-events: none;
   }
   .horizontal .handle {
+    left: auto;
     top: 0;
-    width: 10px;
+    width: 12px;
     height: 16px;
     transform: translateX(-50%);
+    background:
+      repeating-linear-gradient(to right, rgba(255, 255, 255, 0.07) 0 1px, transparent 1px 3px),
+      linear-gradient(
+        to right,
+        color-mix(in srgb, var(--text-2) 30%, var(--handle-fill)) 0%,
+        var(--handle-fill) 40%,
+        var(--track-fill) 50%,
+        var(--handle-fill) 60%,
+        color-mix(in srgb, var(--text-2) 16%, var(--handle-fill)) 100%
+      );
   }
   .horizontal .handle::after {
     left: 50%;
