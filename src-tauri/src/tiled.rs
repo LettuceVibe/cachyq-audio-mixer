@@ -222,6 +222,19 @@ mod gtk_watcher {
                 g.filter.borrow_mut().drop_configure((w as i32, h as i32))
             });
         }
+        // The windowing layer (tao) sets its own resize cursor on the
+        // top-level within 5 px of each edge of an undecorated window, and the
+        // page's cursor-less mixer inherits it there: a second, outward-pointing
+        // cursor on the mixer's outer pixels. Only the page's grips have resize
+        // cursors (chapter 50 §2), so it is cleared after every such motion.
+        window.connect_motion_notify_event(|win, _| {
+            if let Some(w) = win.window() {
+                if w.cursor().is_some() {
+                    w.set_cursor(None);
+                }
+            }
+            Propagation::Proceed
+        });
         window.connect_window_state_event(move |win, event| {
             let s = event.new_window_state();
             let actions = g.holder.borrow_mut().on(geo::Event::State {
