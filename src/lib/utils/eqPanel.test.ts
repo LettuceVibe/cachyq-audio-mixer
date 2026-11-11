@@ -113,7 +113,7 @@ describe("D-10 EQ panel numbers", () => {
   });
 });
 
-describe("P-03 RESET", () => {
+describe("P-03 the reset icon (RESET until 2026-11-11)", () => {
   it("restores the four main bands only", () => {
     const bands = defaultBands();
     bands[1] = bell(700, 5, 3);
