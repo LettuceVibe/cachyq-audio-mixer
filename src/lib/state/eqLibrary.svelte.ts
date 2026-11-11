@@ -4,7 +4,7 @@
  *  the web view's local storage, like the window's remembered size. */
 import { mixer, stripNode } from "./mixer.svelte";
 import { applyPanelBands } from "../utils/eqPresets";
-import { gamePresetFor, libraryKey, type LibraryCategory } from "../utils/eqLibrary";
+import { gamePresetFor, libraryKey, libraryPresets, type LibraryCategory, type LibraryPreset } from "../utils/eqLibrary";
 
 const FAVOURITES_KEY = "cachyq.eqLibrary.favourites";
 const AUTO_KEY = "cachyq.eqLibrary.autoGames";
@@ -56,7 +56,7 @@ let primed = false;
 /** Looks at the programs that are playing: a newly playing one whose name is
  *  a GAMES preset gets that preset on the strip it plays into. Programs
  *  already playing when the app starts are only noted, never acted on. */
-export function watchGames(): void {
+export function watchGames(games: readonly LibraryPreset[] = libraryPresets("games")): void {
   const playing = (mixer.apps ?? []).filter((a) => a.playing && a.playbackTarget);
   // A program is forgotten only when it is gone, not when it falls silent:
   // a game that pauses its sound does not get its preset a second time.
@@ -66,11 +66,17 @@ export function watchGames(): void {
     if (seen.has(a.id)) continue;
     seen.add(a.id);
     if (!primed || !eqLibrary.autoGames) continue;
-    const preset = gamePresetFor(a.label);
+    const preset = gamePresetFor(a.label, games);
     const strip = mixer.strips.find((s) => stripNode(s.id) === a.playbackTarget);
     if (!preset || !strip) continue;
     mixer.setEq(strip.id, { enabled: true, bands: applyPanelBands(strip.eq.bands, preset.bands.map((b) => ({ ...b }))) });
     eqLibrary.lastAuto = { app: a.label, preset: preset.name, strip: strip.label };
   }
   if (mixer.connected) primed = true;
+}
+
+/** Forgets every program seen, as when the app has just started (tests). */
+export function forgetGames(): void {
+  seen.clear();
+  primed = false;
 }
