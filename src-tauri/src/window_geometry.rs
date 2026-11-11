@@ -64,6 +64,8 @@ pub enum Action {
     ArmSettle,
     /// Cancel a pending settle timer.
     CancelSettle,
+    /// A work area was learned (the holder's list changed): save the list.
+    Learn(i32, i32),
 }
 
 /// The guard after a restore: until the default size has been allocated
@@ -89,11 +91,23 @@ pub struct Holder {
     size: Option<(i32, i32)>,
     /// A settle timer is pending (armed and not cancelled).
     armed: bool,
+    /// Work areas learned while maximised, most recent first.
+    learned: Vec<(i32, i32)>,
 }
 
 impl Holder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A holder that already knows these work areas (from the file).
+    pub fn with_learned(learned: Vec<(i32, i32)>) -> Self {
+        Holder { learned, ..Self::default() }
+    }
+
+    /// The learned work areas, most recent first.
+    pub fn learned(&self) -> &[(i32, i32)] {
+        &self.learned
     }
 
     /// The margins now.
@@ -124,14 +138,22 @@ impl Holder {
                 self.follow_guard(window);
                 if self.size != Some(window) {
                     self.size = Some(window);
-                    if !self.maximized {
-                        self.armed = true;
-                        out.push(Action::ArmSettle);
-                    }
+                    self.armed = true;
+                    out.push(Action::ArmSettle);
                 }
             }
             Event::Settled { monitors } => {
-                if std::mem::take(&mut self.armed) && self.full_monitor(&monitors) {
+                if !std::mem::take(&mut self.armed) {
+                    return out;
+                }
+                if self.maximized {
+                    // Margins are 0: the window is the work area.
+                    if let Some(size) = self.size {
+                        if crate::work_areas::learn(&mut self.learned, size) {
+                            out.push(Action::Learn(size.0, size.1));
+                        }
+                    }
+                } else if self.full_monitor(&monitors) {
                     out.push(Action::Maximize);
                 }
             }
@@ -166,6 +188,7 @@ impl Holder {
         let mixer = (window.0 - m.left - m.right, window.1 - m.top - m.bottom);
         monitors
             .iter()
+            .chain(self.learned.iter())
             .any(|&(mw, mh)| (mixer.0 - mw).abs() <= SNAP_TO_MAXIMISE_PX && (mixer.1 - mh).abs() <= SNAP_TO_MAXIMISE_PX)
     }
 }
@@ -356,7 +379,7 @@ mod tests {
         // (q) the restore guard waits for the default size.
         let mut h = Holder::new();
         h.on(Event::State { maximized: true, tiled: NONE });
-        assert!(!alloc(&mut h, (1924, 1084)), "(2) while maximised: no timer");
+        assert!(alloc(&mut h, (1924, 1084)), "(2) while maximised: arms (to learn)");
         assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(800, 420)]);
         alloc(&mut h, (1924, 1084)); // (4): the same size as (2)
         assert!(alloc(&mut h, (1711, 943)), "(5)");
@@ -378,6 +401,41 @@ mod tests {
         assert!(!settled(&mut h, &small));
         assert!(alloc(&mut h, (802, 422)));
         assert!(settled(&mut h, &small), "(r)");
+
+        // Learned work areas, monitors [1707 × 960].
+        let dp2 = [(1707, 960)];
+        assert!(maximises(&mut Holder::with_learned(vec![(1707, 938)]), (1704, 934), &dp2), "(s)");
+        assert!(!maximises(&mut Holder::with_learned(vec![(1707, 938)]), (1711, 924), &dp2), "(t)");
+        assert!(!maximises(&mut Holder::new(), (1704, 934), &dp2), "(u)");
+
+        // (v) learning while maximised.
+        let learns = |out: &[Action]| -> Vec<(i32, i32)> {
+            out.iter().filter_map(|a| if let Action::Learn(w, h) = a { Some((*w, *h)) } else { None }).collect()
+        };
+        let mut h = Holder::new();
+        h.on(Event::State { maximized: true, tiled: NONE });
+        assert!(alloc(&mut h, (1707, 938)));
+        let out = h.on(Event::Settled { monitors: dp2.to_vec() });
+        assert_eq!(learns(&out), [(1707, 938)]);
+        assert!(!out.contains(&Action::Maximize));
+        assert!(!alloc(&mut h, (1707, 938)));
+        assert!(learns(&h.on(Event::Settled { monitors: dp2.to_vec() })).is_empty());
+        assert!(alloc(&mut h, (1700, 900)));
+        assert_eq!(learns(&h.on(Event::Settled { monitors: dp2.to_vec() })), [(1700, 900)]);
+        assert_eq!(h.learned(), [(1700, 900), (1707, 938)]);
+        assert!(alloc(&mut h, (1707, 938)));
+        assert_eq!(learns(&h.on(Event::Settled { monitors: dp2.to_vec() })), [(1707, 938)]);
+        assert_eq!(h.learned(), [(1707, 938), (1700, 900)]);
+
+        // (w) at most 8, the oldest dropped.
+        let eight: Vec<(i32, i32)> = (0..8).map(|i| (1000 + i, 500)).collect();
+        let mut h = Holder::with_learned(eight);
+        h.on(Event::State { maximized: true, tiled: NONE });
+        alloc(&mut h, (1707, 938));
+        assert_eq!(learns(&h.on(Event::Settled { monitors: dp2.to_vec() })), [(1707, 938)]);
+        assert_eq!(h.learned().len(), 8);
+        assert_eq!(h.learned()[0], (1707, 938));
+        assert_eq!(h.learned()[7], (1006, 500));
     }
 
     #[test]

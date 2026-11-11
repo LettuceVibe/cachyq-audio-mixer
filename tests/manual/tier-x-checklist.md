@@ -413,6 +413,10 @@ available), not maximised:
     not. Then drag the maximised window by its top bar: it comes back at
     800 × 420 and stays restored, also on the third and later tries. Do it
     on each monitor.
+    On a monitor with a panel (spec 70a36c0): maximise the window there once
+    with the button first (the log shows `window work area learned: WxH`);
+    after that, resizing to within 15 px of the panel's edge maximises it,
+    also after quitting and starting again (`work-areas.toml` keeps it).
 
 10. **The window move with the pointer in motion.** Run the app from a
     terminal with `RUST_LOG=debug` (the Flatpak:

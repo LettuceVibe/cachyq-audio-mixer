@@ -113,6 +113,13 @@ mod gtk_watcher {
                     log::debug!("window as large as its monitor: maximising");
                     win.maximize();
                 }
+                geo::Action::Learn(w, h) => {
+                    log::debug!("window work area learned: {w}x{h}");
+                    let list = g.holder.borrow().learned().to_vec();
+                    if let Err(e) = g.areas.save(&list) {
+                        log::warn!("cannot save {}: {e}", g.areas.path().display());
+                    }
+                }
                 geo::Action::CancelSettle => {
                     if let Some(old) = g.timer.borrow_mut().take() {
                         old.remove();
@@ -141,6 +148,8 @@ mod gtk_watcher {
         last: Cell<Option<geo::Margins>>,
         /// The pending settle timer of item 3.
         timer: RefCell<Option<gtk::glib::SourceId>>,
+        /// Where the learned work areas are kept.
+        areas: crate::work_areas::WorkAreasFile,
     }
 
     /// The sizes of every monitor of the display, in logical px. Every one:
@@ -157,13 +166,19 @@ mod gtk_watcher {
             .collect()
     }
 
-    pub fn connect(window: &gtk::ApplicationWindow, state: TiledState, app: AppHandle) {
+    pub fn connect(window: &gtk::ApplicationWindow, state: TiledState, app: AppHandle, areas: crate::work_areas::WorkAreasFile) {
         let start = window.window().map(|w| from_state(w.state())).unwrap_or_default();
         state.update(start);
         log::debug!("{}", start.log_line());
 
         // The geometry holder (chapter 30 §7.18), on the main thread only.
-        let g = Rc::new(Geo { holder: RefCell::new(geo::Holder::new()), last: Cell::new(None), timer: RefCell::new(None) });
+        let learned = areas.load();
+        let g = Rc::new(Geo {
+            holder: RefCell::new(geo::Holder::with_learned(learned)),
+            last: Cell::new(None),
+            timer: RefCell::new(None),
+            areas,
+        });
         if let Some(w) = window.window() {
             let s = w.state();
             let mut h = g.holder.borrow_mut();
