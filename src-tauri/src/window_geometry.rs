@@ -11,7 +11,7 @@ use crate::tiled::Tiled;
 /// The outer margin on an edge that is not tiled, in logical px (chapter 50 §2).
 pub const MARGIN: i32 = 4;
 /// The window's default size, margin included (chapter 30 §7.10).
-pub const DEFAULT_SIZE: (i32, i32) = (799, 413);
+pub const DEFAULT_SIZE: (i32, i32) = (808, 428);
 
 /// The four margins, by edge, in logical px.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,14 +172,14 @@ mod tests {
         let mon = Some((1920, 1080));
         let events = [
             Event::Realize,
-            Event::Allocate { window: (799, 413), monitor: mon },
-            Event::Allocate { window: (799, 413), monitor: mon },
+            Event::Allocate { window: (808, 428), monitor: mon },
+            Event::Allocate { window: (808, 428), monitor: mon },
             Event::State { maximized: false, tiled: left },
-            Event::Allocate { window: (795, 413), monitor: mon },
+            Event::Allocate { window: (804, 428), monitor: mon },
             Event::State { maximized: true, tiled: left },
             Event::Allocate { window: (1920, 1080), monitor: mon },
             Event::State { maximized: false, tiled: NONE },
-            Event::Allocate { window: (799, 413), monitor: mon },
+            Event::Allocate { window: (808, 428), monitor: mon },
         ];
         let mut h = Holder::new();
         let mut all = Vec::new();
@@ -229,8 +229,8 @@ mod tests {
         }
         let at: Vec<usize> = per_event.iter().enumerate().filter(|(_, s)| !s.is_empty()).map(|(i, _)| i).collect();
         assert_eq!(at, [3, 5], "after each maximised → not maximised, and only then");
-        assert_eq!(per_event[3], [(799, 413)]);
-        assert_eq!(per_event[5], [(799, 413)]);
+        assert_eq!(per_event[3], [(808, 428)]);
+        assert_eq!(per_event[5], [(808, 428)]);
     }
 
     fn maximises(h: &mut Holder, window: (i32, i32), monitor: (i32, i32)) -> bool {
@@ -266,20 +266,20 @@ mod tests {
         let mut h = Holder::new();
         h.on(Event::State { maximized: true, tiled: NONE });
         let out = h.on(Event::State { maximized: false, tiled: NONE });
-        assert_eq!(sizes(&out), [(799, 413)]);
-        assert!(!maximises(&mut h, (799, 413), small), "guarded");
-        assert!(!maximises(&mut h, (799, 413), small), "still guarded");
-        assert!(maximises(&mut h, (805, 413), small), "the guard ends when the size differs");
-        assert!(maximises(&mut holder(false, NONE), (799, 413), small), "a fresh holder has no guard");
+        assert_eq!(sizes(&out), [(808, 428)]);
+        assert!(!maximises(&mut h, (808, 428), small), "guarded");
+        assert!(!maximises(&mut h, (808, 428), small), "still guarded");
+        assert!(maximises(&mut h, (814, 428), small), "the guard ends when the size differs");
+        assert!(maximises(&mut holder(false, NONE), (808, 428), small), "a fresh holder has no guard");
 
         // The old maximised size allocated again after the restore (found in
         // the owner's test, 2026-11-10).
         let mut h = Holder::new();
         h.on(Event::State { maximized: true, tiled: NONE });
         assert!(!maximises(&mut h, (1928, 1088), mon), "while maximised");
-        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(799, 413)]);
+        assert_eq!(sizes(&h.on(Event::State { maximized: false, tiled: NONE })), [(808, 428)]);
         assert!(!maximises(&mut h, (1928, 1088), mon), "the stale maximised size is guarded");
-        assert!(!maximises(&mut h, (799, 413), mon));
+        assert!(!maximises(&mut h, (808, 428), mon));
         assert!(!maximises(&mut h, (1200, 900), mon), "another size ends the guard");
         assert!(maximises(&mut h, (1928, 1088), mon), "after the guard the rule applies");
     }
