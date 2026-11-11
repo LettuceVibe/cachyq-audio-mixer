@@ -18,6 +18,7 @@
   import { bringsOverlay, onBareBar, OVERLAY_SELECTOR } from "../lib/utils/moveHandle";
   import { closeWindow, minimizeWindow, setMoveHandle, startWindowDrag, toggleMaximize, watchMaximized } from "../lib/window";
   import { prefs } from "../lib/state/prefs.svelte";
+  import { mainColorOf, mainDimOf } from "../lib/utils/mainColor";
   import Banner from "./Banner.svelte";
   import ProfileMenu from "./ProfileMenu.svelte";
   import SettingsMenu from "./SettingsMenu.svelte";
@@ -155,7 +156,7 @@
          (logo and dials) from the left, its right half from the right, and
          the wordmark centred over the join. Decorative, and bare surface: a
          press on any of it moves the window. -->
-    <Banner color={prefs.theme.mainColor ?? null} dim={prefs.theme.mainDim ?? 0} markX={place.x} />
+    <Banner color={mainColorOf(prefs.theme)} dim={mainDimOf(prefs.theme)} markX={place.x} />
     <div class="fade" aria-hidden="true"></div>
   </div>
   <!-- Outside the banner, which clips its artwork: the menus these open must

@@ -12,6 +12,7 @@ import { prefs } from "../lib/state/prefs.svelte";
 import { applyTheme } from "../lib/state/theme";
 import { ui } from "../lib/state/ui.svelte";
 import { stockTheme } from "../lib/utils/looks";
+import { DIM_DEFAULT, MAIN_DEFAULT, MAIN_TOKENS, dimFactor, mainTokens } from "../lib/utils/mainColor";
 import type { UiPrefs } from "../lib/types";
 import ColorsPanel from "./ColorsPanel.svelte";
 // The components' own source text, for the style checks.
@@ -110,7 +111,7 @@ describe("P-37 the MAIN APP tab and the DIM row", () => {
       expect(row.previousElementSibling?.tagName, "directly under the header").toBe("HEADER");
       expect(row.hasAttribute("title")).toBe(false);
       expect(row.querySelector(".dimlabel")!.textContent).toBe("DIM");
-      expect(row.querySelector(".dimvalue")!.textContent).toBe("0%");
+      expect(row.querySelector(".dimvalue")!.textContent, "the stock dim").toBe("7%");
       const slider = row.querySelector<HTMLInputElement>("input")!;
       expect([slider.min, slider.max, slider.step]).toEqual(["0", "100", "1"]);
     }
@@ -122,11 +123,16 @@ describe("P-37 the MAIN APP tab and the DIM row", () => {
     const sw = [...root.querySelectorAll(".sw")];
     expect(sw).toHaveLength(1);
     expect(sw[0]!.querySelector(".swl")!.textContent!.trim()).toBe("MAIN APP");
-    expect(sw[0]!.querySelector(".swh")!.textContent!.trim()).toBe("#8EE1BD");
+    expect(sw[0]!.querySelector(".swh")!.textContent!.trim(), "the stock colour").toBe("#3B3D3C");
     expect(rootStyle().getPropertyValue("--accent")).toBe("");
 
     pick(root, "#4DA3FF");
     expect(prefs.theme.mainColor).toBe("#4DA3FF");
+    // At the stock dim of 7 %.
+    expect(rootStyle().getPropertyValue("--accent")).toBe(mainTokens("#4DA3FF", 0.07)["--accent"]);
+    expect(rootStyle().getPropertyValue("--dim-factor")).toBe("");
+    // Not dimmed: the rule's own values (chapter 50 §1.9 vectors).
+    dimTo(root, 0);
     expect(rootStyle().getPropertyValue("--accent")).toBe("#70B5FF");
     expect(rootStyle().getPropertyValue("--border-1")).toBe("#00409B");
     expect(rootStyle().getPropertyValue("--bg-0")).toBe("#010306");
@@ -153,19 +159,39 @@ describe("P-37 the MAIN APP tab and the DIM row", () => {
     click(buttonByText(root, "RESET"));
     expect(prefs.theme.mainColor ?? null).toBeNull();
     expect(prefs.theme.mainDim ?? null).toBeNull();
+    // Back to the stylesheet's stock look: #3B3D3C at 7 %.
     expect(rootStyle().getPropertyValue("--dim-factor")).toBe("");
     expect(rootStyle().getPropertyValue("--accent")).toBe("");
-    expect(root.querySelector(".dimvalue")!.textContent).toBe("0%");
+    expect(root.querySelector(".dimvalue")!.textContent).toBe("7%");
     expect(await writes()).toHaveLength(1);
   });
 
-  it("dims the stock colour when no colour is set, and is app-wide with a column chosen", () => {
+  it("dims the stock colour when no colour is set, keeps a dim of 0, and is app-wide with a column chosen", async () => {
     const root = open("buttons");
     dimTo(root, 100);
-    expect(rootStyle().getPropertyValue("--accent")).toBe("#134931");
+    expect(rootStyle().getPropertyValue("--accent")).toBe(mainTokens(MAIN_DEFAULT, 1)["--accent"]);
     expect(prefs.theme.mainColor ?? null).toBeNull();
+    // 0 is not unset (unset is the stock 7 %): it is kept, written, and puts 1 over the stylesheet's factor.
     dimTo(root, 0);
-    expect(rootStyle().getPropertyValue("--accent")).toBe("");
+    expect(prefs.theme.mainDim).toBe(0);
+    expect(root.querySelector(".dimvalue")!.textContent).toBe("0%");
+    expect(rootStyle().getPropertyValue("--dim-factor")).toBe("1");
+    expect(rootStyle().getPropertyValue("--accent")).toBe(mainTokens(MAIN_DEFAULT, 0)["--accent"]);
+    expect((await writes()).at(-1)!.theme.mainDim).toBe(0);
+  });
+
+  it("shows the stock colour and dim with nothing set, from the stylesheet alone", () => {
+    expect([MAIN_DEFAULT, DIM_DEFAULT]).toEqual(["#3B3D3C", 0.07]);
+    applyTheme(stockTheme());
+    for (const name of Object.keys(MAIN_TOKENS)) expect(rootStyle().getPropertyValue(name), name).toBe("");
+    expect(rootStyle().getPropertyValue("--dim-factor")).toBe("");
+    // The stylesheet's stock values are the stock colour at the stock dim
+    // (read from the stylesheet itself in P-38 (d), mainColor.test.ts).
+    expect(mainTokens(MAIN_DEFAULT, DIM_DEFAULT)).toMatchObject({ "--bg-0": "#030303", "--accent": "#ADAFAE", "--border-1": "#484B4A", "--neon-glow": "#565B59" });
+    expect(Math.round(dimFactor(DIM_DEFAULT) * 1000) / 1000).toBe(0.948);
+    // A colour set to the stock one, with no dim set, draws the same look.
+    applyTheme({ ...stockTheme(), mainColor: MAIN_DEFAULT });
+    expect(rootStyle().getPropertyValue("--accent")).toBe("#ADAFAE");
     expect(rootStyle().getPropertyValue("--dim-factor")).toBe("");
   });
 });

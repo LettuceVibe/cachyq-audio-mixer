@@ -27,7 +27,7 @@
   } from "../lib/utils/led";
   import { COLOR_FIELDS, columnKey, hasLook, hasOwn, lookOf, lookVars, type ColorField } from "../lib/utils/looks";
   import { cssVars } from "../lib/utils/cssVars";
-  import { MAIN_STOCK } from "../lib/utils/mainColor";
+  import { mainColorOf, mainDimOf } from "../lib/utils/mainColor";
   import MainAppPreview from "./MainAppPreview.svelte";
 
   type Tab = "buttons" | "knobs" | "meters" | "main";
@@ -154,7 +154,7 @@
   function valueOf(t: Target): string {
     if (t === "bottom") return brushBottom;
     if (t === "top") return brushTop;
-    if (t === "main") return prefs.theme.mainColor ?? MAIN_STOCK;
+    if (t === "main") return mainColorOf(prefs.theme);
     const f = FIELD[t]!;
     return look[f] ?? STOCK[f];
   }
@@ -311,8 +311,8 @@
          buttons, the knobs, the meters and the main app look together. -->
     <label class="dimrow">
       <span class="dimlabel">DIM</span>
-      <input type="range" min="0" max="100" step="1" value={Math.round((prefs.theme.mainDim ?? 0) * 100)} oninput={(e) => prefs.setMainDim(Number(e.currentTarget.value) / 100)} />
-      <span class="dimvalue">{Math.round((prefs.theme.mainDim ?? 0) * 100)}%</span>
+      <input type="range" min="0" max="100" step="1" value={Math.round(mainDimOf(prefs.theme) * 100)} oninput={(e) => prefs.setMainDim(Number(e.currentTarget.value) / 100)} />
+      <span class="dimvalue">{Math.round(mainDimOf(prefs.theme) * 100)}%</span>
     </label>
 
     {#if tab === "buttons"}
@@ -354,7 +354,7 @@
             <div class="swatches">
               {#each SWATCHES.main as s (s.t)}{@render swatch(s.t, s.label)}{/each}
             </div>
-            <div class="demo"><MainAppPreview color={current} dim={prefs.theme.mainDim ?? 0} /></div>
+            <div class="demo"><MainAppPreview color={current} dim={mainDimOf(prefs.theme)} /></div>
           </div>
         </div>
       </section>

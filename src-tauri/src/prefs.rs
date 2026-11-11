@@ -150,8 +150,10 @@ pub fn clean(prefs: UiPrefs) -> UiPrefs {
             meter_bottom: clean_opt(t.meter_bottom),
             meter_top: clean_opt(t.meter_top),
             main_color: clean_opt(t.main_color),
-            // Unset unless a finite number above 0; 1 at most; hundredths, halves up.
-            main_dim: t.main_dim.filter(|d| d.is_finite() && *d > 0.0).map(|d| ((d.min(1.0) * 100.0 + 0.5).floor() / 100.0)).filter(|d| *d > 0.0),
+            // Unset (the stock dim) unless a finite number; kept from 0 to 1,
+            // 0 included (not dimmed has to be written down, since unset is
+            // the stock 7 %); hundredths, halves up.
+            main_dim: t.main_dim.filter(|d| d.is_finite()).map(|d| (d.clamp(0.0, 1.0) * 100.0 + 0.5).floor() / 100.0),
             columns: clean_columns(t.columns),
         },
         eq_presets: clean_presets(prefs.eq_presets),

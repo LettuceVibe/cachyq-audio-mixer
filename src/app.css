@@ -27,36 +27,40 @@
 }
 
 :root {
-  /* The Night skyline look (chapter 50 §1.1, §1.8, §1.9; owner decision
-     2026-11-11): the stock values, which are the owner's design. Every token
-     in this block follows the MAIN APP colour: when one is set, the values
-     it gives are put on the root over these (utils/mainColor.ts). */
-  --bg-0: #020504;
-  --bg-1: #020604;
-  --bg-2: #040a08;
-  --bg-3: #020604;
-  --bg-4: #0a1f17;
-  --border-0: #123f2e;
-  --border-1: #1c7f5b;
-  --sep: #0f3a2a;
-  --text-2: #b7d6c9;
-  --text-3: #6a9382;
-  --icon-dim: #7ca593;
-  --accent: #8ee1bd;
-  --accent-hot: #b9eed6;
-  --neon-glow: #03b868;
-  --panel-glow: #0a9c5e;
-  --haze: #04462a;
-  --chip-edge: #2fa57a;
-  --tick: #2b6e55;
-  --meter-off: #0e2a1f;
-  --track-fill: #010302;
-  --track-edge: #0f3526;
-  --knob-track: #12382a;
-  --knob-cap: #06120e;
-  --knob-cap-edge: #11402f;
-  --handle-fill: #07130e;
-  --chip-fill: #020806;
+  /* The Night skyline look (chapter 50 §1.1, §1.8, §1.9): every token in
+     this block follows the MAIN APP colour. These are the stock values: the
+     look the stock MAIN APP colour #3B3D3C gives at the stock dim of 7 %
+     (owner decision 2026-11-11, "make the current colors the default"),
+     i.e. mainTokens(MAIN_DEFAULT, DIM_DEFAULT) of utils/mainColor.ts. The
+     owner's green design is that rule at #8EE1BD with no dim (MAIN_TOKENS).
+     When a colour or a dim is set, the values it gives are put on the root
+     over these. */
+  --bg-0: #030303;
+  --bg-1: #040404;
+  --bg-2: #070707;
+  --bg-3: #040404;
+  --bg-4: #131413;
+  --border-0: #262726;
+  --border-1: #484b4a;
+  --sep: #222323;
+  --text-2: #bcbdbc;
+  --text-3: #777878;
+  --icon-dim: #888a89;
+  --accent: #adafae;
+  --accent-hot: #c7c9c8;
+  --neon-glow: #565b59;
+  --panel-glow: #4d514f;
+  --haze: #222423;
+  --chip-edge: #636665;
+  --tick: #484949;
+  --meter-off: #1a1b1b;
+  --track-fill: #020202;
+  --track-edge: #202120;
+  --knob-track: #232423;
+  --knob-cap: #0b0c0b;
+  --knob-cap-edge: #262726;
+  --handle-fill: #0c0c0c;
+  --chip-fill: #050505;
   /* Worked out from the accent, so they follow it too. */
   --neon: var(--accent);
   --hl-top: color-mix(in srgb, var(--accent) 5%, transparent);
@@ -74,8 +78,9 @@
      the fallback of the knob ring and every lit look button, and the stock
      knob pointer. `--accent`, `--mute` and `--solo` keep their other roles. */
   /* The share of brightness the DIM control leaves (1 = not dimmed): lit
-     buttons, knobs and meters are drawn through it (chapter 50 §6.5). */
-  --dim-factor: 1;
+     buttons and knobs are drawn through it (chapter 50 §6.5). Stock: the
+     stock dim of 7 %, 1 − 0.75 × 0.07 to three decimals. */
+  --dim-factor: 0.948;
   --look-lit: #00ba69;
   --look-pointer: #b4b4b4;
 

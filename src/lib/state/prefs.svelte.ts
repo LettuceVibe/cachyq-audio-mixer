@@ -99,10 +99,11 @@ class PrefsStore {
     this.#themeChanged();
   }
 
-  /** How far the MAIN APP look is dimmed, 0 to 1; 0 unsets it. */
+  /** How far every coloured piece is dimmed, 0 to 1. Kept as given, 0
+   *  included: unset is the stock dim (`DIM_DEFAULT`), so not dimmed at all
+   *  has to be written down. Only RESET unsets it. */
   setMainDim(dim: number): void {
-    const d = Number.isFinite(dim) ? Math.min(1, Math.max(0, Math.round(dim * 100) / 100)) : 0;
-    const next = d > 0 ? d : null;
+    const next = Number.isFinite(dim) ? Math.min(1, Math.max(0, Math.round(dim * 100) / 100)) : 0;
     if ((this.theme.mainDim ?? null) === next) return;
     this.theme = { ...this.theme, mainDim: next };
     this.#themeChanged();

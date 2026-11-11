@@ -5,8 +5,22 @@
  *  the saturation come from the chosen colour. With the stock colour every
  *  token is the owner's design exactly. Pure functions. */
 
-/** The stock MAIN APP colour: the design's neon. */
+/** The design's neon: the colour the rule is measured from. With it and no
+ *  dim every token is the owner's design exactly (`MAIN_TOKENS`). */
 export const MAIN_STOCK = "#8EE1BD";
+
+/** What an unset MAIN APP colour and an unset dim show (owner decision,
+ *  2026-11-11: "make the current colors the default"). The stylesheet's
+ *  token values and its `--dim-factor` are `mainTokens(MAIN_DEFAULT,
+ *  DIM_DEFAULT)` and `dimFactor(DIM_DEFAULT)`, so the stock look is drawn
+ *  before any script runs. */
+export const MAIN_DEFAULT = "#3B3D3C";
+export const DIM_DEFAULT = 0.07;
+
+/** The MAIN APP colour in force: the one set, else the stock one. */
+export const mainColorOf = (t: { mainColor?: string | null }): string => t.mainColor ?? MAIN_DEFAULT;
+/** The dim in force: the one set (0 included), else the stock one. */
+export const mainDimOf = (t: { mainDim?: number | null }): number => t.mainDim ?? DIM_DEFAULT;
 
 /** Every token that follows the MAIN APP colour, with its stock value. */
 export const MAIN_TOKENS: Readonly<Record<string, string>> = Object.freeze({

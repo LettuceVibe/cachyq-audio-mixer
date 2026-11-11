@@ -15,5 +15,7 @@ export default defineConfig(({ mode }) => ({
   test: {
     environment: "node",
     include: ["src/**/*.test.ts"],
+    // The stylesheet's text, for the tests that read its stock values (P-38).
+    css: { include: [/app\.css/] },
   },
 }));

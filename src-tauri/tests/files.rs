@@ -345,17 +345,28 @@ fn f26_autostart_entries() {
 }
 
 /// F-30 and F-31: the MAIN APP colour and the dim are app-wide theme fields;
-/// the dim is cleaned to unset, or to hundredths from just above 0 up to 1.
+/// the dim is cleaned to unset (the stock dim), or to hundredths from 0 up to
+/// 1. A 0 is kept: since 2026-11-11 unset means the stock 7 %, so "not dimmed"
+/// has to be written down.
 #[test]
 fn f31_the_main_colour_and_the_dim_are_cleaned_and_kept() {
     let dim = |text: &str| prefs::from_toml(&format!("[theme]\nledColors = []\n{text}\n")).map(|p| prefs::clean(p).theme.main_dim);
     assert_eq!(dim("mainDim = 0.456"), Ok(Some(0.46)));
     assert_eq!(dim("mainDim = 0.5"), Ok(Some(0.5)));
+    assert_eq!(dim("mainDim = 0.07"), Ok(Some(0.07)));
     assert_eq!(dim("mainDim = 1.7"), Ok(Some(1.0)));
-    assert_eq!(dim("mainDim = 0.004"), Ok(None), "rounds to 0: unset");
-    for unset in ["mainDim = -0.2", "mainDim = 0", "mainDim = 0.0", "mainDim = nan", ""] {
+    assert_eq!(dim("mainDim = 0.004"), Ok(Some(0.0)), "rounds to 0: not dimmed");
+    for zero in ["mainDim = -0.2", "mainDim = 0", "mainDim = 0.0"] {
+        assert_eq!(dim(zero), Ok(Some(0.0)), "{zero:?}");
+    }
+    for unset in ["mainDim = nan", ""] {
         assert_eq!(dim(unset), Ok(None), "{unset:?}");
     }
+    // A 0 is written back, and loads as 0.
+    let zero = prefs::clean(prefs::from_toml("[theme]\nledColors = []\nmainDim = 0\n").expect("loads"));
+    let text = prefs::to_toml(&zero);
+    assert!(text.contains("mainDim = 0"), "{text}");
+    assert_eq!(prefs::clean(prefs::from_toml(&text).expect("loads")).theme.main_dim, Some(0.0));
 
     let p = prefs::clean(prefs::from_toml("[theme]\nledColors = []\nmainColor = \"#4da3ff\"\nmainDim = 0.25\n").expect("loads"));
     assert_eq!(p.theme.main_color, some("#4DA3FF"));

@@ -1,6 +1,8 @@
-/** Chapter 90 P-38: the MAIN APP colour's token function and pixel recolouring. */
+/** Chapter 90 P-38: the MAIN APP colour's token function and pixel recolouring, and (d) the stock look. */
 import { describe, expect, it } from "vitest";
-import { MAIN_TOKENS, mainTokens, recolourPixels } from "./mainColor";
+import { DIM_DEFAULT, MAIN_DEFAULT, MAIN_TOKENS, dimFactor, mainColorOf, mainDimOf, mainTokens, recolourPixels } from "./mainColor";
+// The stylesheet as text (vite.config.ts lets the tests read it).
+import appCss from "../../app.css?raw";
 
 const pick = (c: string) => {
   const t = mainTokens(c);
@@ -69,5 +71,43 @@ describe("P-38 (c) the dim", () => {
     d = px(src);
     recolourPixels(d, "#4DA3FF", 0.5);
     expect(out(d)).toEqual(["#006FE5", "#B6C1CA", "#003D7C", "#000E1E"]);
+  });
+});
+
+describe("P-38 (d) the stock look: #3B3D3C at the stock dim of 7 %", () => {
+  /** The `:root` block of the stylesheet, name → value as written. */
+  const rootVars = (() => {
+    const block = appCss.slice(appCss.indexOf(":root {"), appCss.indexOf("\n}", appCss.indexOf(":root {")));
+    return Object.fromEntries([...block.matchAll(/^\s*(--[\w-]+):\s*([^;]+);/gm)].map((m) => [m[1]!, m[2]!.trim()]));
+  })();
+
+  it("is the stock colour and dim the interface falls back to", () => {
+    expect([MAIN_DEFAULT, DIM_DEFAULT]).toEqual(["#3B3D3C", 0.07]);
+    expect(mainColorOf({})).toBe("#3B3D3C");
+    expect(mainDimOf({ mainDim: null })).toBe(0.07);
+    expect(mainDimOf({ mainDim: 0 }), "a dim of 0 is kept").toBe(0);
+  });
+
+  it("gives the stylesheet's stock values, read from the stylesheet", () => {
+    const stock = mainTokens(MAIN_DEFAULT, DIM_DEFAULT);
+    expect(Object.keys(stock)).toHaveLength(26);
+    for (const [name, value] of Object.entries(stock)) expect(rootVars[name]?.toUpperCase(), name).toBe(value);
+    expect(stock).toMatchObject({ "--bg-0": "#030303", "--border-1": "#484B4A", "--accent": "#ADAFAE", "--text-3": "#777878" });
+    expect(rootVars["--dim-factor"]).toBe(String(Math.round(dimFactor(DIM_DEFAULT) * 1000) / 1000));
+    expect(rootVars["--dim-factor"]).toBe("0.948");
+  });
+
+  it("gives chapter 50's vectors for #4DA3FF at the stock dim", () => {
+    const t = mainTokens("#4DA3FF", DIM_DEFAULT);
+    expect(["--bg-0", "--border-0", "--border-1", "--text-3", "--accent", "--neon-glow", "--panel-glow", "--chip-edge", "--meter-off"].map((k) => t[k])).toEqual([
+      "#010306", "#02214B", "#003D93", "#567599", "#5DABFF", "#0057B1", "#004B9D", "#0454C5", "#041831",
+    ]);
+  });
+
+  it("recolours the banner's pixels to the grey look", () => {
+    const d = ["#8EE1BD", "#DBE1DE", "#05C16D", "#022E1B"].flatMap((h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16), 255]);
+    recolourPixels(d, MAIN_DEFAULT, DIM_DEFAULT);
+    const out = [0, 4, 8, 12].map((i) => "#" + d.slice(i, i + 3).map((v) => v.toString(16).padStart(2, "0")).join("").toUpperCase());
+    expect(out).toEqual(["#ADAFAE", "#DADADA", "#5B605E", "#161717"]);
   });
 });
