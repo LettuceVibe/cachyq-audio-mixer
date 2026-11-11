@@ -294,6 +294,10 @@
   // ---- presets -------------------------------------------------------------------------
 
   let presetsOpen = $state(false);
+  /** The SAVE plate's small menu: a name and the save button. */
+  let saveOpen = $state(false);
+  /** Counts presses of the reset button: each one turns its arrow once. */
+  let resetSpins = $state(0);
   let typed = $state("");
   let renaming = $state<string | null>(null);
   let renameDraft = $state("");
@@ -395,12 +399,17 @@
     if (!eq) return;
     prefs.saveEqPreset(cleanName(typed) || placeholder, eq.bands);
     typed = "";
+    saveOpen = false;
   }
 
   /** Escape: a preset rename first, then the presets menu, then the panel. */
   function escape(): boolean {
     if (renaming !== null) {
       renaming = null;
+      return true;
+    }
+    if (saveOpen) {
+      saveOpen = false;
       return true;
     }
     if (presetsOpen) {
@@ -415,10 +424,32 @@
 
 {#snippet plates()}
   {#if eq}
+    <PopMenu bind:open={saveOpen} width={230} align="left">
+      {#snippet trigger()}
+        <button class="plate" class:on={saveOpen} title="Save this EQ as a preset" onclick={() => ((saveOpen = !saveOpen), (presetsOpen = false))}>SAVE</button>
+      {/snippet}
+      <div class="saveform">
+        <!-- svelte-ignore a11y_autofocus -- the field is the menu's only purpose -->
+        <input
+          class="field"
+          bind:value={typed}
+          maxlength={PRESET_NAME_MAX}
+          {placeholder}
+          spellcheck="false"
+          autofocus
+          aria-label="New preset name"
+          onkeydown={(e) => {
+            if (e.key === "Enter") save();
+            if (e.key !== "Escape") e.stopPropagation();
+          }}
+        />
+        <button class="outline-action" onclick={save}>{presetSaveLabel(typed, prefs.eqPresets)}</button>
+      </div>
+    </PopMenu>
     <button class="plate" disabled={!canAddBand(eq.bands)} onclick={add}>+ BAND</button>
     <PopMenu bind:open={presetsOpen} width={330} align="right">
       {#snippet trigger()}
-        <button class="plate presets" class:on={!!matched} onclick={() => (presetsOpen = !presetsOpen)}>
+        <button class="plate presets" class:on={!!matched} onclick={() => ((presetsOpen = !presetsOpen), (saveOpen = false))}>
           <span class="ptext">{matched ? matched.name : "PRESETS"}</span>
           <svg viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.25" /></svg>
         </button>
@@ -475,7 +506,7 @@
       {/if}
       <div class="mlabel">EQ presets</div>
       {#if prefs.eqPresets.length === 0}
-        <div class="nopresets">None yet — save the current EQ below.</div>
+        <div class="nopresets">None yet — press SAVE to keep the current EQ.</div>
       {/if}
       <div class="prows">
         {#each prefs.eqPresets as p (p.name)}
@@ -522,24 +553,26 @@
           </div>
         {/each}
       </div>
-      <div class="msep"></div>
-      <div class="saveform">
-        <input
-          class="field"
-          bind:value={typed}
-          maxlength={PRESET_NAME_MAX}
-          {placeholder}
-          spellcheck="false"
-          aria-label="New preset name"
-          onkeydown={(e) => e.key === "Enter" && save()}
-        />
-        <button class="outline-action" onclick={save}>{presetSaveLabel(typed, prefs.eqPresets)}</button>
-      </div>
     </PopMenu>
-    <button class="plate" onclick={() => eq && setEq(resetAllBands(eq))}>RESET</button>
     <button class="plate" class:on={eq.enabled} aria-pressed={eq.enabled} onclick={() => eq && setEq({ ...eq, enabled: !eq.enabled })}
       >{eq.enabled ? "ON" : "OFF"}</button
     >
+    <button
+      class="iconbtn resetbtn"
+      title="Reset all bands"
+      aria-label="Reset all bands"
+      onclick={() => {
+        if (eq) setEq(resetAllBands(eq));
+        resetSpins += 1;
+      }}
+    >
+      {#key resetSpins}
+        <svg class:spin={resetSpins > 0} viewBox="0 0 14 14" width="13" height="13" aria-hidden="true">
+          <path d="M11.6 7a4.6 4.6 0 1 1-1.5-3.4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          <path d="M10.6 1.2v2.7H7.9" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      {/key}
+    </button>
   {/if}
 {/snippet}
 
@@ -836,6 +869,34 @@
     font-size: 10px;
     color: var(--text-3);
     white-space: normal;
+  }
+  .resetbtn {
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    color: var(--text-2);
+  }
+  .resetbtn:hover {
+    color: var(--text-1, var(--text-2));
+    background: var(--bg-4);
+  }
+  .resetbtn svg.spin {
+    animation: resetspin 0.45s ease-out;
+  }
+  @keyframes resetspin {
+    from {
+      transform: rotate(-360deg);
+    }
+    to {
+      transform: rotate(0);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .resetbtn svg.spin {
+      animation: none;
+    }
   }
   .saveform {
     display: flex;
