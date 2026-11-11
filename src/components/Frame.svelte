@@ -4,7 +4,7 @@
    *  area (inset by the outer margin M), holding the zoom root and the
    *  right-click menu; and, outside the layer, the margin dead zone and the
    *  resize grips. The margins follow the shell's maximise and tiled
-   *  watchers: 4 px on each edge, 0 on a tiled edge, and 0 everywhere while
+   *  watchers: 2 px on each edge, 0 on a tiled edge, and 0 everywhere while
    *  maximised and outside the shell. When they change, the new margins are
    *  applied first and then a `resize` event is fired on the window, because
    *  the rack re-fits only on window resize and a watcher's report can arrive

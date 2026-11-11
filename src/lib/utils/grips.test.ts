@@ -1,5 +1,5 @@
 /** Chapter 90 P-12: the rebuilt resize grips' geometry and the mixer area
- *  (chapter 50 §2, §5.13). The grips lie in the 4 px transparent margin
+ *  (chapter 50 §2, §5.13). The grips lie in the 2 px transparent margin
  *  outside the mixer: L-shaped corners with 32 px arms, side grips over the
  *  middle third of each side and never under 48 px; nothing reaches the mixer. */
 import { describe, expect, it } from "vitest";
@@ -37,10 +37,10 @@ describe("P-12 the resize grips' geometry", () => {
   const big = gripRects(1144, 808);
   const at = (x: number, y: number) => gripAt(big, x, y);
 
-  it("uses a 4 px margin and 32 px arms", () => {
-    expect(OUTER_MARGIN).toBe(4);
+  it("uses a 2 px margin and 32 px arms", () => {
+    expect(OUTER_MARGIN).toBe(2);
     expect(GRIP_ARM).toBe(32);
-    expect(WINDOW_MIN).toEqual({ width: 328, height: 248 });
+    expect(WINDOW_MIN).toEqual({ width: 324, height: 244 });
   });
 
   it("gives each grip the single-direction cursor whose arrow points into the window", () => {
@@ -54,7 +54,7 @@ describe("P-12 the resize grips' geometry", () => {
       SouthWest: "ne-resize",
       SouthEast: "nw-resize",
     };
-    for (const size of [[1144, 808], [328, 248], [120, 120]] as [number, number][]) {
+    for (const size of [[1144, 808], [324, 244], [120, 120]] as [number, number][]) {
       const grips = gripRects(...size);
       expect(grips).toHaveLength(8);
       for (const g of grips) {
@@ -67,26 +67,28 @@ describe("P-12 the resize grips' geometry", () => {
 
   it("leaves the mixer's outermost pixels to the mixer", () => {
     for (const [x, y] of [
-      [4, 4],
-      [4, 20],
-      [572, 4],
-      [4, 404],
-      [1139, 404],
-      [572, 803],
-      [4, 803],
-      [1139, 803],
+      [2, 2],
+      [2, 20],
+      [572, 2],
+      [2, 404],
+      [1141, 404],
+      [572, 805],
+      [2, 805],
+      [1141, 805],
+      [3, 3],
+      [3, 20],
     ] as const) {
       expect(at(x, y), `(${x}, ${y})`).toBeNull();
     }
   });
 
-  it("puts the corners in an L of 32 px arms, 4 px thick", () => {
+  it("puts the corners in an L of 32 px arms, 2 px thick", () => {
     for (const [x, y] of [
+      [0, 0],
       [1, 1],
       [31, 1],
       [1, 31],
-      [3, 3],
-      [3, 20],
+      [1, 20],
     ] as const) {
       expect(at(x, y), `(${x}, ${y})`).toBe("NorthWest");
     }
@@ -96,15 +98,15 @@ describe("P-12 the resize grips' geometry", () => {
     expect(at(1112, 1)).toBe("NorthEast");
     expect(at(1111, 1)).toBeNull();
     expect(at(1143, 807)).toBe("SouthEast");
-    expect(at(1140, 776)).toBe("SouthEast");
-    expect(at(1140, 775)).toBeNull();
+    expect(at(1142, 776)).toBe("SouthEast");
+    expect(at(1142, 775)).toBeNull();
     expect(at(0, 807)).toBe("SouthWest");
   });
 
   it("puts the side grips over the middle third of each side, in the margin", () => {
     for (const [x, y] of [
       [572, 0],
-      [572, 3],
+      [572, 1],
       [383, 1],
       [761, 1],
     ] as const) {
@@ -114,37 +116,37 @@ describe("P-12 the resize grips' geometry", () => {
     expect(at(764, 1)).toBeNull();
     expect(at(300, 1)).toBeNull();
     expect(at(0, 404)).toBe("West");
-    expect(at(3, 404)).toBe("West");
-    expect(at(2, 100)).toBeNull();
+    expect(at(1, 404)).toBe("West");
+    expect(at(1, 100)).toBeNull();
     expect(at(1143, 404)).toBe("East");
-    expect(at(1140, 404)).toBe("East");
+    expect(at(1142, 404)).toBe("East");
     expect(at(572, 807)).toBe("South");
-    expect(at(572, 804)).toBe("South");
+    expect(at(572, 806)).toBe("South");
   });
 
   it("sizes the side grips from the window", () => {
-    expectRect(grip(big, "North").rects[0], 381.33, 0, 381.33, 4);
-    expectRect(grip(big, "South").rects[0], 381.33, 804, 381.33, 4);
-    expectRect(grip(big, "West").rects[0], 0, 269.33, 4, 269.33);
-    expectRect(grip(big, "East").rects[0], 1140, 269.33, 4, 269.33);
+    expectRect(grip(big, "North").rects[0], 381.33, 0, 381.33, 2);
+    expectRect(grip(big, "South").rects[0], 381.33, 806, 381.33, 2);
+    expectRect(grip(big, "West").rects[0], 0, 269.33, 2, 269.33);
+    expectRect(grip(big, "East").rects[0], 1142, 269.33, 2, 269.33);
 
-    const min = gripRects(328, 248);
-    expectRect(grip(min, "North").rects[0], 109.33, 0, 109.33, 4);
-    expectRect(grip(min, "West").rects[0], 0, 82.67, 4, 82.67);
+    const min = gripRects(324, 244);
+    expectRect(grip(min, "North").rects[0], 108, 0, 108, 2);
+    expectRect(grip(min, "West").rects[0], 0, 81.33, 2, 81.33);
 
     // Smaller than the window allows: the 48 px floor.
     const tiny = gripRects(120, 120);
-    expectRect(grip(tiny, "North").rects[0], 36, 0, 48, 4);
-    expectRect(grip(tiny, "West").rects[0], 0, 36, 4, 48);
+    expectRect(grip(tiny, "North").rects[0], 36, 0, 48, 2);
+    expectRect(grip(tiny, "West").rects[0], 0, 36, 2, 48);
   });
 
-  it("builds each corner from exactly two rectangles, 32 × 4 and 4 × 32", () => {
+  it("builds each corner from exactly two rectangles, 32 × 2 and 2 × 32", () => {
     for (const edge of ["NorthWest", "NorthEast", "SouthWest", "SouthEast"] as const) {
       const sizes = grip(big, edge).rects.map((r) => `${r.width}x${r.height}`);
-      expect(sizes, edge).toEqual(["32x4", "4x32"]);
+      expect(sizes, edge).toEqual(["32x2", "2x32"]);
     }
-    expectRect(grip(big, "SouthEast").rects[0], 1112, 804, 32, 4);
-    expectRect(grip(big, "SouthEast").rects[1], 1140, 776, 4, 32);
+    expectRect(grip(big, "SouthEast").rects[0], 1112, 806, 32, 2);
+    expectRect(grip(big, "SouthEast").rects[1], 1142, 776, 2, 32);
     for (const edge of ["North", "South", "East", "West"] as const) expect(grip(big, edge).rects, edge).toHaveLength(1);
     expect(big).toHaveLength(8);
   });
@@ -152,7 +154,7 @@ describe("P-12 the resize grips' geometry", () => {
   it("never lets a grip contain a point of the mixer area, at any integer point", () => {
     for (const [W, H] of [
       [1144, 808],
-      [328, 248],
+      [324, 244],
       [120, 120],
     ] as const) {
       const grips = gripRects(W, H);
@@ -173,9 +175,9 @@ describe("P-12 the resize grips' geometry", () => {
   });
 
   it("gives the mixer area, maximised and not", () => {
-    expect(mixerArea(1144, 808, false)).toEqual({ x: 4, y: 4, width: 1136, height: 800 });
+    expect(mixerArea(1144, 808, false)).toEqual({ x: 2, y: 2, width: 1140, height: 804 });
     expect(mixerArea(1144, 808, true)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
-    expect(marginFor(false, true)).toBe(4);
+    expect(marginFor(false, true)).toBe(2);
     expect(marginFor(true, true)).toBe(0);
     expect(marginFor(false, false)).toBe(0);
     expect(marginFor(true, false)).toBe(0);
@@ -188,26 +190,26 @@ describe("P-12 tiled edges have no margin and no grips (owner decision, 2026-11-
 
   it("left tiled only: no margin on the left, no West, NorthWest or SouthWest grip", () => {
     const t = T({ left: true });
-    expect(marginsFor(false, true, t)).toEqual({ top: 4, right: 4, bottom: 4, left: 0 });
+    expect(marginsFor(false, true, t)).toEqual({ top: 2, right: 2, bottom: 2, left: 0 });
     const area = mixerArea(1144, 808, false, t);
-    expect(area).toEqual({ x: 0, y: 4, width: 1140, height: 800 });
+    expect(area).toEqual({ x: 0, y: 2, width: 1142, height: 804 });
     expect(edges(t)).toEqual(new Set(["North", "South", "East", "NorthEast", "SouthEast"]));
     const g = gripRects(1144, 808, t);
-    for (const [x, y] of [[0, 404], [3, 404], [1, 1], [3, 20], [0, 807]] as const) expect(gripAt(g, x, y), `(${x}, ${y})`).toBeNull();
-    expect(inRect(area, 0, 404) && inRect(area, 3, 404)).toBe(true);
+    for (const [x, y] of [[0, 404], [1, 404], [1, 1], [1, 20], [0, 807]] as const) expect(gripAt(g, x, y), `(${x}, ${y})`).toBeNull();
+    expect(inRect(area, 0, 404) && inRect(area, 1, 404) && inRect(area, 1, 20)).toBe(true);
     // In the margin (dead zone), not the mixer.
     expect(inRect(area, 1, 1) || inRect(area, 1, 806)).toBe(false);
     expect(gripAt(g, 572, 0)).toBe("North");
     expect(gripAt(g, 1143, 1)).toBe("NorthEast");
     expect(gripAt(g, 1143, 807)).toBe("SouthEast");
     // The remaining grips keep their rectangles.
-    expectRect(grip(g, "North").rects[0], 381.33, 0, 381.33, 4);
-    expectRect(grip(g, "East").rects[0], 1140, 269.33, 4, 269.33);
+    expectRect(grip(g, "North").rects[0], 381.33, 0, 381.33, 2);
+    expectRect(grip(g, "East").rects[0], 1142, 269.33, 2, 269.33);
   });
 
   it("top-left quarter: only South, East and SouthEast", () => {
     const t = T({ top: true, left: true });
-    expect(mixerArea(1144, 808, false, t)).toEqual({ x: 0, y: 0, width: 1140, height: 804 });
+    expect(mixerArea(1144, 808, false, t)).toEqual({ x: 0, y: 0, width: 1142, height: 806 });
     expect(edges(t)).toEqual(new Set(["South", "East", "SouthEast"]));
     const g = gripRects(1144, 808, t);
     expect(gripAt(g, 572, 0)).toBeNull();
@@ -218,7 +220,7 @@ describe("P-12 tiled edges have no margin and no grips (owner decision, 2026-11-
 
   it("left half: East only; all four: no margin and no grip", () => {
     const half = T({ top: true, bottom: true, left: true });
-    expect(mixerArea(1144, 808, false, half)).toEqual({ x: 0, y: 0, width: 1140, height: 808 });
+    expect(mixerArea(1144, 808, false, half)).toEqual({ x: 0, y: 0, width: 1142, height: 808 });
     expect(edges(half)).toEqual(new Set(["East"]));
     const all = T({ top: true, right: true, bottom: true, left: true });
     expect(mixerArea(1144, 808, false, all)).toEqual({ x: 0, y: 0, width: 1144, height: 808 });
@@ -258,9 +260,9 @@ describe("the remembered size is the window's, raised to the window minimum", ()
   it("applies a stored size as the window's", () => {
     expect(restoredSize({ width: 1144, height: 808 })).toEqual({ width: 1144, height: 808 });
   });
-  it("raises a size below 328 × 248 (a size stored before the margin existed, or by hand)", () => {
-    expect(restoredSize({ width: 320, height: 240 })).toEqual({ width: 328, height: 248 });
-    expect(restoredSize({ width: 1136, height: 200 })).toEqual({ width: 1136, height: 248 });
+  it("raises a size below 324 × 244 (a size stored before the margin existed, or by hand)", () => {
+    expect(restoredSize({ width: 320, height: 240 })).toEqual({ width: 324, height: 244 });
+    expect(restoredSize({ width: 1136, height: 200 })).toEqual({ width: 1136, height: 244 });
   });
   it("ignores anything without two positive dimensions", () => {
     for (const bad of [null, undefined, 3, "x", {}, { width: 0, height: 500 }, { width: -4, height: 500 }, { width: 500 }, { width: "a", height: 5 }]) {

@@ -309,7 +309,7 @@ In the packaged WebKitGTK window:
    starts (since 2026-11-10 only the name line, above the device menu, picks
    a column up).
 3. Minimise a column, and make the window small (the mixer down to 320 × 240,
-   so the window to 328 × 248) and large; check the Mini layout too.
+   so the window to 324 × 244) and large; check the Mini layout too.
 4. At the smallest window and at sizes where the width or the height binds
    the zoom, look at the mixer's bottom and right edges. Maximise, then
    restore.
@@ -317,7 +317,7 @@ In the packaged WebKitGTK window:
    edges.
 
 Look for: layout and text sizes as in chapter 50, and nothing overflows or is
-cut at the bottom edge. Since 2026-11-10 the mixer is inset by a 4 px
+cut at the bottom edge. Since 2026-11-10 the mixer is inset by a 2 px
 transparent margin: the columns end inside the mixer (the bottom row of M and
 S buttons and the rightmost column are whole, nothing is cut at the mixer's
 edge and nothing is drawn in the margin), and after maximising and restoring
@@ -330,7 +330,7 @@ sizes.
 Why: on KDE Plasma under Wayland, grabbing just inside the window resized it
 (the 3 px band at the window's edge still lay over the mixer's outermost
 pixels). Since 2026-11-10 the window is transparent and the mixer is inset by
-a 4 px margin; the grips lie only in that margin, at the corners (an L with
+a 2 px margin; the grips lie only in that margin, at the corners (an L with
 32 px arms) and over the middle third of each side, and no press on the mixer
 resizes. The bar has no double-click maximise, and the maximise button shows
 the window's state (chapter 50 §2, §4.1, §5.13).
@@ -346,7 +346,7 @@ decides.**
 In the packaged window on KDE Plasma under Wayland (and on X11 where
 available), not maximised:
 
-1. Look at the window's edge. Look for: the desktop shows through a 4 px
+1. Look at the window's edge. Look for: the desktop shows through a 2 px
    margin on every side of the mixer.
 2. Hover, then drag, in the margin just outside the mixer at each of the four
    corners and at the centre of each side. Look for: a single-headed resize
@@ -384,7 +384,7 @@ available), not maximised:
    it to the left half, the right half and a quarter (Meta+arrows, or drag to
    the screen edge or corner until the tile preview shows). Look for: on every
    tiled edge the mixer lies flush against the screen (no gap) and no resize
-   cursor appears there; the other edges keep the 4 px margin and their grips;
+   cursor appears there; the other edges keep the 2 px margin and their grips;
    un-tiling (drag away or Meta+arrow back) restores the margin on every edge.
    Note the `window tiled: top=… right=… bottom=… left=…` lines the terminal
    prints at each change (they show what KWin reports).
@@ -401,9 +401,9 @@ available), not maximised:
 12. **Restore comes back at the default size** (owner decision, 2026-11-10).
     Resize the window, maximise it with the button, press the button again;
     then maximise it and drag the top bar down. Look for: both times the
-    window comes back at 808 × 428 (mixer 800 × 420, the default since spec
-    4869386), not at the size it had before, and stays restored. The log
-    shows one `window restored: set size 808x428` per restore and no `window as large as its monitor:
+    window comes back at 800 × 420 (mixer 796 × 416, the default since spec
+    7f24914), not at the size it had before, and stays restored. The log
+    shows one `window restored: set size 800x420` per restore and no `window as large as its monitor:
     maximising` after it.
 
 10. **The window move with the pointer in motion.** Run the app from a
@@ -568,7 +568,7 @@ resize the window while you look.
 | 11 | NVIDIA/Wayland only (X-13) | No protocol error |
 | 12 | Use the title bar and grips | They work (W-03) |
 | 13 | Open a dropdown near a group's edge | It is not clipped and not under the next column |
-| 14 | Move the pointer along the window's edges | Resize cursors appear only in the transparent 4 px margin outside the mixer, at the corners (32 px arms) and the middle third of each side, never over the mixer, and do not fight the title bar (X-16) |
+| 14 | Move the pointer along the window's edges | Resize cursors appear only in the transparent 2 px margin outside the mixer, at the corners (32 px arms) and the middle third of each side, never over the mixer, and do not fight the title bar (X-16) |
 | 15 | Double-click the title bar | Nothing special: each press just starts a move, and the window does not maximise (the maximise button does) |
 | 16 | Start the app cold | Label widths and heights do not change a moment after the window appears |
 

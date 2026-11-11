@@ -100,7 +100,7 @@ export function noteTiled(tiled: Tiled): void {
   tiledNow = { ...tiled };
 }
 
-/** The four margins in force: 4 px on an untiled edge, 0 on a tiled one, and
+/** The four margins in force: 2 px on an untiled edge, 0 on a tiled one, and
  *  0 everywhere while maximised and outside the shell. */
 export function outerMargins(): Margins {
   return marginsFor(maximizedNow, IS_TAURI, tiledNow);
