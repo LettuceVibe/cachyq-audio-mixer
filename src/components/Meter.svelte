@@ -7,6 +7,7 @@
   import { ledColors, ledDimColors } from "../lib/state/theme";
   import { meterBank, markMeter, registerMeter } from "../lib/state/meterLoop";
   import { drawLedBar } from "../lib/utils/ledDraw";
+  import { currentUiZoom } from "../lib/window";
   import type { Meter } from "../lib/utils/meters";
 
   interface Props {
@@ -27,10 +28,13 @@
     look = { bg: get("--bg-0", look.bg), peak: get("--meter-peak", look.peak) };
   }
 
-  /** Backing store = rendered size × device-pixel ratio; resizing clears it. */
+  /** Backing store = the size on screen in device pixels: the rendered size
+   *  × the device-pixel ratio × the UI zoom the rack is scaled by, so that a
+   *  block drawn as whole pixels reaches the screen as whole pixels at every
+   *  window size. Resizing clears it. */
   function size(): boolean {
     if (!canvas) return false;
-    ratio = window.devicePixelRatio || 1;
+    ratio = (window.devicePixelRatio || 1) * currentUiZoom();
     const w = horizontal ? Math.max(1, Math.round(canvas.clientWidth * ratio)) : Math.round(10 * ratio);
     const h = horizontal ? Math.round(7 * ratio) : Math.max(1, Math.round(canvas.clientHeight * ratio));
     if (canvas.width === w && canvas.height === h) return false;
@@ -41,6 +45,8 @@
 
   function draw(m: Meter) {
     if (!canvas) return;
+    // The zoom can change with no change of the canvas's own layout size.
+    size();
     if (!ctx) {
       try {
         ctx = canvas.getContext("2d", { alpha: false });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LED_COUNT, classicPalette, withAlpha } from "./led";
-import { drawLedBar, type LedBar, type LedLook } from "./ledDraw";
+import { MIN_PITCH, blockLeds, drawLedBar, ledGrid, type LedBar, type LedLook } from "./ledDraw";
 
 interface Rect {
   x: number;
@@ -97,12 +97,57 @@ describe("drawLedBar", () => {
       expect(rects[0]!.h).toBe(3);
     });
 
-    it("lets thin lights touch instead of vanishing", () => {
-      const tight = record(vertical({ h: 140 }), look); // 1.87 px per light: no room for a gap
-      for (const r of tight) expect(r.h).toBeGreaterThanOrEqual(1);
-      for (let i = 1; i < tight.length; i++) expect(tight[i - 1]!.y - (tight[i]!.y + tight[i]!.h)).toBe(0);
-      const top = tight.at(-1)!;
-      expect(top.y).toBe(10);
+    it("draws fewer, equal blocks with a gap when the bar is too short for 75", () => {
+      const tight = record(vertical({ h: 140 }), look); // 47 blocks of 2 px, 1 px apart
+      expect(tight).toHaveLength(47);
+      for (const r of tight) expect(r.h).toBe(2);
+      for (let i = 1; i < tight.length; i++) expect(tight[i - 1]!.y - (tight[i]!.y + tight[i]!.h)).toBe(1);
+      expect(tight[0]!.y + tight[0]!.h).toBeLessThanOrEqual(10 + 140);
+      expect(tight.at(-1)!.y).toBeGreaterThanOrEqual(10);
+    });
+  });
+
+  describe("the grid of blocks at any length (owner request, 2026-11-11)", () => {
+    it("keeps every block the same size and every gap the same, inside the bar", () => {
+      for (let len = 1; len <= 1500; len++) {
+        const g = ledGrid(len);
+        expect(g.count >= 1 && g.count <= LED_COUNT, `count at ${len}`).toBe(true);
+        expect(g.block >= 1, `block at ${len}`).toBe(true);
+        expect(g.start >= 0 && g.start + g.count * g.pitch - g.gap <= len, `fits at ${len}`).toBe(true);
+        if (len >= MIN_PITCH) {
+          expect(g.gap >= 1 && g.block >= 2, `gap and block at ${len}`).toBe(true);
+          expect(g.block).toBe(g.pitch - g.gap);
+        }
+      }
+    });
+    it("shows all 75 lights once there is room, and grows the blocks with the bar", () => {
+      expect(ledGrid(223).count).toBe(74);
+      expect(ledGrid(224)).toEqual({ count: 75, pitch: 3, block: 2, gap: 1, start: 0 });
+      expect(ledGrid(300)).toEqual({ count: 75, pitch: 4, block: 3, gap: 1, start: 0 });
+      expect(ledGrid(600)).toEqual({ count: 75, pitch: 8, block: 6, gap: 2, start: 1 });
+      expect(ledGrid(1407)).toEqual({ count: 75, pitch: 18, block: 13, gap: 5, start: 31 });
+      expect(ledGrid(60)).toEqual({ count: 20, pitch: 3, block: 2, gap: 1, start: 0 });
+    });
+    it("gives each block the lights it stands for, with none left out", () => {
+      for (const count of [1, 7, 20, 47, 74, 75]) {
+        let next = 0;
+        for (let i = 0; i < count; i++) {
+          const { lo, hi } = blockLeds(i, count);
+          expect(lo).toBe(next);
+          expect(hi).toBeGreaterThan(lo);
+          next = hi;
+        }
+        expect(next).toBe(LED_COUNT);
+      }
+    });
+    it("lights a short bar in step with the level, and keeps the held peak in its colour", () => {
+      const short = record(vertical({ h: 60, rms: -30, peak: -30, hold: -6 }), look); // 20 blocks
+      expect(short).toHaveLength(20);
+      // -30 dB lights 37 of 75: blocks whose first light is below that are lit.
+      const litCount = short.filter((r) => lit.includes(r.color)).length;
+      expect(litCount).toBe(10);
+      expect(short.filter((r) => r.color === "#FFFFFF")).toHaveLength(1);
+      expect(short.findIndex((r) => r.color === "#FFFFFF")).toBe(17); // light 66 of 75
     });
   });
 
