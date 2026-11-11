@@ -24,7 +24,7 @@ function record(bar: LedBar, look: LedLook): Rect[] {
 }
 
 const lit = classicPalette();
-const dim = lit.map((c) => withAlpha(c, 0.32));
+const dim = lit.map((c) => withAlpha(c, 0.16));
 const look: LedLook = { lit, dim, hold: "#FFFFFF" };
 const vertical = (over: Partial<LedBar> = {}): LedBar => ({
   x: 4,
