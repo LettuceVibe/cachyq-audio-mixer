@@ -6,6 +6,7 @@
   import { onMount } from "svelte";
   import { startMeters } from "./lib/state/meterLoop";
   import { mixer } from "./lib/state/mixer.svelte";
+  import { watchGames } from "./lib/state/eqLibrary.svelte";
   import { prefs } from "./lib/state/prefs.svelte";
   import { setMeterColumns } from "./lib/state/theme";
   import { ui } from "./lib/state/ui.svelte";
@@ -43,6 +44,9 @@
         ? `Sound server not reachable · retry ${mixer.startRetry.retry} of ${mixer.startRetry.of}`
         : null,
   );
+
+  // A game that starts playing gets its GAMES preset (when switched on).
+  $effect(() => watchGames());
 
   // A panel whose strip went away closes.
   $effect(() => {

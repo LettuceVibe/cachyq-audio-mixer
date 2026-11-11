@@ -30,7 +30,9 @@
     wheelBand,
     zeroBandGain,
   } from "../lib/utils/eqPanel";
-  import { PRESET_NAME_MAX, applyPanelBands, cleanName, findPreset, matchingPreset, suggestName } from "../lib/utils/eqPresets";
+  import { LIBRARY_CATEGORIES, favouriteEntries, libraryKey, libraryPresets, searchLibrary, type LibraryCategory, type LibraryEntry, type LibraryPreset } from "../lib/utils/eqLibrary";
+  import { eqLibrary } from "../lib/state/eqLibrary.svelte";
+  import { PRESET_NAME_MAX, applyPanelBands, cleanName, findPreset, matchingPreset, panelBands, sameBands, suggestName } from "../lib/utils/eqPresets";
   import { clamp } from "../lib/utils/round";
   import { inTextField } from "../lib/utils/screen";
   import type { EqParams } from "../lib/types";
@@ -301,6 +303,29 @@
   const matched = $derived(eq ? matchingPreset(prefs.eqPresets, eq.bands) : undefined);
   const placeholder = $derived(suggestName(prefs.eqPresets));
 
+  /** Which list is open in the menu (FAVORITES, CHAT, GAMES, MIC or MUSIC),
+   *  or none: the person's own presets. */
+  let library = $state<LibraryCategory | "favorites" | null>(null);
+  /** What is typed in the search box under the list buttons. */
+  let librarySearch = $state("");
+  const everyEntry: LibraryEntry[] = LIBRARY_CATEGORIES.flatMap((c) => libraryPresets(c.key).map((p) => ({ ...p, category: c.key })));
+  /** The open list; with no list open, typing searches every list. */
+  const libraryList = $derived.by((): LibraryEntry[] => {
+    const lib = library;
+    const all = lib === "favorites" ? favouriteEntries(eqLibrary.favourites) : lib ? everyEntry.filter((e) => e.category === lib) : librarySearch.trim() ? everyEntry : [];
+    return searchLibrary(all, librarySearch);
+  });
+  const libraryShown = $derived(library !== null || librarySearch.trim() !== "");
+  /** The built-in preset this strip's EQ matches, in the list shown. */
+  const libraryMatch = $derived(eq && libraryShown ? libraryList.find((p) => sameBands(p.bands, panelBands(eq.bands))) : undefined);
+  const categoryLabel = (c: LibraryCategory) => LIBRARY_CATEGORIES.find((x) => x.key === c)!.label;
+
+  function applyLibrary(p: LibraryPreset) {
+    if (!eq) return;
+    setEq({ enabled: true, bands: applyPanelBands(eq.bands, p.bands.map((b) => ({ ...b }))) });
+    presetsOpen = false;
+  }
+
   $effect(() => {
     if (!presetsOpen) {
       armedDelete = null;
@@ -355,13 +380,56 @@
 {#snippet plates()}
   {#if eq}
     <button class="plate" disabled={!canAddBand(eq.bands)} onclick={add}>+ BAND</button>
-    <PopMenu bind:open={presetsOpen} width={268} align="right">
+    <PopMenu bind:open={presetsOpen} width={330} align="right">
       {#snippet trigger()}
         <button class="plate presets" class:on={!!matched} onclick={() => (presetsOpen = !presetsOpen)}>
           <span class="ptext">{matched ? matched.name : "PRESETS"}</span>
           <svg viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.25" /></svg>
         </button>
       {/snippet}
+      <div class="libtabs" role="tablist" aria-label="Built-in presets">
+        <button class="plate" class:on={library === "favorites"} role="tab" aria-selected={library === "favorites"} onclick={() => (library = library === "favorites" ? null : "favorites")}>FAVORITES</button>
+        {#each LIBRARY_CATEGORIES as c (c.key)}
+          <button class="plate" class:on={library === c.key} role="tab" aria-selected={library === c.key} onclick={() => (library = library === c.key ? null : c.key)}>
+            {c.label}
+          </button>
+        {/each}
+      </div>
+      <div class="libsearch">
+        <svg viewBox="0 0 12 12" width="11" height="11" aria-hidden="true"><circle cx="5" cy="5" r="3.4" fill="none" stroke="currentColor" stroke-width="1.25" /><path d="M7.6 7.6 11 11" stroke="currentColor" stroke-width="1.25" /></svg>
+        <input type="search" placeholder="Search presets" aria-label="Search presets" spellcheck="false" autocomplete="off" bind:value={librarySearch} onkeydown={(e) => e.stopPropagation()} />
+        {#if librarySearch}
+          <button class="clear" aria-label="Clear search" onclick={() => (librarySearch = "")}>×</button>
+        {/if}
+      </div>
+      {#if library === "games"}
+        <button class="mi auto" role="switch" aria-checked={eqLibrary.autoGames} onclick={() => eqLibrary.setAutoGames(!eqLibrary.autoGames)}>
+          <span class="box" class:on={eqLibrary.autoGames} aria-hidden="true"></span>
+          <span>Apply automatically when a game starts</span>
+        </button>
+        {#if eqLibrary.autoGames && eqLibrary.lastAuto}
+          <div class="autonote">Last: {eqLibrary.lastAuto.preset} → {eqLibrary.lastAuto.strip}</div>
+        {/if}
+      {/if}
+      {#if libraryShown}
+        <div class="librows" role="listbox" aria-label="Built-in presets">
+          {#each libraryList as p (libraryKey(p.category, p.name))}
+            {@const fav = eqLibrary.favourites.includes(libraryKey(p.category, p.name))}
+            <div class="librow">
+              <button class="mi pname" class:selected={libraryMatch === p} role="option" aria-selected={libraryMatch === p} onclick={() => applyLibrary(p)}>
+                <span class="nm">{p.name}</span>
+                {#if library === "favorites" || library === null}<span class="cat">{categoryLabel(p.category)}</span>{/if}
+              </button>
+              <button class="star" class:on={fav} aria-pressed={fav} aria-label="{fav ? "Remove from" : "Add to"} favorites: {p.name}" onclick={() => eqLibrary.toggleFavourite(p.category, p.name)}>
+                <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M6 1.2 7.5 4.4l3.5.4-2.6 2.4.7 3.5L6 9 2.9 10.7l.7-3.5L1 4.8l3.5-.4z" fill={fav ? "currentColor" : "none"} stroke="currentColor" stroke-width="1" stroke-linejoin="round" /></svg>
+              </button>
+            </div>
+          {:else}
+            <div class="nopresets">{library === "favorites" && !librarySearch.trim() ? "No favorites yet — press a preset's star." : "No presets match."}</div>
+          {/each}
+        </div>
+        <div class="msep"></div>
+      {/if}
       <div class="mlabel">EQ presets</div>
       {#if prefs.eqPresets.length === 0}
         <div class="nopresets">None yet — save the current EQ below.</div>
@@ -475,6 +543,131 @@
 {/if}
 
 <style>
+  /* The built-in library: five list buttons, the search box, then the
+     list shown, which scrolls when it is longer than the space it is given. */
+  .libtabs {
+    display: grid;
+    grid-template-columns: 1.7fr repeat(4, 1fr);
+    gap: 4px;
+    padding: 4px 6px 6px;
+  }
+  .libtabs .plate {
+    min-width: 0;
+    padding: 0;
+    justify-content: center;
+  }
+  .libsearch {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 6px 6px;
+    padding: 0 6px;
+    height: 22px;
+    border: 1px solid var(--border-0);
+    border-radius: 2px;
+    background: rgba(0, 0, 0, 0.35);
+    color: var(--text-2, inherit);
+  }
+  .libsearch:focus-within {
+    border-color: var(--accent, currentColor);
+  }
+  .libsearch input {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+  }
+  .libsearch input::-webkit-search-cancel-button {
+    display: none;
+  }
+  .libsearch .clear,
+  .star {
+    flex: none;
+    display: grid;
+    place-items: center;
+    border: 0;
+    background: none;
+    color: inherit;
+    opacity: 0.55;
+    cursor: pointer;
+    padding: 0;
+  }
+  .libsearch .clear:hover,
+  .star:hover {
+    opacity: 1;
+  }
+  .auto {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    text-align: left;
+  }
+  .auto .box {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border: 1px solid currentColor;
+    border-radius: 2px;
+  }
+  .auto .box.on {
+    background: var(--accent, currentColor);
+    border-color: var(--accent, currentColor);
+  }
+  .autonote {
+    padding: 0 10px 5px 26px;
+    opacity: 0.6;
+    font-size: 0.9em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .librows {
+    display: flex;
+    flex-direction: column;
+    max-height: 240px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  .librow {
+    flex: none;
+    display: flex;
+    align-items: stretch;
+  }
+  .librow .pname {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    gap: 8px;
+    text-align: left;
+  }
+  .librow .nm {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .librow .cat {
+    flex: none;
+    opacity: 0.5;
+    font-size: 0.85em;
+  }
+  .star {
+    width: 20px;
+    height: 20px;
+    align-self: center;
+    border-radius: 2px;
+  }
+  .star:hover {
+    background: var(--bg-4);
+  }
+  .star.on {
+    opacity: 1;
+    color: var(--solo, #ffb224);
+  }
   .graph {
     display: block;
     border: 1px solid var(--border-0);
