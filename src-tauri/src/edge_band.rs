@@ -9,6 +9,11 @@
 //! the shell's handlers, connected first, answer "stop" for exactly the
 //! events tao would act on.
 //!
+//! These handlers sit on the top-level and see only the events the web view
+//! leaves. The band the owner met over the web view was Tauri's own, on the
+//! web view itself, which `webview_band` removes (chapter 30 §7.21); this
+//! module stays for the events the page leaves unhandled.
+//!
 //! The band is copied from tao 0.37.2 (the version in `Cargo.lock`):
 //! `src/platform_impl/linux/event_loop.rs`, the `WireUpEvents` handlers, which
 //! take `border = scale_factor * 5` and call `crate::window::hit_test` with

@@ -18,6 +18,7 @@ pub mod restart;
 pub mod state_cell;
 pub mod supervisor;
 pub mod tiled;
+pub mod webview_band;
 pub mod window_geometry;
 pub mod window_policy;
 pub mod work_areas;
@@ -191,6 +192,10 @@ fn connect_press_handlers(app: &tauri::App, handle: MoveHandle, tiled: TiledStat
         return;
     };
     let connected = window.with_webview(move |webview| {
+        // Before any handler of the shell's own: Tauri's resize band on the
+        // web view goes (chapter 30 §7.21), or it would take every event
+        // within 5 × the scale factor of an edge before the shell or the page.
+        crate::webview_band::disconnect(&webview.inner());
         // The margin's resize first (chapter 30 §7.20): it is decided by the
         // press's position alone, whatever the move-handle flag says.
         crate::edge_resize::connect(&webview.inner(), tiled);

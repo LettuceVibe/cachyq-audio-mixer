@@ -486,7 +486,13 @@ step 10 (a file with the terminal's output), and
     appears (in particular not the toolkit's outward arrow); a press acts on
     what is under it (the top bar moves the window). In the margin only the
     grips' own cursors appear, and none in the dead zone. The log shows `edge
-    band: own handlers connected before tao` once at start.
+    band: own handlers connected before tao` once at start, and three lines
+    `web view band: disconnected Tauri's <signal> handler` (motion, press,
+    touch; chapter 30 §7.21, spec f28cd80). A warn line `web view band: …
+    Tauri's resize band is left in place` instead means the band is still
+    there: the window then resizes from anywhere within 10 px of an edge (at
+    150 %) whatever the grips are, which is what every build up to c25b1f7
+    did. Report it to the owner.
 
 ## X-17 Mini rows: row tabs, their buttons and alignment
 
