@@ -4,7 +4,8 @@
 Reads src-tauri/icons/palm/palm-neon-base.png (the artwork as drawn, in its
 own pink; never modified) and writes
 
-  src-tauri/icons/palm/NxN.png   the artwork at each size, still pink: the
+  src-tauri/icons/palm/NxN.png   the artwork at each size, still pink, its
+                                 black plate made transparent: the
                                  sources the shell recolours at run time
                                  (src-tauri/src/app_icon.rs)
   src-tauri/icons/NxN.png        the installed icons (tauri.conf.json, the
@@ -74,8 +75,32 @@ def recolour(img, hex_colour):
     return Image.frombytes("RGBA", img.size, bytes(data))
 
 
+#: Light below this (of 255) is the plate's own haze, not glow: fully clear.
+FLOOR = 10
+
+
+def knock_out(img):
+    """The black plate made transparent (owner request, 2026-11-11: "remove
+    the background for the icon so only the neon palm tree and border shows").
+    Neon on black is light added to nothing, so a pixel's opacity is how
+    bright it is (its strongest channel, less the plate's haze) and its
+    colour is scaled back up to full: over a dark surface it looks as it did
+    on the plate, and the glow fades out instead of ending at a black edge."""
+    data = bytearray(img.tobytes())
+    for i in range(0, len(data), 4):
+        top = max(data[i], data[i + 1], data[i + 2])
+        a = max(0.0, (top - FLOOR) / (255 - FLOOR)) * data[i + 3] / 255
+        if a <= 0:
+            data[i:i + 4] = b"\0\0\0\0"
+            continue
+        for k in range(3):
+            data[i + k] = min(255, int(data[i + k] * 255 / top + 0.5))
+        data[i + 3] = int(a * 255 + 0.5)
+    return Image.frombytes("RGBA", img.size, bytes(data))
+
+
 def main():
-    base = Image.open(BASE).convert("RGBA")
+    base = knock_out(Image.open(BASE).convert("RGBA"))
     sized = {n: base.resize((n, n), Image.LANCZOS) for n in sorted(set(SOURCES + INSTALLED + [512]))}
     for n in SOURCES:
         sized[n].save(os.path.join(ICONS, "palm", f"{n}x{n}.png"))
