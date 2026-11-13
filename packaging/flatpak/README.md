@@ -5,8 +5,8 @@ Fedora, Arch, Ubuntu, … It carries everything the mixer needs (GNOME runtime f
 the WebKitGTK UI, a PipeWire client library built with LV2 support, the LSP
 plugins); the only thing it takes from the host is the
 running PipeWire daemon, over its socket. So there is no separate CachyOS build:
-the native Arch package (`packaging/PKGBUILD`) and this Flatpak are the two ways
-to install it, and the Flatpak is the same file everywhere.
+the Flatpak is the same file everywhere. (A native build from source is described
+in the top-level README.)
 
 ## Build
 

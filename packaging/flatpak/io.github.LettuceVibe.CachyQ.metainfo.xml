@@ -3,7 +3,7 @@
   <id>io.github.LettuceVibe.CachyQ</id>
   <name>CachyQ Virtual Audio Mixer</name>
   <summary>Virtual audio mixer for PipeWire</summary>
-  <developer id="io.github.LettuceVibe">
+  <developer id="io.github.lettucevibe">
     <name>LettuceVibe</name>
   </developer>
   <metadata_license>CC0-1.0</metadata_license>
@@ -42,6 +42,10 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
-    <release version="0.1.0" date="2026-11-06" />
+    <release version="0.1.0" date="2026-11-12">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
   </releases>
 </component>
