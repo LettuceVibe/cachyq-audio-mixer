@@ -113,7 +113,7 @@ beforeEach(() => {
   prefs.theme = stockTheme();
   applyTheme(prefs.theme);
   ui.colorsOpen = true;
-  ui.colorsNav = { tab: "buttons", target: "a", column: null };
+  ui.colorsNav = { tab: "buttons", target: "buttons", column: null };
 });
 
 afterEach(() => {
@@ -213,15 +213,13 @@ describe("P-18 the new stock look", () => {
 
   it("shows the stock colours on every swatch of the panel", () => {
     const root = renderPanel();
-    const buttons = swatches(root);
-    expect(buttons.map((s) => s.label)).toEqual(["A BUSES", "B BUSES", "MUTE", "SOLO", "DYN", "EQ", "COLOR"]);
-    for (const s of buttons) expect(s.shows, s.label).toBe("#00BA69");
-
-    click(buttonByText(root, "KNOBS"));
+    // BUTTONS & KNOBS is one tab with one colour for every button (2026-11-12).
     expect(swatches(root)).toEqual([
-      { label: "RING", shows: "#00BA69" },
-      { label: "POINTER", shows: "#B4B4B4" },
+      { label: "BUTTONS", shows: "#00BA69" },
+      { label: "KNOB RING", shows: "#00BA69" },
+      { label: "KNOB POINTER", shows: "#B4B4B4" },
     ]);
+    expect([...root.querySelectorAll('[role="tab"]')].map((t) => t.textContent!.trim())).toEqual(["BUTTONS & KNOBS", "METERS", "MAIN APP"]);
     click(buttonByText(root, "METERS"));
     expect(swatches(root)).toEqual([
       { label: "BOTTOM", shows: "#00BA69" },
@@ -229,101 +227,93 @@ describe("P-18 the new stock look", () => {
     ]);
   });
 
-  it("changes every swatch, and one RESET (on any tab) puts everything back to unset", async () => {
+  it("changes every swatch, and one RESET (on any tab, after ARE YOU SURE?) puts everything back to unset", async () => {
     const root = renderPanel();
     const edit = (label: string, hex: string) => {
       click(swatch(root, label));
       pick(root, hex);
     };
-    for (const l of ["A BUSES", "B BUSES", "MUTE", "SOLO", "DYN", "EQ", "COLOR"]) edit(l, "#123456");
-    click(buttonByText(root, "KNOBS"));
-    edit("RING", "#654321");
-    edit("POINTER", "#FEDCBA");
+    edit("BUTTONS", "#123456");
+    edit("KNOB RING", "#654321");
+    edit("KNOB POINTER", "#FEDCBA");
     click(buttonByText(root, "METERS"));
     click(buttonByText(root, "RAINBOW"));
     expect(prefs.theme.ledColors).toHaveLength(75);
 
-    // Chapter 50 §6.5: one press, on the tab that happens to be open.
+    // Chapter 50 §6.5, on the tab that happens to be open; it asks first.
     click(buttonByText(root, "RESET"));
+    expect(prefs.theme.buttonA, "the first click only asks").toBe("#123456");
+    click(buttonByText(root, "ARE YOU SURE?"));
 
     const t = await savedTheme();
     for (const f of COLOR_FIELDS) expect(t[f] ?? null, f).toBeNull();
     expect(t.ledColors).toEqual([]);
     expect(prefs.ledsFor(null)).toEqual(stockPalette());
-    click(buttonByText(root, "BUTTONS"));
-    for (const s of swatches(root)) expect(s.shows, s.label).toBe("#00BA69");
+    click(buttonByText(root, "BUTTONS & KNOBS"));
+    expect(swatch(root, "BUTTONS").querySelector(".swh")!.textContent!.trim()).toBe("#00BA69");
   });
 });
 
-describe("P-19 DYN, EQ and COLOR colours in the Colors panel", () => {
+describe("P-19 one BUTTONS colour in the Colors panel (owner request, 2026-11-12)", () => {
   const lookIn = (col: string) => prefs.theme.columns[col];
 
-  it("lists the three swatches after SOLO and a demo grid with their buttons", () => {
+  it("has one BUTTONS swatch and a demo grid with every button", () => {
     const root = renderPanel();
-    expect(swatches(root).map((s) => s.label)).toEqual(["A BUSES", "B BUSES", "MUTE", "SOLO", "DYN", "EQ", "COLOR"]);
+    expect(swatches(root).map((s) => s.label)).toEqual(["BUTTONS", "KNOB RING", "KNOB POINTER"]);
     const demo = [...root.querySelectorAll(".dgrid .dbtn")].map((b) => b.textContent!.trim());
     expect(demo).toEqual(["A1", "B1", "A2", "B2", "M", "S", "DYN", "EQ", "COLOR"]);
     // COLOR spans both columns of the grid.
     expect(src("components/ColorsPanel.svelte")).toMatch(/\.dbtn\.color\s*\{\s*grid-column:\s*1 \/ -1;/);
   });
 
-  it("sets DYN app-wide, EQ for one column, copies, uses all, resets, and moves a column's colour on a rename", async () => {
+  it("sets every button together, app-wide and for one column, copies, uses all and resets", async () => {
     const root = renderPanel();
 
-    // DYN app-wide.
-    click(swatch(root, "DYN"));
+    // App-wide: every button field at once, in one write.
+    click(swatch(root, "BUTTONS"));
     pick(root, "#FF0000");
-    expect(prefs.theme.buttonDyn).toBe("#FF0000");
-    expect(lookOf(prefs.theme, "in:Mic").buttonDyn).toBe("#FF0000");
+    for (const f of BUTTON_FIELDS) expect(prefs.theme[f], f).toBe("#FF0000");
     expect(lookOf(prefs.theme, "bus:Stream").buttonDyn).toBe("#FF0000");
     expect(document.documentElement.style.getPropertyValue("--btn-dyn").toUpperCase()).toBe("#FF0000");
-    expect((await savedTheme()).buttonDyn).toBe("#FF0000");
+    expect(document.documentElement.style.getPropertyValue("--btn-a").toUpperCase()).toBe("#FF0000");
+    const t1 = await savedTheme();
+    for (const f of BUTTON_FIELDS) expect(t1[f], f).toBe("#FF0000");
 
-    // EQ for in:Mic only.
+    // For in:Mic only.
     click(buttonByText(root, "INDIVIDUAL SLIDERS ▾"));
     click(must([...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((b) => b.textContent?.includes("Mic")), "Mic in the chooser"));
-    click(swatch(root, "EQ"));
+    expect(swatch(root, "BUTTONS").querySelector(".swh")!.textContent!.trim()).toBe("ALL");
+    click(swatch(root, "BUTTONS"));
     pick(root, "#0000FF");
-    expect(lookIn("in:Mic")!.buttonEq).toBe("#0000FF");
-    expect(swatch(root, "EQ").querySelector(".swh")!.textContent!.trim()).toBe("#0000FF");
-    expect(swatch(root, "DYN").querySelector(".swh")!.textContent!.trim()).toBe("ALL");
-    expect(swatch(root, "COLOR").querySelector(".swh")!.textContent!.trim()).toBe("ALL");
-    expect(columnVars(prefs.theme, "in:Mic")).toEqual({ "--btn-eq": "#0000FF" });
-    expect(columnVars(prefs.theme, "in:Music")).toEqual({});
-    expect(lookOf(prefs.theme, "in:Music").buttonEq).toBeNull();
-    expect((await savedTheme()).columns["in:Mic"]!.buttonEq).toBe("#0000FF");
+    for (const f of BUTTON_FIELDS) expect(lookIn("in:Mic")![f], f).toBe("#0000FF");
+    expect(swatch(root, "BUTTONS").querySelector(".swh")!.textContent!.trim()).toBe("#0000FF");
+    expect(lookOf(prefs.theme, "in:Music").buttonEq).toBe("#FF0000");
 
-    // COPY on COLOR lists DYN, EQ and COLOR's neighbours after SOLO, with hex values.
-    click(swatch(root, "COLOR"));
+    // COPY into BUTTONS from the knob ring.
+    click(swatch(root, "KNOB RING"));
+    pick(root, "#00FFFF");
+    click(swatch(root, "BUTTONS"));
     click(buttonByText(root, "COPY ▾"));
-    const rows = [...document.querySelectorAll<HTMLElement>(".mi .mlbl")].map((e) => e.textContent!.trim());
-    const buttonsGroup = rows.slice(0, rows.indexOf("RING"));
-    expect(buttonsGroup).toEqual(["A BUSES", "B BUSES", "MUTE", "SOLO", "DYN", "EQ"]);
-    const eqRow = must([...document.querySelectorAll<HTMLElement>(".mi")].find((e) => e.querySelector(".mlbl")?.textContent?.trim() === "EQ"), "EQ row");
-    expect(eqRow.querySelector(".mhex")!.textContent!.trim()).toBe("#0000FF");
-    click(eqRow);
-    expect(lookIn("in:Mic")!.buttonColor).toBe("#0000FF");
+    const ring = must([...document.querySelectorAll<HTMLElement>(".mi")].find((e) => e.querySelector(".mlbl")?.textContent?.trim() === "KNOB RING"), "ring row");
+    click(ring);
+    for (const f of BUTTON_FIELDS) expect(lookIn("in:Mic")![f], f).toBe("#00FFFF");
 
-    // Renaming in:Mic to Vox moves its own colours.
-    prefs.renameColumn("in:Mic", "in:Vox");
-    expect(lookIn("in:Vox")!.buttonEq).toBe("#0000FF");
-    expect(lookIn("in:Mic")).toBeUndefined();
-    prefs.renameColumn("in:Vox", "in:Mic");
-
-    // USE ALL makes the column follow the app-wide colours again; its look is dropped when nothing else is set.
-    click(swatch(root, "EQ"));
+    // USE ALL, after ARE YOU SURE?, makes the column follow the app-wide colours again.
     click(buttonByText(root, "USE ALL"));
+    expect(lookIn("in:Mic"), "the first click only asks").toBeDefined();
+    click(buttonByText(root, "ARE YOU SURE?"));
     expect(lookIn("in:Mic")).toBeUndefined();
-    expect(swatch(root, "EQ").querySelector(".swh")!.textContent!.trim()).toBe("ALL");
+    expect(swatch(root, "BUTTONS").querySelector(".swh")!.textContent!.trim()).toBe("ALL");
 
     // RESET with "All sliders".
     click(buttonByText(root, "Mic ▾"));
     click(must([...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find((b) => b.textContent?.includes("All sliders")), "All sliders"));
     click(buttonByText(root, "RESET"));
+    click(buttonByText(root, "ARE YOU SURE?"));
     const t = await savedTheme();
     for (const f of BUTTON_FIELDS) expect(t[f] ?? null, f).toBeNull();
     expect(document.documentElement.style.getPropertyValue("--btn-dyn")).toBe("");
-    for (const s of swatches(root)) expect(s.shows, s.label).toBe("#00BA69");
+    expect(swatch(root, "BUTTONS").querySelector(".swh")!.textContent!.trim()).toBe("#00BA69");
   });
 
   it("treats an absent field exactly as null (kept literals, older records)", () => {

@@ -173,6 +173,25 @@ export interface Theme extends Look {
 export interface UiPrefs {
   theme: Theme;
   eqPresets: EqPreset[];
+  /** The Easy route view (owner request, 2026-11-12). Optional so that older
+   *  literals compile; absent means off with nothing bound. */
+  easyRoute?: EasyRoute;
+}
+
+/** One input's MUTE and SOLO keys: the bound key (`utils/easyRoute.ts`
+ *  `keyName`) and whether it acts while held or flips. */
+export interface StripKeys {
+  muteHold: boolean;
+  soloHold: boolean;
+  muteKey: string | null;
+  soloKey: string | null;
+}
+
+/** Whether Easy route replaces the rack, and the keys per input column
+ *  (`in:<label>`, like the column colours). */
+export interface EasyRoute {
+  on: boolean;
+  strips: Record<string, StripKeys>;
 }
 
 /** The start-retry notice's payload. */

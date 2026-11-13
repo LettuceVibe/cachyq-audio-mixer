@@ -7,12 +7,18 @@
  *  realistic strip count stay well above it, so everything always fits. */
 export const MIN_ZOOM = 0.1;
 
+/** Zoom steps per unit: hundredths in the full mixer; thousandths in Mini, so
+ *  the rows' right ends stay on the window's side while it shrinks (a
+ *  hundredth is ~5 px on a 500 px row; owner request, 2026-11-12). */
+export const ZOOM_STEPS = 100;
+export const MINI_ZOOM_STEPS = 1000;
+
 /** Zoom that fits `need` (CSS px at zoom 1) into `have` (window size at zoom 1). */
-export function fitZoom(haveW: number, haveH: number, needW: number, needH: number): number {
+export function fitZoom(haveW: number, haveH: number, needW: number, needH: number, steps = ZOOM_STEPS): number {
   if (needW <= 0 || needH <= 0 || haveW <= 0 || haveH <= 0) return 1;
   const z = Math.min(1, haveW / needW, haveH / needH);
-  // Floor to 1/100 so rounding never leaves a 1px overflow.
-  return Math.max(MIN_ZOOM, Math.floor(z * 100) / 100);
+  // Floored to a step so rounding never leaves a 1px overflow.
+  return Math.max(MIN_ZOOM, Math.floor(z * steps) / steps);
 }
 
 /** Below this zoom the UI counts as "substantially smaller" and goes compact

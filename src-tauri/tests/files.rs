@@ -56,6 +56,7 @@ fn f17_preferences_round_trip() {
             EqPreset { name: "Podcast".into(), bands: bands(4) },
             EqPreset { name: "Vocal boost".into(), bands: fifth },
         ],
+        ..UiPrefs::default()
     };
     let saved = file.save(request.clone()).expect("saves");
     assert_eq!(saved, prefs::clean(request));
@@ -143,6 +144,7 @@ fn f22_presets_and_columns_are_cleaned() {
             EqPreset { name: "Twenty".into(), bands: bands(20) },
             EqPreset { name: "Three".into(), bands: bands(3) },
         ],
+        ..UiPrefs::default()
     });
     let names: Vec<&str> = p.eq_presets.iter().map(|x| x.name.as_str()).collect();
     let fortyeight = "ß".repeat(48);
@@ -163,7 +165,7 @@ fn f22_presets_and_columns_are_cleaned() {
 
     let many: BTreeMap<String, Look> =
         (0..300).map(|i| (format!("in:Col {i:03}"), Look { knob_color: some("#123456"), ..Look::default() })).collect();
-    let kept = prefs::clean(UiPrefs { theme: Theme { columns: many.clone(), ..Theme::default() }, eq_presets: vec![] });
+    let kept = prefs::clean(UiPrefs { theme: Theme { columns: many.clone(), ..Theme::default() }, eq_presets: vec![], ..UiPrefs::default() });
     let expected: Vec<&String> = many.keys().take(256).collect();
     assert_eq!(kept.theme.columns.keys().collect::<Vec<_>>(), expected);
 }
@@ -254,6 +256,7 @@ fn f28_the_new_button_colours_are_cleaned() {
             ..Theme::default()
         },
         eq_presets: vec![],
+        ..UiPrefs::default()
     };
     let saved = file.save(request).unwrap();
     assert_eq!(saved.theme.button_dyn, some("#00FF00"));
@@ -409,4 +412,27 @@ fn s24_the_launcher_entry_is_named_cachyq() {
     assert_eq!(lines.iter().filter(|l| l.starts_with("Name=")).count(), 1);
     let metainfo = include_str!("../../packaging/flatpak/io.github.LettuceVibe.CachyQ.metainfo.xml");
     assert!(metainfo.contains(&format!("<name>{}</name>", cachyq_protocol::product::APP_NAME)), "{metainfo}");
+}
+
+/// The Easy route record (owner request, 2026-11-12): only input columns are
+/// kept, key names are trimmed and checked, and an entry with nothing but
+/// stock values is dropped; the switch itself round-trips.
+#[test]
+fn easy_route_is_cleaned_and_kept() {
+    use cachyq_protocol::{EasyRoute, StripKeys};
+    let mut strips = std::collections::BTreeMap::new();
+    let keys = |m: Option<&str>| StripKeys { mute_hold: true, mute_key: m.map(str::to_string), ..StripKeys::default() };
+    strips.insert("in:Discord".to_string(), keys(Some(" Ctrl+KeyM ")));
+    strips.insert("bus:Main".to_string(), keys(Some("KeyB")));
+    strips.insert("in:".to_string(), keys(None));
+    strips.insert("in:Plain".to_string(), StripKeys::default());
+    strips.insert("in:Bad".to_string(), StripKeys { solo_key: Some("a\u{7}".into()), ..StripKeys::default() });
+    let p = prefs::clean(UiPrefs { easy_route: EasyRoute { on: true, strips }, ..UiPrefs::default() });
+    assert!(p.easy_route.on);
+    assert_eq!(p.easy_route.strips.keys().collect::<Vec<_>>(), ["in:Discord"]);
+    assert_eq!(p.easy_route.strips["in:Discord"].mute_key.as_deref(), Some("Ctrl+KeyM"));
+    let back = prefs::clean(prefs::from_toml(&prefs::to_toml(&p)).expect("loads"));
+    assert_eq!(back, p);
+    // An older file has no Easy route and loads with it off.
+    assert_eq!(prefs::from_toml("[theme]\nledColors = []\n").expect("loads").easy_route, EasyRoute::default());
 }

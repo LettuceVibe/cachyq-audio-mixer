@@ -203,8 +203,20 @@
     background: var(--bg-4);
     color: var(--text-1);
   }
+  /* The chosen device or apps glow in the column's button colour (owner
+     request, 2026-11-12), lit like a lit button. */
   .option.selected {
-    color: var(--accent);
+    --lit: var(--btn-a, var(--look-lit));
+    color: var(--lit);
+    background: color-mix(in srgb, var(--lit) 14%, transparent);
+    box-shadow:
+      inset 0 0 0 1px var(--lit),
+      0 0 6px color-mix(in srgb, var(--lit) 55%, transparent);
+    text-shadow: 0 0 6px color-mix(in srgb, var(--lit) 70%, transparent);
+    filter: brightness(var(--dim-factor, 1));
+  }
+  .option.selected + .option.selected {
+    margin-top: 2px;
   }
   .label {
     flex: 1 1 auto;

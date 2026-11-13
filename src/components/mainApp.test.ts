@@ -54,7 +54,7 @@ async function writes(): Promise<UiPrefs[]> {
   return saved.splice(0);
 }
 function open(tab: "buttons" | "knobs" | "meters" | "main" = "buttons") {
-  ui.colorsNav = { tab, target: tab === "buttons" ? "a" : tab === "knobs" ? "ring" : tab === "meters" ? "bottom" : "main", column: null };
+  ui.colorsNav = { tab, target: tab === "buttons" ? "buttons" : tab === "knobs" ? "ring" : tab === "meters" ? "bottom" : "main", column: null };
   const root = document.createElement("div");
   document.body.append(root);
   mounted.push(mount(ColorsPanel, { target: root, props: {} }));
@@ -98,10 +98,10 @@ afterEach(() => {
 });
 
 describe("P-37 the MAIN APP tab and the DIM row", () => {
-  it("has four tabs, no title, and the DIM row under the header on every tab, with no tooltip", () => {
+  it("has three tabs (BUTTONS & KNOBS one of them), no title, and the DIM row under the header on every tab, with no tooltip", () => {
     const root = open();
     const tabs = [...root.querySelectorAll('[role="tab"]')].map((b) => b.textContent!.trim());
-    expect(tabs).toEqual(["BUTTONS", "KNOBS", "METERS", "MAIN APP"]);
+    expect(tabs).toEqual(["BUTTONS & KNOBS", "METERS", "MAIN APP"]);
     expect(root.querySelector(".title"), "no COLORS title").toBeNull();
     expect(must(root.querySelector("header"), "the header").textContent).not.toMatch(/COLORS/);
     for (const tab of tabs) {
@@ -157,6 +157,8 @@ describe("P-37 the MAIN APP tab and the DIM row", () => {
     await writes();
 
     click(buttonByText(root, "RESET"));
+    expect(prefs.theme.mainColor, "the first click only asks").toBe("#4DA3FF");
+    click(buttonByText(root, "ARE YOU SURE?"));
     expect(prefs.theme.mainColor ?? null).toBeNull();
     expect(prefs.theme.mainDim ?? null).toBeNull();
     // Back to the stylesheet's stock look: #3B3D3C at 7 %.

@@ -115,7 +115,23 @@
       <svg viewBox="0 0 10 10" width="10" height="10" aria-hidden="true"><path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" stroke-width="1.25" /></svg>
     </button>
   {/snippet}
-  <div class="mlabel">Profiles</div>
+  <div class="phead">
+    <div class="mlabel">Profiles</div>
+    <!-- MINI / FULL for the open profile, made like Easy route's TOGGLE/HOLD
+         (owner request, 2026-11-12). -->
+    <button
+      class="mode"
+      class:mini={mixer.miniMode}
+      role="switch"
+      aria-checked={mixer.miniMode}
+      aria-label="Layout: {mixer.miniMode ? 'Mini' : 'Full'}"
+      title={mixer.miniMode ? "MINI: strips as rows. Click for FULL" : "FULL: strips as columns. Click for MINI"}
+      onclick={() => void mixer.setMiniMode(!mixer.miniMode)}
+    >
+      <span class="word">{mixer.miniMode ? "MINI" : "FULL"}</span>
+      <span class="knob"></span>
+    </button>
+  </div>
   {#each sorted as name (name)}
     <div class="prow" role="presentation" oncontextmenu={(e) => rowMenu(e, name)}>
       {#if renaming === name}
@@ -194,6 +210,60 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .phead {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding-right: 6px;
+  }
+  /* MINI / FULL: the word sits on the side the knob is not on (as Easy
+     route's TOGGLE / HOLD). */
+  .mode {
+    position: relative;
+    flex: none;
+    width: 46px;
+    height: 15px;
+    padding: 0;
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    background: var(--bg-1);
+    box-shadow: 0 0 4px var(--neon-glow);
+    cursor: pointer;
+  }
+  .mode .word {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 6px;
+    right: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: var(--mono);
+    font-size: 7.5px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    color: var(--text-1);
+  }
+  .mode .knob {
+    position: absolute;
+    top: 1.5px;
+    right: 2px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--text-1);
+    box-shadow: 0 0 4px var(--accent);
+    transition: right 120ms, left 120ms;
+  }
+  .mode.mini .word {
+    left: 15px;
+    right: 6px;
+  }
+  .mode.mini .knob {
+    right: auto;
+    left: 2px;
   }
   .prow {
     display: flex;

@@ -5,7 +5,8 @@
  *  they are read once at startup and every change is sent as the whole set, so
  *  a late snapshot from the engine can never undo an edit.
  */
-import type { EqBand, EqPreset, Theme, UiPrefs } from "../types";
+import type { EasyRoute, EqBand, EqPreset, StripKeys, Theme, UiPrefs } from "../types";
+import { patchKeys } from "../utils/easyRoute";
 import { ipc } from "../ipc";
 import { ensurePalette, normalizeHex, samePalette } from "../utils/led";
 import { removePreset, renamePreset, savePreset } from "../utils/eqPresets";
@@ -28,6 +29,7 @@ const SAVE_DELAY_MS = 300;
 class PrefsStore {
   theme = $state<Theme>(stockTheme());
   eqPresets = $state<EqPreset[]>([]);
+  easyRoute = $state<EasyRoute>({ on: false, strips: {} });
   loaded = $state(false);
   error = $state<string | null>(null);
 
@@ -40,6 +42,7 @@ class PrefsStore {
       const p = await ipc.getUiPrefs();
       this.theme = normalizeTheme(p.theme);
       this.eqPresets = p.eqPresets ?? [];
+      this.easyRoute = { on: p.easyRoute?.on === true, strips: { ...(p.easyRoute?.strips ?? {}) } };
       applyTheme(this.theme);
     } catch (e) {
       // The mixer works without them; the stock look stays.
@@ -61,6 +64,15 @@ class PrefsStore {
 
   setColor(key: string | null, field: ColorField, hex: string | null): void {
     this.theme = withColor(this.theme, key, field, hex);
+    this.#themeChanged();
+  }
+
+  /** Set several fields to one colour as one change (the one BUTTONS colour). */
+  setColors(key: string | null, fields: readonly ColorField[], hex: string | null): void {
+    let t = this.theme;
+    for (const f of fields) t = withColor(t, key, f, hex);
+    if (t === this.theme) return;
+    this.theme = t;
     this.#themeChanged();
   }
 
@@ -119,6 +131,7 @@ class PrefsStore {
   /** A column was renamed: its colours follow it (copied, with `keep`, when
    *  another column still goes by the old name). */
   renameColumn(from: string, to: string, keep = false): void {
+    this.#renameKeys(from, to, keep);
     const next = renameColumnLook(this.theme, from, to, keep);
     if (next === this.theme) return;
     this.theme = next;
@@ -127,6 +140,38 @@ class PrefsStore {
 
   #themeChanged(): void {
     applyTheme(this.theme);
+    this.#queueSave();
+  }
+
+  // ---- Easy route ----------------------------------------------------------
+
+  setEasyRoute(on: boolean): void {
+    if (this.easyRoute.on === on) return;
+    this.easyRoute = { ...this.easyRoute, on };
+    this.#queueSave();
+  }
+
+  /** The keys of input column `column` (`in:<label>`). */
+  keysOf(column: string): StripKeys | undefined {
+    return this.easyRoute.strips[column];
+  }
+
+  setKeys(column: string, patch: Partial<StripKeys>): void {
+    const strips = { ...this.easyRoute.strips };
+    const next = patchKeys(strips[column], patch);
+    if (next) strips[column] = next;
+    else delete strips[column];
+    this.easyRoute = { ...this.easyRoute, strips };
+    this.#queueSave();
+  }
+
+  /** The keys follow a renamed column like its colours do. */
+  #renameKeys(from: string, to: string, keep: boolean): void {
+    const k = this.easyRoute.strips[from];
+    if (!k || from === to) return;
+    const strips = { ...this.easyRoute.strips, [to]: k };
+    if (!keep) delete strips[from];
+    this.easyRoute = { ...this.easyRoute, strips };
     this.#queueSave();
   }
 
@@ -178,7 +223,7 @@ class PrefsStore {
     }
     this.#saving = true;
     try {
-      const prefs: UiPrefs = $state.snapshot({ theme: this.theme, eqPresets: this.eqPresets });
+      const prefs: UiPrefs = $state.snapshot({ theme: this.theme, eqPresets: this.eqPresets, easyRoute: this.easyRoute });
       await ipc.setUiPrefs(prefs);
       this.error = null;
     } catch (e) {

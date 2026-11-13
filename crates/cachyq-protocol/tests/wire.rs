@@ -281,6 +281,7 @@ fn every_command() -> Vec<EngineCommand> {
         NewProfile { name: "".into(), mini: true },
         DeleteProfile { name: "Old".into() },
         RenameProfile { from: "Old".into(), to: "New".into() },
+        SetMiniMode { on: true },
         RestartEngine,
         ResetMixer,
         Shutdown,
@@ -354,9 +355,11 @@ fn w11_ui_preferences_on_the_wire() {
     let prefs = UiPrefs {
         theme: Theme { knob_pointer: Some("#FFFFFF".into()), ..Theme::default() },
         eq_presets: vec![EqPreset { name: "Podcast".into(), bands: vec![band(BandKind::LowShelf, 100.0, 0.0, 0.7)] }],
+        ..UiPrefs::default()
     };
     let v = to_json(&prefs);
-    assert_eq!(keys_of(&v), sorted(vec!["theme", "eqPresets"]));
+    assert_eq!(keys_of(&v), sorted(vec!["theme", "eqPresets", "easyRoute"]));
+    assert_eq!(keys_of(&v["easyRoute"]), sorted(vec!["on", "strips"]));
     assert_eq!(
         keys_of(&v["theme"]),
         sorted(vec![

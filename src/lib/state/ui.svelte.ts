@@ -26,13 +26,15 @@ class UiState {
   dynStrip = $state<number | null>(null);
   /** Strip id whose voice-COLOR pad panel is open, or null. */
   colorStrip = $state<number | null>(null);
+  /** The Easy route window is open (owner request, 2026-11-12). */
+  easyRouteOpen = $state(false);
   /** The Colors settings panel (knob + meter colours) is open. */
   colorsOpen = $state(false);
   /** Where the Colors panel was left, so it reopens there: tab, swatch, and
    *  the column being coloured (null = all columns). */
   colorsNav = $state<{ tab: "buttons" | "knobs" | "meters" | "main"; target: string; column: string | null }>({
-    tab: "knobs",
-    target: "ring",
+    tab: "buttons",
+    target: "buttons",
     column: null,
   });
   /** The right-click menu (rendered once by ContextMenu.svelte), or null. */

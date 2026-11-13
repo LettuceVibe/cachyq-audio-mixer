@@ -1,9 +1,11 @@
 <script lang="ts">
   import { tick } from "svelte";
   import { mixer } from "../lib/state/mixer.svelte";
+  import { prefs } from "../lib/state/prefs.svelte";
   import { logicalWindowSize, outerMargins, setUiZoom } from "../lib/window";
-  import { MIN_ZOOM, fitZoom, rackMinWidth, shouldCompact } from "../lib/utils/fit";
+  import { MINI_ZOOM_STEPS, MIN_ZOOM, ZOOM_STEPS, fitZoom, rackMinWidth, shouldCompact } from "../lib/utils/fit";
   import { busAddItems } from "../lib/utils/buses";
+  import { barExtras } from "../lib/utils/barAlign";
   import { reorder } from "../lib/utils/reorder";
   import { openMenu, type MenuItem } from "../lib/state/ui.svelte";
   import type { BusState, RackGroup, StripState } from "../lib/types";
@@ -88,12 +90,16 @@
     rack.style.flex = "none";
     rack.style.width = "min-content";
     rack.style.height = "auto";
-    const w = rack.offsetWidth;
+    // The width to the fraction (offsetWidth rounds): a zoom fitted to a
+    // rounded-down width runs the rows a fraction of a pixel past the window,
+    // and the overflow check then shrinks them away from its side.
+    const scale = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-zoom")) || 1;
+    const w = rack.getBoundingClientRect().width / scale;
     const h = rack.offsetHeight;
     [rack.style.flex, rack.style.width, rack.style.height] = prev;
     const topbar = document.querySelector<HTMLElement>(".topbar")?.offsetHeight ?? 0;
     groupMin = { hardware: 0, virtual: 0, buses: 0 };
-    need = { width: Math.ceil(w), height: Math.ceil(topbar + h) };
+    need = { width: Math.ceil(w * MINI_ZOOM_STEPS) / MINI_ZOOM_STEPS, height: Math.ceil(topbar + h) };
     needCompactH = need.height; // rows have no tall faders to shorten
   }
 
@@ -158,7 +164,8 @@
       // Compact when the UI is shrunk substantially, or height is what binds.
       compact = !mixer.miniMode && needCompactH > 0 && shouldCompact(have.width, have.height, need.width, need.height);
       const h = compact ? needCompactH : need.height;
-      let z = fitZoom(have.width, have.height, need.width, h);
+      const steps = mixer.miniMode ? MINI_ZOOM_STEPS : ZOOM_STEPS;
+      let z = fitZoom(have.width, have.height, need.width, h, steps);
       await setUiZoom(z);
       // The measured need can fall short: a strip's knob row scales with its
       // width, and zooming out widens every strip, so the zoomed layout comes
@@ -168,7 +175,7 @@
       for (let i = 0; i < 5; i++) {
         const over = overflow(z);
         if (over <= 1) break;
-        z = Math.max(MIN_ZOOM, Math.min(z - 0.01, Math.floor((z / over) * 100) / 100));
+        z = Math.max(MIN_ZOOM, Math.min(z - 1 / steps, Math.floor((z / over) * steps) / steps));
         await setUiZoom(z);
       }
     }, 0);
@@ -187,20 +194,51 @@
     }
     // The mixer area's far edges, as `logicalWindowSize` reports them (chapter 50 §3.6):
     // the cards end inside the mixer, never in the outer margin.
+    // Up to 1 px into the rack's padding is no overflow: the window's inner
+    // size is whole pixels while the true one may be a fraction less (scaled
+    // displays), and shrinking for that left the Mini rows' right ends a few
+    // pixels off the window's side (owner request, 2026-11-12).
     const m = outerMargins();
-    return Math.max(bottom / (window.innerHeight - m.bottom - pad), right / (window.innerWidth - m.right - pad));
+    return Math.max((bottom - 1) / (window.innerHeight - m.bottom - pad), (right - 1) / (window.innerWidth - m.right - pad));
   }
   function remeasure() {
     if (!rack) return;
     measure();
     refit();
+    alignBars();
   }
+
+  /** Easy route: line up the bar above the knobs on every card (utils/barAlign). */
+  function alignBars() {
+    if (!rack) return;
+    const cards = [...rack.querySelectorAll<HTMLElement>(".strip.card")];
+    for (const c of cards) c.style.removeProperty("--bar-extra");
+    if (!prefs.easyRoute.on || mixer.miniMode) return;
+    // Sub-pixel, in layout px (the zoom root may be scaled).
+    const below = cards.map((c) => {
+      const bar = c.querySelector<HTMLElement>(":scope > .sep");
+      if (!bar) return 0;
+      const r = c.getBoundingClientRect();
+      const k = c.offsetHeight > 0 ? r.height / c.offsetHeight : 1;
+      return (r.bottom - bar.getBoundingClientRect().top) / (k || 1);
+    });
+    barExtras(below).forEach((x, i) => x > 0 && cards[i]!.style.setProperty("--bar-extra", `${x}px`));
+  }
+  // Knob sizes follow the strips' widths, so check again whenever the rack resizes.
+  $effect(() => {
+    if (!rack || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => alignBars());
+    watch.observe(rack);
+    return () => watch.disconnect();
+  });
 
   $effect(() => {
     void mixer.strips.length;
     void mixer.buses.length;
     void mixer.miniMode;
     void folds;
+    // Easy route swaps the routing and M/S buttons for one button.
+    void prefs.easyRoute.on;
     void tick().then(remeasure);
   });
   // Web fonts change label widths and strip heights once they load.

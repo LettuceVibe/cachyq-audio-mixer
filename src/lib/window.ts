@@ -20,7 +20,8 @@ export type ResizeEdge =
 
 /** The custom property on the document root that scales the zoom root. */
 export const ZOOM_PROPERTY = "--ui-zoom";
-/** Zoom changes smaller than this are not applied (chapter 50 §3.5). */
+/** Zoom rises smaller than this are not applied (chapter 50 §3.5); a fall
+ *  always is, so what is shown still fits (Mini zooms in thousandths). */
 const ZOOM_DEAD_BAND = 0.005;
 
 export async function startResizeDragging(edge: ResizeEdge): Promise<void> {
@@ -153,7 +154,7 @@ function zoomSmoother(): ZoomSmoother | null {
  *  frame, direction-locked, with hysteresis and a 120 ms ease-out. */
 export async function setUiZoom(zoom: number): Promise<void> {
   if (typeof document === "undefined" || !Number.isFinite(zoom)) return;
-  if (Math.abs(zoom - writtenZoom) < ZOOM_DEAD_BAND) return;
+  if (zoom === writtenZoom || (zoom > writtenZoom && zoom - writtenZoom < ZOOM_DEAD_BAND)) return;
   appliedZoom = zoom;
   const s = zoomSmoother();
   if (s) s.request(zoom);
@@ -193,6 +194,43 @@ export function setMoveHandle(over: boolean): void {
     // Nothing to do: the page's own move request still works.
   }
 }
+// ---- minimum size by layout (owner request, 2026-11-12) -------------------------
+
+/** The window minimum of tauri.conf.json: mixer 320 × 240 plus the 6 px margin. */
+export const WINDOW_MIN = { width: 332, height: 252 } as const;
+/** In Mini mode the mixer is never shorter than this: the height the owner
+ *  picked in the preview ("this current height ... is as small as it can get"). */
+export const MINI_MIN_MIXER_H = 357;
+/** In the full layout the mixer is never smaller than this: the preview's
+ *  size the owner picked ("as small as it'll go in full profile mode",
+ *  2026-11-12). */
+export const FULL_MIN_MIXER = { width: 637, height: 274 } as const;
+/** The window's margin around the mixer (6 px on each side). */
+const MARGIN_X = 12;
+const MARGIN_Y = 12;
+
+/** The window minimum for the layout: Mini raises the height; the full layout
+ *  raises both. */
+export function minWindowSize(mini: boolean): { width: number; height: number } {
+  return mini
+    ? { width: WINDOW_MIN.width, height: MINI_MIN_MIXER_H + MARGIN_Y }
+    : { width: FULL_MIN_MIXER.width + MARGIN_X, height: FULL_MIN_MIXER.height + MARGIN_Y };
+}
+
+/** Apply the minimum for the layout. A window smaller than a new minimum is
+ *  made larger, so the minimum holds at once. */
+export async function applyMinSize(mini: boolean): Promise<void> {
+  if (!IS_TAURI) return;
+  const min = minWindowSize(mini);
+  const win = getCurrentWindow();
+  await win.setMinSize(new LogicalSize(min.width, min.height));
+  const scale = await win.scaleFactor();
+  const now = (await win.innerSize()).toLogical(scale);
+  if (!(await win.isMaximized()) && (now.height < min.height || now.width < min.width)) {
+    await win.setSize(new LogicalSize(Math.max(now.width, min.width), Math.max(now.height, min.height)));
+  }
+}
+
 export async function toggleMaximize(): Promise<void> {
   if (IS_TAURI) await getCurrentWindow().toggleMaximize();
 }

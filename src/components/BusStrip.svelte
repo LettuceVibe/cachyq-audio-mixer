@@ -61,11 +61,12 @@
       <div class="fadercol">
         <div class="titleline">
           <ColumnHeader {target} label={bus.label} part="line" />
+          <!-- LIM right of the dropdown (owner request, 2026-11-12). -->
+          <div class="rowlim">{@render limiter()}</div>
           {@render mute(true)}
         </div>
         <FaderStack {target} title="GAIN" gainDb={bus.gainDb} {meterKey} />
       </div>
-      <div class="knobcol">{@render limiter()}</div>
     </div>
   </div>
 {:else}
@@ -160,6 +161,10 @@
   .mute.lit {
     filter: brightness(var(--dim-factor, 1));
   }
+  /* Easy route: room that lines the bar above LIM up with the inputs'. */
+  .card > .mute {
+    margin-top: var(--bar-extra, 0px);
+  }
   .mute.rowbtn {
     flex: none;
     width: var(--row-btn-w);
@@ -200,9 +205,30 @@
     align-items: center;
     gap: var(--mini-gap);
   }
-  .knobcol {
+  /* Mini (owner request, 2026-11-12): the row's name and its dropdown may come
+     together before anything shrinks. The top line rises by the name tab and
+     the gap under it into the band beside the tab (its knobs and buttons lie
+     right of the tab), bottom-aligned; the dropdown sits just under the tab.
+     With room to spare the row centres its body as before, so the gap only
+     closes, to nothing, once the window is too short for more. */
+  .titleline {
+    align-items: flex-end;
+    margin-top: calc(-1 * (var(--row-name-tab-h) + var(--btn-gap)));
+  }
+  .titleline > :global(.header.inline) {
+    align-self: flex-start;
+    margin-top: var(--row-name-tab-h);
+  }
+  /* Risen over the name tab, the line's own box would take the tab's clicks
+     (its minimize and reset); only what is drawn in it takes them. */
+  .titleline {
+    pointer-events: none;
+  }
+  .titleline > :global(*) {
+    pointer-events: auto;
+  }
+  .rowlim {
     flex: none;
-    width: var(--mini-knobs-w);
     display: flex;
     justify-content: center;
   }

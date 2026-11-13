@@ -50,6 +50,8 @@ export interface Backend {
   newProfile(name: string, mini: boolean): Promise<void>;
   deleteProfile(name: string): Promise<void>;
   renameProfile(from: string, to: string): Promise<void>;
+  /** Rows (Mini) or columns (full) for the open profile, kept with it. */
+  setMiniMode(on: boolean): Promise<void>;
   restartEngine(): Promise<void>;
   resetMixer(): Promise<void>;
   getUiPrefs(): Promise<UiPrefs>;

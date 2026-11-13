@@ -11,6 +11,7 @@ pub mod autostart;
 pub mod edge_band;
 pub mod edge_resize;
 pub mod exit;
+pub mod global_keys;
 pub mod move_handle;
 pub mod nvidia;
 pub mod prefs;
@@ -107,6 +108,7 @@ pub fn run() {
             commands::set_autostart,
             commands::set_window_move_handle,
             commands::get_window_tiled,
+            commands::get_global_keys,
             commands::set_gain,
             commands::set_mute,
             commands::set_solo,
@@ -136,6 +138,7 @@ pub fn run() {
             commands::new_profile,
             commands::delete_profile,
             commands::rename_profile,
+            commands::set_mini_mode,
             commands::restart_engine,
             commands::reset_mixer,
         ])
@@ -162,6 +165,8 @@ pub fn run() {
             // The icon's neon in the saved MAIN APP colour, from the first frame.
             app_icon::start(&handle, shell.prefs.load().theme.main_color.as_deref());
             tray::start(shell.clone(), handle.clone(), &app_icon::tray_pictures(&app_icon::applied()));
+            // The Easy route keys system-wide, through the desktop portal.
+            app.manage(global_keys::GlobalKeys::start(handle.clone(), shell.prefs.load().easy_route));
             signals::start(shell, handle);
             Ok(())
         })

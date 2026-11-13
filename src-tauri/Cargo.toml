@@ -33,6 +33,10 @@ tauri-plugin-single-instance = "2"
 # The tray speaks StatusNotifierItem and DBusMenu itself (Unlicense).
 ksni = { version = "0.3", features = ["blocking"] }
 signal-hook = "0.3"
+# The Easy route keys through the desktop portal's GlobalShortcuts (MIT;
+# already in the binary through ksni and the single-instance plugin, same
+# version and features).
+zbus = "5"
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 
 [dev-dependencies]

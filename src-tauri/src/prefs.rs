@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use cachyq_protocol::{
-    BandKind, EqBand, EqPreset, Look, Theme, UiPrefs, EQ_PRESET_MAX, EQ_PRESET_MAX_BANDS, EQ_PRESET_NAME_MAX,
+    BandKind, EasyRoute, EqBand, EqPreset, Look, StripKeys, Theme, UiPrefs, EQ_PRESET_MAX, EQ_PRESET_MAX_BANDS, EQ_PRESET_NAME_MAX,
 };
 
 /// Lights in a meter, so colours in a whole palette.
@@ -157,7 +157,33 @@ pub fn clean(prefs: UiPrefs) -> UiPrefs {
             columns: clean_columns(t.columns),
         },
         eq_presets: clean_presets(prefs.eq_presets),
+        easy_route: clean_easy_route(prefs.easy_route),
     }
+}
+
+/// Longest key name kept, in characters.
+const KEY_NAME_MAX: usize = 64;
+
+fn clean_key(key: Option<String>) -> Option<String> {
+    key.map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty() && k.chars().count() <= KEY_NAME_MAX && !k.chars().any(char::is_control))
+}
+
+/// Input columns only (`in:<label>`), at most 256, keys checked; an entry
+/// left with nothing but stock values is dropped.
+fn clean_easy_route(route: EasyRoute) -> EasyRoute {
+    let strips = route
+        .strips
+        .into_iter()
+        .filter(|(k, _)| k.starts_with("in:") && column_key_ok(k))
+        .map(|(k, s)| {
+            let s = StripKeys { mute_key: clean_key(s.mute_key), solo_key: clean_key(s.solo_key), ..s };
+            (k, s)
+        })
+        .filter(|(_, s)| *s != StripKeys::default())
+        .take(COLUMNS_MAX)
+        .collect();
+    EasyRoute { on: route.on, strips }
 }
 
 /// The record as the file holds it (stock values never written).

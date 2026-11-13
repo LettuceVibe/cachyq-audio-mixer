@@ -12,7 +12,7 @@ use cachyq_protocol::{
     UiPrefs,
 };
 use cachyq_protocol::EngineCommand as C;
-use tauri::State;
+use tauri::{Manager, State};
 
 use crate::app::Shell;
 use crate::autostart::{self, AutostartEnv};
@@ -46,10 +46,20 @@ pub async fn set_ui_prefs(app: tauri::AppHandle, shell: Shared<'_>, prefs: UiPre
         let saved = shell.prefs.save(prefs);
         // The application icon's neon follows the MAIN APP colour (app_icon.rs).
         crate::app_icon::after_save_off_runtime(&app, &saved);
+        // The Easy route keys follow the saved record (global_keys.rs).
+        if let (Ok(p), Some(keys)) = (&saved, app.try_state::<crate::global_keys::GlobalKeys>()) {
+            keys.rebind(p.easy_route.clone());
+        }
         saved
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Whether the desktop portal holds the Easy route keys, and which.
+#[tauri::command]
+pub fn get_global_keys(keys: State<'_, crate::global_keys::GlobalKeys>) -> crate::global_keys::Status {
+    keys.status()
 }
 
 #[tauri::command]
@@ -231,6 +241,11 @@ pub fn delete_profile(shell: Shared<'_>, name: String) -> Answer {
 #[tauri::command]
 pub fn rename_profile(shell: Shared<'_>, from: String, to: String) -> Answer {
     shell.send(C::RenameProfile { from, to })
+}
+
+#[tauri::command]
+pub fn set_mini_mode(shell: Shared<'_>, on: bool) -> Answer {
+    shell.send(C::SetMiniMode { on })
 }
 
 #[tauri::command]

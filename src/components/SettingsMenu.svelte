@@ -1,9 +1,10 @@
 <script lang="ts">
-  /** The gear and its menu (chapter 50 §4.1; chapter 10 §10). The two
+  /** The gear and its menu (chapter 50 §4.1; chapter 10 §10). The
    *  switches keep the menu open; every other item closes it. */
   import { ipc } from "../lib/ipc";
   import { addStripItems } from "../lib/state/actions";
   import { mixer } from "../lib/state/mixer.svelte";
+  import { prefs } from "../lib/state/prefs.svelte";
   import { ui } from "../lib/state/ui.svelte";
   import PopMenu from "./PopMenu.svelte";
 
@@ -71,6 +72,17 @@
   <div class="mlabel">General</div>
   {@render toggle("Default output", mixer.takeDefaultOutput, () => mixer.setDefaultOutput(!mixer.takeDefaultOutput))}
   {@render toggle("Autostart", autostart, toggleAutostart)}
+  <div class="mi switchrow easyrow">
+    <span class="grow">Easy route</span>
+    <button class="configure" onclick={() => run(() => (ui.easyRouteOpen = true))}>Configure</button>
+    <button
+      class="switchbtn"
+      role="menuitemcheckbox"
+      aria-checked={prefs.easyRoute.on}
+      aria-label="Easy route"
+      onclick={() => prefs.setEasyRoute(!prefs.easyRoute.on)}><span class="switch" class:on={prefs.easyRoute.on}></span></button
+    >
+  </div>
   <div class="msep"></div>
   <div class="mlabel">Inputs</div>
   {#each addStripItems() as item (item.label)}
@@ -95,6 +107,33 @@
   .grow {
     flex: 1 1 auto;
     text-align: left;
+  }
+  .easyrow {
+    gap: 6px;
+  }
+  .configure {
+    flex: none;
+    height: 18px;
+    padding: 0 7px;
+    border: 1px solid var(--border-1);
+    border-radius: 2px;
+    background: var(--bg-3);
+    font-family: var(--mono);
+    font-size: 9px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--text-2);
+  }
+  .configure:hover {
+    border-color: var(--accent);
+    color: var(--text-1);
+  }
+  .switchbtn {
+    flex: none;
+    display: flex;
+    padding: 2px 0;
+    background: none;
+    border: 0;
   }
   .switch {
     position: relative;

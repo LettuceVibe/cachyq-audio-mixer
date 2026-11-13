@@ -11,13 +11,15 @@
   import { setMeterColumns } from "./lib/state/theme";
   import { ui } from "./lib/state/ui.svelte";
   import { columnKey } from "./lib/utils/looks";
-  import { rememberWindowSize } from "./lib/window";
+  import { applyMinSize, rememberWindowSize } from "./lib/window";
   import ColorsPanel from "./components/ColorsPanel.svelte";
   import ContextMenu from "./components/ContextMenu.svelte";
   import DynamicsPanel from "./components/DynamicsPanel.svelte";
   import EqPanel from "./components/EqPanel.svelte";
   import Frame from "./components/Frame.svelte";
+  import EasyRoute from "./components/EasyRoute.svelte";
   import StripRack from "./components/StripRack.svelte";
+  import { startHotkeys } from "./lib/state/hotkeys";
   import TopBar from "./components/TopBar.svelte";
   import VoiceColorPanel from "./components/VoiceColorPanel.svelte";
 
@@ -27,6 +29,8 @@
     void prefs.init();
     void mixer.start();
     void rememberWindowSize().catch(() => undefined);
+    // The MUTE and SOLO keys bound in Easy route.
+    return startHotkeys();
   });
 
   // The theme colours each meter by its column (chapter 60 §6.3 item 3).
@@ -44,6 +48,12 @@
         ? `Sound server not reachable · retry ${mixer.startRetry.retry} of ${mixer.startRetry.of}`
         : null,
   );
+
+  // Mini mode has a taller window minimum (lib/window.ts).
+  $effect(() => {
+    const mini = mixer.connected && mixer.miniMode;
+    void applyMinSize(mini).catch(() => undefined);
+  });
 
   // A game that starts playing gets its GAMES preset (when switched on).
   $effect(() => watchGames());
@@ -73,6 +83,7 @@
     {#if ui.dynStrip !== null}<DynamicsPanel strip={ui.dynStrip} />{/if}
     {#if ui.colorStrip !== null}<VoiceColorPanel strip={ui.colorStrip} />{/if}
     {#if ui.colorsOpen}<ColorsPanel />{/if}
+    {#if ui.easyRouteOpen && mixer.connected}<EasyRoute />{/if}
   {/snippet}
   {#snippet layer()}
     <ContextMenu />

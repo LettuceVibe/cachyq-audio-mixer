@@ -2069,6 +2069,16 @@ impl Engine {
             EngineCommand::NewProfile { name, mini } => self.new_profile(&name, mini),
             EngineCommand::DeleteProfile { name } => self.delete_profile(&name),
             EngineCommand::RenameProfile { from, to } => self.rename_profile(&from, &to),
+            EngineCommand::SetMiniMode { on } => {
+                if self.parking() {
+                    return;
+                }
+                if self.mini_mode != on {
+                    self.mini_mode = on;
+                    self.save_now();
+                }
+                self.full_snapshot();
+            }
             EngineCommand::RestartEngine => {
                 self.save_now();
                 let layout = self.current_layout();

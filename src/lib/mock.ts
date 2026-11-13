@@ -720,6 +720,10 @@ export function createMockBackend(options: MockOptions = {}): MockBackend {
       emit();
     },
     restartEngine: async () => emit(),
+    setMiniMode: async (on) => {
+      miniMode = on;
+      emit();
+    },
     resetMixer: async () => emit(),
 
     // Preferences: the page's local storage stands in for ui.toml.

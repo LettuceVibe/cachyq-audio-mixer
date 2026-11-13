@@ -463,6 +463,10 @@ export class MixerStore {
   restartEngine(): Promise<void> {
     return this.#ask((b) => b.restartEngine());
   }
+  setMiniMode(on: boolean): Promise<void> {
+    return this.#ask((b) => b.setMiniMode(on));
+  }
+
   resetMixer(): Promise<void> {
     return this.#ask((b) => b.resetMixer());
   }

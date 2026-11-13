@@ -29,6 +29,8 @@ finish-args:
   - --system-talk-name=org.freedesktop.RealtimeKit1
   # Tray icon (StatusNotifierItem over D-Bus, no tray libraries): close-to-tray and the "Show mixer" menu.
   - --talk-name=org.kde.StatusNotifierWatcher
+  # The Easy route keys system-wide use org.freedesktop.portal.GlobalShortcuts,
+  # which every sandbox may reach: no permission line is needed for them.
   # "Start at login" writes an entry the desktop session reads (see set_autostart).
   - --filesystem=xdg-config/autostart:create
   # Where lilv finds the LSP plugins built below.

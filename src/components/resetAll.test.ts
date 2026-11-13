@@ -89,23 +89,33 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** The case of P-23, starting with the panel on `startTab`. */
+const TAB_LABEL = { buttons: "BUTTONS & KNOBS", meters: "METERS" } as const;
+/** RESET and USE ALL ask first (owner request, 2026-11-12): the first click
+ *  arms the plate ("ARE YOU SURE?") and changes nothing; the second acts. */
+function confirmClick(root: ParentNode, plate: HTMLButtonElement) {
+  click(plate);
+  expect(plate.textContent?.trim(), "armed").toBe("ARE YOU SURE?");
+  click(buttonByText(root, "ARE YOU SURE?"));
+}
+
+/** The case of P-23, starting with the panel on `startTab` (the old KNOBS
+ *  tab reopens as BUTTONS & KNOBS). */
 async function runCase(startTab: "buttons" | "knobs" | "meters") {
-  ui.colorsNav = { tab: startTab, target: startTab === "buttons" ? "a" : startTab === "knobs" ? "ring" : "bottom", column: null };
+  ui.colorsNav = { tab: startTab, target: startTab === "buttons" ? "buttons" : startTab === "knobs" ? "ring" : "bottom", column: null };
+  const shownTab = startTab === "meters" ? "meters" : "buttons";
   const root = document.createElement("div");
   document.body.append(root);
   mounted.push(mount(ColorsPanel, { target: root, props: {} }));
   flushSync();
   await writes(); // the panel's own remembering of the brushes
 
-  // App-wide: DYN, RING, POINTER, the RAINBOW palette, the BOTTOM brush.
-  click(buttonByText(root, "BUTTONS"));
-  click(swatch(root, "DYN"));
+  // App-wide: BUTTONS, RING, POINTER, the RAINBOW palette, the BOTTOM brush.
+  click(buttonByText(root, TAB_LABEL.buttons));
+  click(swatch(root, "BUTTONS"));
   pick(root, "#FF0000");
-  click(buttonByText(root, "KNOBS"));
-  click(swatch(root, "RING"));
+  click(swatch(root, "KNOB RING"));
   pick(root, "#112233");
-  click(swatch(root, "POINTER"));
+  click(swatch(root, "KNOB POINTER"));
   pick(root, "#445566");
   click(buttonByText(root, "METERS"));
   click(buttonByText(root, "RAINBOW"));
@@ -119,18 +129,25 @@ async function runCase(startTab: "buttons" | "knobs" | "meters") {
   const mic = JSON.parse(JSON.stringify(prefs.theme.columns["in:Mic"]));
   const vox = JSON.parse(JSON.stringify(prefs.theme.columns["in:Vox"]));
   await writes();
-  expect(prefs.theme.buttonDyn).toBe("#FF0000");
+  // The one BUTTONS colour set every button field together.
+  for (const f of ["buttonA", "buttonB", "buttonMute", "buttonSolo", "buttonDyn", "buttonEq", "buttonColor"] as const) {
+    expect(prefs.theme[f], f).toBe("#FF0000");
+  }
   expect(prefs.theme.ledColors).toHaveLength(75);
 
   // Back to the start tab, "All sliders" chosen.
-  click(buttonByText(root, startTab.toUpperCase()));
-  const tabBefore = startTab;
+  click(buttonByText(root, TAB_LABEL[shownTab]));
   const resetPlate = buttonByText(root, "RESET");
   expect(resetPlate.title).toBe(RESET_TIP);
   const swatchBefore = root.querySelector(".sw.sel .swl")!.textContent;
 
-  // RESET: one change, one write.
+  // The first click only asks: nothing is written.
   click(resetPlate);
+  expect(resetPlate.textContent?.trim()).toBe("ARE YOU SURE?");
+  expect(await writes(), "no write on the first click").toHaveLength(0);
+  expect(prefs.theme.buttonDyn).toBe("#FF0000");
+  // The second click resets: one change, one write.
+  click(buttonByText(root, "ARE YOU SURE?"));
   const w = await writes();
   expect(w, "one write after the 300 ms wait").toHaveLength(1);
   const t: Theme = w[0]!.theme;
@@ -148,12 +165,10 @@ async function runCase(startTab: "buttons" | "knobs" | "meters") {
   expect(prefs.theme.columns["in:Vox"]).toEqual(vox);
   expect(t.columns["in:Mic"]).toEqual(mic);
   // The tab and the selected swatch are unchanged; every swatch reads stock.
-  expect(root.querySelector('[role="tab"][aria-selected="true"]')!.textContent!.trim()).toBe(tabBefore.toUpperCase());
+  expect(root.querySelector('[role="tab"][aria-selected="true"]')!.textContent!.trim()).toBe(TAB_LABEL[shownTab]);
   expect(root.querySelector(".sw.sel .swl")!.textContent).toBe(swatchBefore);
-  click(buttonByText(root, "BUTTONS"));
-  for (const [l, v] of Object.entries(swatches(root))) expect(v, l).toBe("#00BA69");
-  click(buttonByText(root, "KNOBS"));
-  expect(swatches(root)).toEqual({ RING: "#00BA69", POINTER: "#B4B4B4" });
+  click(buttonByText(root, TAB_LABEL.buttons));
+  expect(swatches(root)).toEqual({ BUTTONS: "#00BA69", "KNOB RING": "#00BA69", "KNOB POINTER": "#B4B4B4" });
   click(buttonByText(root, "METERS"));
   expect(swatches(root)).toEqual({ BOTTOM: "#00BA69", TOP: "#8D00B8" });
   chooseColumn(root, "Mic");
@@ -161,24 +176,26 @@ async function runCase(startTab: "buttons" | "knobs" | "meters") {
 
   // A second RESET changes nothing (there is nothing to reset any more).
   chooseAll(root, "Mic");
-  click(buttonByText(root, "RESET"));
+  confirmClick(root, buttonByText(root, "RESET"));
   expect(JSON.parse(JSON.stringify(prefs.theme.columns))).toEqual({ "in:Mic": mic, "in:Vox": vox });
 
-  // USE ALL on in:Mic, from whichever tab is open.
-  click(buttonByText(root, startTab.toUpperCase()));
+  // USE ALL on in:Mic, from whichever tab is open; it asks first too.
+  click(buttonByText(root, TAB_LABEL[shownTab]));
   prefs.setColor(null, "buttonDyn", "#FF0000"); // an app-wide colour USE ALL must leave alone
   await writes();
   chooseColumn(root, "Mic");
   const useAll = buttonByText(root, "USE ALL");
   expect(useAll.title).toBe(USE_ALL_TIP);
   click(useAll);
+  expect(prefs.theme.columns["in:Mic"], "the first click only asks").toEqual(mic);
+  click(buttonByText(root, "ARE YOU SURE?"));
   const w2 = await writes();
   expect(w2, "one write").toHaveLength(1);
   expect(prefs.theme.columns["in:Mic"], "in:Mic's look is dropped").toBeUndefined();
   expect(prefs.theme.columns["in:Vox"]).toEqual(vox);
   expect(prefs.theme.buttonDyn, "the app-wide colours are untouched").toBe("#FF0000");
   expect(lookOf(prefs.theme, "in:Mic").knobColor).toBeNull();
-  for (const tb of ["BUTTONS", "KNOBS", "METERS"]) {
+  for (const tb of [TAB_LABEL.buttons, "METERS"]) {
     click(buttonByText(root, tb));
     for (const [l, v] of Object.entries(swatches(root))) {
       if (!["BOTTOM", "TOP"].includes(l)) expect(v, `${tb} ${l} follows All sliders`).toBe("ALL");
@@ -189,12 +206,11 @@ async function runCase(startTab: "buttons" | "knobs" | "meters") {
   const items = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')];
   expect(items.find((b) => b.textContent?.includes("Mic"))?.querySelector(".dot"), "no dot on Mic").toBeNull();
   click(items[0]!);
-  // A second USE ALL changes nothing and asks nothing.
+  // A second USE ALL changes nothing.
   chooseColumn(root, "Mic");
-  click(buttonByText(root, "USE ALL"));
+  confirmClick(root, buttonByText(root, "USE ALL"));
   expect(prefs.theme.columns["in:Mic"]).toBeUndefined();
-  expect(document.querySelector('[role="alertdialog"]'), "no confirmation").toBeNull();
-  expect(swatch(root, "BOTTOM") ?? swatch(root, "A BUSES")).toBeTruthy();
+  expect(document.querySelector('[role="alertdialog"]'), "no dialog: the plate itself asks").toBeNull();
   // The tooltip of the RESET plate is still the all-tab text once "All sliders" is back.
   chooseAll(root, "Mic");
   expect(buttonByText(root, "RESET").title).toBe(RESET_TIP);

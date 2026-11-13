@@ -11,6 +11,8 @@
     width: number;
     onclose: () => void;
     plates?: Snippet;
+    /** Shown right after the title (the Easy route switch). */
+    afterTitle?: Snippet;
     children: Snippet;
     /** Listen to keys in the capture phase (the EQ panel, so it sees Escape
      *  before its presets menu does). */
@@ -18,7 +20,7 @@
     /** Return true when Escape was handled (a sub-menu closed). */
     escape?: () => boolean;
   }
-  let { title, name, width, onclose, plates, children, capture = false, escape }: Props = $props();
+  let { title, name, width, onclose, plates, afterTitle, children, capture = false, escape }: Props = $props();
 
   function onkey(e: KeyboardEvent) {
     if (e.key !== "Escape") return;
@@ -35,7 +37,7 @@
 <div class="scrim" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
   <div class="panel" style:width="{width}px" role="dialog" aria-label={name ? `${title} ${name}` : title}>
     <header>
-      <div class="title">{title}{#if name}<span class="stripname">{name}</span>{/if}</div>
+      <div class="title">{title}{#if name}<span class="stripname">{name}</span>{/if}{@render afterTitle?.()}</div>
       {@render plates?.()}
       <button class="closebtn" title="Close" aria-label="Close" onclick={onclose}>
         <svg viewBox="0 0 11 11" width="11" height="11" aria-hidden="true"

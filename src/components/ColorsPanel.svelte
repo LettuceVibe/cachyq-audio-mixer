@@ -1,6 +1,6 @@
 <script lang="ts">
-  /** Settings → Colors…: the colour of the bottom buttons (A / B routing, M,
-   *  S, DYN, EQ, COLOR), the knobs, and the 75 lights of every level meter — each light
+  /** Settings → Colors…: one colour for every lit button (A / B routing, M,
+   *  S, DYN, EQ, COLOR together) and the knobs, on one tab, and the 75 lights of every level meter — each light
    *  paintable on its own, or the lot set by a pattern. The menu left of the
    *  tabs picks what is being coloured: every column, or one column on its own
    *  (which then follows "All columns" in whatever it does not set itself).
@@ -30,29 +30,25 @@
   import { mainColorOf, mainDimOf } from "../lib/utils/mainColor";
   import MainAppPreview from "./MainAppPreview.svelte";
 
-  type Tab = "buttons" | "knobs" | "meters" | "main";
-  /** Which swatch the colour picker is editing. */
-  type Target = "ring" | "pointer" | "bottom" | "top" | "a" | "b" | "mute" | "solo" | "dyn" | "eq" | "color" | "main";
+  /** BUTTONS & KNOBS is one tab since 2026-11-12 (owner request). */
+  type Tab = "buttons" | "meters" | "main";
+  /** Which swatch the colour picker is editing. "buttons" is the one colour
+   *  of every lit button (A, B, M, S, DYN, EQ, COLOR together). */
+  type Target = "ring" | "pointer" | "bottom" | "top" | "buttons" | "main";
+
+  /** The fields the one BUTTONS colour sets, all together. */
+  const BUTTON_FIELDS: ColorField[] = ["buttonA", "buttonB", "buttonMute", "buttonSolo", "buttonDyn", "buttonEq", "buttonColor"];
 
   const TABS: Array<{ tab: Tab; label: string }> = [
-    { tab: "buttons", label: "BUTTONS" },
-    { tab: "knobs", label: "KNOBS" },
+    { tab: "buttons", label: "BUTTONS & KNOBS" },
     { tab: "meters", label: "METERS" },
     { tab: "main", label: "MAIN APP" },
   ];
   const SWATCHES: Record<Tab, Array<{ t: Target; label: string }>> = {
     buttons: [
-      { t: "a", label: "A BUSES" },
-      { t: "b", label: "B BUSES" },
-      { t: "mute", label: "MUTE" },
-      { t: "solo", label: "SOLO" },
-      { t: "dyn", label: "DYN" },
-      { t: "eq", label: "EQ" },
-      { t: "color", label: "COLOR" },
-    ],
-    knobs: [
-      { t: "ring", label: "RING" },
-      { t: "pointer", label: "POINTER" },
+      { t: "buttons", label: "BUTTONS" },
+      { t: "ring", label: "KNOB RING" },
+      { t: "pointer", label: "KNOB POINTER" },
     ],
     meters: [
       { t: "bottom", label: "BOTTOM" },
@@ -65,21 +61,16 @@
   const FIELD: Partial<Record<Target, ColorField>> = {
     ring: "knobColor",
     pointer: "knobPointer",
-    a: "buttonA",
-    b: "buttonB",
-    mute: "buttonMute",
-    solo: "buttonSolo",
-    dyn: "buttonDyn",
-    eq: "buttonEq",
-    color: "buttonColor",
   };
   const tabOf = (t: Target): Tab => (Object.keys(SWATCHES) as Tab[]).find((k) => SWATCHES[k].some((s) => s.t === t))!;
   const labelOf = (t: Target) => SWATCHES[tabOf(t)].find((s) => s.t === t)!.label;
 
   // ---- where the panel was left (ui.colorsNav) -------------------------------
   const nav = ui.colorsNav;
-  let tab = $state<Tab>(nav.tab);
-  let target = $state<Target>(SWATCHES[nav.tab].some((s) => s.t === nav.target) ? (nav.target as Target) : SWATCHES[nav.tab][0]!.t);
+  // A panel left on the old KNOBS tab reopens on BUTTONS & KNOBS.
+  const startTab: Tab = nav.tab === "knobs" ? "buttons" : nav.tab;
+  let tab = $state<Tab>(startTab);
+  let target = $state<Target>(SWATCHES[startTab].some((s) => s.t === nav.target) ? (nav.target as Target) : SWATCHES[startTab][0]!.t);
   /** The column being coloured; null = all of them. */
   let column = $state<string | null>(nav.column);
   $effect(() => {
@@ -155,11 +146,13 @@
     if (t === "bottom") return brushBottom;
     if (t === "top") return brushTop;
     if (t === "main") return mainColorOf(prefs.theme);
+    if (t === "buttons") return look.buttonA ?? STOCK.buttonA;
     const f = FIELD[t]!;
     return look[f] ?? STOCK[f];
   }
   /** In a column: the swatch follows "All columns" (the column does not set it). */
   function inherited(t: Target): boolean {
+    if (t === "buttons") return column !== null && BUTTON_FIELDS.every((f) => !hasOwn(prefs.theme, column!, f));
     const f = FIELD[t];
     return column !== null && f !== undefined && !hasOwn(prefs.theme, column, f);
   }
@@ -169,6 +162,7 @@
     if (t === "bottom") brushBottom = hex;
     else if (t === "top") brushTop = hex;
     else if (t === "main") prefs.setMainColor(hex);
+    else if (t === "buttons") prefs.setColors(column, BUTTON_FIELDS, hex);
     else prefs.setColor(column, FIELD[t]!, hex);
   }
   const edit = (hex: string) => setTarget(target, hex);
@@ -183,6 +177,26 @@
    *  included, in one change; USE ALL with a column chosen clears all ten
    *  fields of that column's look. Neither asks, and neither touches the tab,
    *  the swatch or the column chosen. */
+  /** RESET (or USE ALL) asks first: the first click arms it, the second acts. */
+  let resetArmed = $state(false);
+  let resetTimer: ReturnType<typeof setTimeout> | undefined;
+  function armReset() {
+    if (!resetArmed) {
+      resetArmed = true;
+      clearTimeout(resetTimer);
+      resetTimer = setTimeout(() => (resetArmed = false), 4000);
+      return;
+    }
+    clearTimeout(resetTimer);
+    resetArmed = false;
+    reset();
+  }
+  // Another column chosen: start unarmed.
+  $effect(() => {
+    void column;
+    resetArmed = false;
+  });
+
   function reset() {
     if (column !== null) {
       prefs.reset(column, COLOR_FIELDS, true);
@@ -264,7 +278,9 @@
         </button>
       {/each}
     </PopMenu>
-    <button class="enbtn" title={resetTitle} onclick={reset}>{column !== null ? "USE ALL" : "RESET"}</button>
+    <button class="enbtn" class:armed={resetArmed} title={resetArmed ? "Are you sure? Click again to reset" : resetTitle} onclick={armReset}
+      >{resetArmed ? "ARE YOU SURE?" : column !== null ? "USE ALL" : "RESET"}</button
+    >
   </div>
 {/snippet}
 
@@ -318,7 +334,7 @@
     {#if tab === "buttons"}
       <section>
         <div class="sechead">
-          <span class="secname">BUTTON COLORS</span>
+          <span class="secname">BUTTON & KNOB COLORS</span>
           {@render tools()}
         </div>
         <div class="knobrow">
@@ -339,6 +355,19 @@
                 <button class="dbtn color" class:active={litDemo.COLOR} onclick={() => (litDemo.COLOR = !litDemo.COLOR)}>COLOR</button>
               </div>
             </div>
+            <div class="demo" use:cssVars={previewVars}>
+              {#each demo as _, i (i)}
+                <Knob
+                  label={demoLabels[i]!}
+                  min={0}
+                  max={1}
+                  value={demo[i]!}
+                  defaultValue={0.5}
+                  fmt={(v) => `${Math.round(v * 100)}%`}
+                  onchange={(v) => (demo[i] = v)}
+                />
+              {/each}
+            </div>
           </div>
         </div>
       </section>
@@ -355,34 +384,6 @@
               {#each SWATCHES.main as s (s.t)}{@render swatch(s.t, s.label)}{/each}
             </div>
             <div class="demo"><MainAppPreview color={current} dim={mainDimOf(prefs.theme)} /></div>
-          </div>
-        </div>
-      </section>
-    {:else if tab === "knobs"}
-      <section>
-        <div class="sechead">
-          <span class="secname">KNOB COLORS</span>
-          {@render tools()}
-        </div>
-        <div class="knobrow">
-          <ColorPicker value={current} onchange={edit} />
-          <div class="side">
-            <div class="swatches">
-              {#each SWATCHES.knobs as s (s.t)}{@render swatch(s.t, s.label)}{/each}
-            </div>
-            <div class="demo" use:cssVars={previewVars}>
-              {#each demo as _, i (i)}
-                <Knob
-                  label={demoLabels[i]!}
-                  min={0}
-                  max={1}
-                  value={demo[i]!}
-                  defaultValue={0.5}
-                  fmt={(v) => `${Math.round(v * 100)}%`}
-                  onchange={(v) => (demo[i] = v)}
-                />
-              {/each}
-            </div>
           </div>
         </div>
       </section>
@@ -483,6 +484,11 @@
   .enbtn:hover {
     background: var(--bg-4);
     color: var(--text-2);
+  }
+  .enbtn.armed {
+    color: var(--mute);
+    border-color: var(--mute);
+    background: color-mix(in srgb, var(--mute) 14%, transparent);
   }
   .enbtn.active {
     background: var(--accent-glow);

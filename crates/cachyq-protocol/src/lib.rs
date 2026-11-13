@@ -434,6 +434,10 @@ pub enum EngineCommand {
     NewProfile { name: String, mini: bool },
     DeleteProfile { name: String },
     RenameProfile { from: String, to: String },
+    /// Shows the open profile as rows (Mini) or columns (full) and keeps that
+    /// with the profile; its strips and buses stay as they are (owner request,
+    /// 2026-11-12).
+    SetMiniMode { on: bool },
     RestartEngine,
     ResetMixer,
     Shutdown,
@@ -502,4 +506,27 @@ pub struct EqPreset {
 pub struct UiPrefs {
     pub theme: Theme,
     pub eq_presets: Vec<EqPreset>,
+    /// The Easy route view (owner request, 2026-11-12).
+    pub easy_route: EasyRoute,
+}
+
+/// The Easy route view: whether it replaces the rack, and each input
+/// column's MUTE and SOLO key settings, keyed like the column colours
+/// (`in:<label>`), so they follow the label across profiles.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EasyRoute {
+    pub on: bool,
+    pub strips: BTreeMap<String, StripKeys>,
+}
+
+/// One input's MUTE and SOLO keys: the bound key (a page key name such as
+/// `Ctrl+KeyM`) and whether it acts while held (`true`) or flips (`false`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StripKeys {
+    pub mute_hold: bool,
+    pub solo_hold: bool,
+    pub mute_key: Option<String>,
+    pub solo_key: Option<String>,
 }
