@@ -198,9 +198,12 @@ export function setMoveHandle(over: boolean): void {
 
 /** The window minimum of tauri.conf.json: mixer 320 × 240 plus the 6 px margin. */
 export const WINDOW_MIN = { width: 332, height: 252 } as const;
-/** In Mini mode the mixer is never shorter than this: the height the owner
- *  picked in the preview ("this current height ... is as small as it can get"). */
-export const MINI_MIN_MIXER_H = 357;
+/** In Mini mode the mixer is never smaller than this. The height is the one
+ *  the owner picked in the preview ("this current height ... is as small as it
+ *  can get", 2026-11-12); the width is their window's mixer width when they
+ *  asked to "make this the smallest it will go in the mini mode" (2026-11-17,
+ *  read from KWin: 484 × 357). */
+export const MINI_MIN_MIXER = { width: 484, height: 357 } as const;
 /** In the full layout the mixer is never smaller than this: the preview's
  *  size the owner picked ("as small as it'll go in full profile mode",
  *  2026-11-12). */
@@ -209,12 +212,11 @@ export const FULL_MIN_MIXER = { width: 637, height: 274 } as const;
 const MARGIN_X = 12;
 const MARGIN_Y = 12;
 
-/** The window minimum for the layout: Mini raises the height; the full layout
- *  raises both. */
+/** The window minimum for the layout: each layout has its own mixer minimum,
+ *  plus the margin. */
 export function minWindowSize(mini: boolean): { width: number; height: number } {
-  return mini
-    ? { width: WINDOW_MIN.width, height: MINI_MIN_MIXER_H + MARGIN_Y }
-    : { width: FULL_MIN_MIXER.width + MARGIN_X, height: FULL_MIN_MIXER.height + MARGIN_Y };
+  const mixer = mini ? MINI_MIN_MIXER : FULL_MIN_MIXER;
+  return { width: mixer.width + MARGIN_X, height: mixer.height + MARGIN_Y };
 }
 
 /** Apply the minimum for the layout. A window smaller than a new minimum is
