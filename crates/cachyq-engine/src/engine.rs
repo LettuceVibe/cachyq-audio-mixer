@@ -25,6 +25,7 @@ use pipewire as pw;
 use crate::app_routes::{self, AppRoutes};
 use crate::appname::{display_app, display_title};
 use crate::apps::{self, ClientInfo, StreamLink};
+use crate::program::program_binary;
 use crate::devices::{hardware_devices, is_hardware, NodeInfo};
 use crate::linking::{match_ports, Direction, Linker, Removal, RouteSet};
 use crate::steps::{StartStep, StepRecord};
@@ -1557,14 +1558,14 @@ impl Engine {
         let rec = self.conn.node(stream)?;
         if let Some(cid) = rec.client_id() {
             if let Some(c) = self.conn.clients().get(&cid) {
-                let bin = c.props.get("application.process.binary").map(String::as_str).unwrap_or("");
+                let bin = program_binary(c.props.get("application.process.binary").map(String::as_str).unwrap_or(""));
                 let name = c.props.get("application.name").map(String::as_str).unwrap_or("");
-                if let Some(id) = apps::app_id(bin, name) {
+                if let Some(id) = apps::app_id(&bin, name) {
                     return Some(id);
                 }
             }
         }
-        apps::app_id(rec.prop("application.process.binary").unwrap_or(""), rec.prop("application.name").unwrap_or(""))
+        apps::app_id(&program_binary(rec.prop("application.process.binary").unwrap_or("")), rec.prop("application.name").unwrap_or(""))
     }
 
     fn binary_known(&self, stream: u32) -> bool {
@@ -1614,7 +1615,7 @@ impl Engine {
                 }
             }
             let portal = n.prop("pipewire.access.portal.app_id").unwrap_or("");
-            let shown = display_app(app_name, &binary, portal, n.description());
+            let shown = display_app(app_name, &program_binary(&binary), portal, n.description());
             if shown.is_empty() {
                 continue;
             }
@@ -1638,7 +1639,7 @@ impl Engine {
                 ClientInfo {
                     id: c.id,
                     app_name: get("application.name"),
-                    binary: get("application.process.binary"),
+                    binary: program_binary(&get("application.process.binary")),
                     api: get("client.api"),
                     portal_app_id: get("pipewire.access.portal.app_id"),
                 }

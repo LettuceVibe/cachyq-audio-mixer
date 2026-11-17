@@ -379,6 +379,36 @@ fn f08_each_profile_keeps_its_own_memory() {
     assert!(profile_from_toml(&bare).unwrap().app_routes.is_empty());
 }
 
+/// F-32: a profile saved while a program's binary carried the kernel's
+/// " (deleted)" mark, or under a helper's binary, loads under the clean
+/// program id (chapter 20 §12.1, chapter 30 §5.5).
+#[test]
+fn f32_stale_program_ids_load_clean() {
+    let store = Store::at(scratch("f32"));
+    let mut p = full_profile();
+    p.app_routes = AppRoutes::from([
+        ("Output/Audio:bin:brave (deleted)".to_string(), node("strip.3")),
+        ("Input/Audio:bin:steamwebhelper".to_string(), node("bus.b2")),
+        ("Input/Audio:bin:steam".to_string(), node("bus.b1")),
+        ("Output/Audio:Brave".to_string(), node("strip.3")),
+    ]);
+    let mini = p.strips.iter_mut().find(|s| s.mini).unwrap();
+    mini.app_gains = BTreeMap::from([("brave (deleted)".to_string(), -9.5), ("steamwebhelper".to_string(), -4.0)]);
+    store.save_profile("Old", &p).unwrap();
+    let back = store.load_profile("Old").unwrap();
+    assert_eq!(
+        back.app_routes,
+        AppRoutes::from([
+            ("Output/Audio:bin:brave".to_string(), node("strip.3")),
+            ("Input/Audio:bin:steam".to_string(), node("bus.b1")),
+            ("Output/Audio:Brave".to_string(), node("strip.3")),
+        ]),
+        "the entry already under the clean id wins"
+    );
+    let mini = back.strips.iter().find(|s| s.mini).unwrap();
+    assert_eq!(mini.app_gains, BTreeMap::from([("brave".to_string(), -9.5), ("steam".to_string(), -4.0)]));
+}
+
 #[test]
 fn f09_legacy_app_routes_migrate_once() {
     let dir = scratch("f09");

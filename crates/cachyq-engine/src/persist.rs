@@ -18,6 +18,7 @@ use cachyq_protocol::{
 use toml::{Table, Value};
 
 use crate::app_routes::{self, AppRoutes};
+use crate::program;
 use crate::rack::prune;
 
 /// Name of the configuration directory under the base directory.
@@ -750,6 +751,7 @@ fn parse_strip(v: &Value) -> Res<StripState> {
             app_gains.insert(k.clone(), as_number(g).ok_or_else(|| format!("strip {id}: app gain {k} is not a number"))?);
         }
     }
+    program::clean_app_gains(&mut app_gains);
     Ok(StripState {
         id,
         kind,
@@ -832,6 +834,8 @@ fn parse_profile(text: &str) -> Res<Profile> {
             app_routes.insert(k.clone(), d.as_str().ok_or_else(|| format!("app route {k:?} is not a string"))?.to_owned());
         }
     }
+    // Program ids saved before the binary was cleaned (chapter 20 §12.1).
+    program::clean_app_routes(&mut app_routes);
     Ok(Profile {
         take_default_output: opt_bool(&t, "take_default_output", "profile")?,
         mini_mode: opt_bool(&t, "mini_mode", "profile")?,
