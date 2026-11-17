@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use cachyq_protocol::{AppState, EngineCommand, EngineEvent, MeterFrame, UiPrefs};
 use cachyq_shell::exit::{leave, wait_for_end, EXIT_WAIT_CAP};
-use cachyq_shell::nvidia::dmabuf_override;
+use cachyq_shell::nvidia::env_overrides;
 use cachyq_shell::prefs::{self, PrefsFile};
 use cachyq_shell::pump::{run_pump, Emitter};
 use cachyq_shell::state_cell::LatestState;
@@ -272,21 +272,41 @@ fn fake_root(name: &str) -> PathBuf {
 }
 
 #[test]
-fn s08_nvidia_dmabuf_workaround() {
+fn s08_nvidia_webkit_settings() {
+    let unset = |_: &str| None;
+    let all = vec![
+        ("WEBKIT_DISABLE_DMABUF_RENDERER", "0"),
+        ("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1"),
+        ("WEBKIT_SKIA_ENABLE_CPU_RENDERING", "1"),
+    ];
+
     let plain = fake_root("plain");
-    assert_eq!(dmabuf_override(Some("0"), &plain), None, "a value the user set is left alone");
-    assert_eq!(dmabuf_override(None, &plain), None);
+    assert_eq!(env_overrides(unset, &plain), vec![], "other GPUs get nothing");
 
     let proc_root = fake_root("proc");
     std::fs::create_dir_all(proc_root.join("proc/driver/nvidia")).unwrap();
     std::fs::write(proc_root.join("proc/driver/nvidia/version"), "NVRM version").unwrap();
-    assert_eq!(dmabuf_override(None, &proc_root), Some("1"));
-    assert_eq!(dmabuf_override(Some("0"), &proc_root), None);
+    assert_eq!(env_overrides(unset, &proc_root), all);
+
+    // A value the person set, even an empty one, is theirs; the others are still set.
+    let user_set = |name: &str| match name {
+        "WEBKIT_DISABLE_DMABUF_RENDERER" => Some("1".to_string()),
+        "WEBKIT_SKIA_ENABLE_CPU_RENDERING" => Some(String::new()),
+        _ => None,
+    };
+    assert_eq!(env_overrides(user_set, &proc_root), vec![("WEBKIT_DMABUF_RENDERER_FORCE_SHM", "1")]);
+    let everything_set = |_: &str| Some("x".to_string());
+    assert_eq!(env_overrides(everything_set, &proc_root), vec![]);
 
     let drm_root = fake_root("drm");
     std::fs::create_dir_all(drm_root.join("sys/class/drm/card1/device")).unwrap();
     std::fs::write(drm_root.join("sys/class/drm/card1/device/vendor"), "0x10de\n").unwrap();
-    assert_eq!(dmabuf_override(None, &drm_root), Some("1"));
+    assert_eq!(env_overrides(unset, &drm_root), all);
+
+    let amd_root = fake_root("amd");
+    std::fs::create_dir_all(amd_root.join("sys/class/drm/card0/device")).unwrap();
+    std::fs::write(amd_root.join("sys/class/drm/card0/device/vendor"), "0x1002\n").unwrap();
+    assert_eq!(env_overrides(unset, &amd_root), vec![]);
 }
 
 #[test]

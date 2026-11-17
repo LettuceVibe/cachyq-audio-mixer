@@ -262,7 +262,7 @@ The build machine is AMD/KDE, so neither case has been seen.
 
 1. `flatpak run io.github.LettuceVibe.CachyQ`.
 2. Look for: the window opens with no "Error 71 (Protocol error)" in the
-   terminal (the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=1` itself;
+   terminal (on NVIDIA the shell sets `WEBKIT_DISABLE_DMABUF_RENDERER=0`, `WEBKIT_DMABUF_RENDERER_FORCE_SHM=1` and `WEBKIT_SKIA_ENABLE_CPU_RENDERING=1` itself and logs a `NVIDIA GPU found:` line naming them; the window must not blank on hover;
    `flatpak run --command=sh io.github.LettuceVibe.CachyQ -c 'ls /proc/driver/nvidia/version'`
    shows whether the sandbox sees the NVIDIA driver).
 3. The tray icon is visible and sharp (not blurred or blank); a left click and

@@ -47,20 +47,18 @@ pub const ENGINE_NOT_READY: &str = "engine not ready";
 /// The label of the one window (`tauri.conf.json`).
 pub const MAIN_WINDOW: &str = "main";
 
-const DMABUF_VAR: &str = "WEBKIT_DISABLE_DMABUF_RENDERER";
-
 /// Starts the application.
 pub fn run() {
-    // Before any thread or the toolkit exists: the web view reads this.
-    let current = std::env::var(DMABUF_VAR).ok();
-    let dmabuf = nvidia::dmabuf_override(current.as_deref(), Path::new("/"));
-    if let Some(value) = dmabuf {
-        std::env::set_var(DMABUF_VAR, value);
+    // Before any thread or the toolkit exists: the web view reads these.
+    let nvidia_env = nvidia::env_overrides(|name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()), Path::new("/"));
+    for (name, value) in &nvidia_env {
+        std::env::set_var(name, value);
     }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    if dmabuf.is_some() {
-        log::info!("NVIDIA GPU found: {DMABUF_VAR}=1");
+    if !nvidia_env.is_empty() {
+        let set: Vec<String> = nvidia_env.iter().map(|(name, value)| format!("{name}={value}")).collect();
+        log::info!("NVIDIA GPU found: {}", set.join(" "));
     }
 
     let config_dir = match cachyq_engine::persist::env_config_dir() {
