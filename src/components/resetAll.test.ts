@@ -5,6 +5,7 @@
  *  preferences store talks to a spy. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { flushSync, mount, unmount } from "svelte";
+import { stubCanvas } from "../test/canvas";
 import { appState, clone } from "../test/fixtures";
 import { ipc } from "../lib/ipc";
 import { mixer } from "../lib/state/mixer.svelte";
@@ -72,6 +73,7 @@ beforeEach(() => {
       disconnect() {}
     },
   );
+  stubCanvas(); // LedPreview draws on the METERS tab
   vi.spyOn(ipc, "setUiPrefs").mockImplementation(async (p: UiPrefs) => {
     saved.push(clone(p));
     return p;
