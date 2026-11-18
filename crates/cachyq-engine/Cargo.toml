@@ -26,6 +26,9 @@ native = ["dep:cachyq-vad-contract"]
 
 [target.'cfg(windows)'.dependencies]
 cachyq-vad-contract.workspace = true
+# The known-folder lookup (chapter 70 §4.1); later the WASAPI, session and
+# driver calls of the native backend.
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [dev-dependencies]
 serde_json.workspace = true

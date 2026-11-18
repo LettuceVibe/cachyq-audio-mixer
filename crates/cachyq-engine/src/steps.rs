@@ -10,7 +10,7 @@
 //! whether per-app routing and the default-output takeover are available on
 //! this run (chapter 70 §2.8).
 
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 /// The steps, in the order of chapter 20 §1.
@@ -220,6 +220,8 @@ impl Availability {
 pub struct PolicyReport {
     routing: AtomicU8,
     takeover: AtomicU8,
+    /// A move, release or assign arrived while routing was unavailable.
+    routing_asked: AtomicBool,
 }
 
 impl Default for PolicyReport {
@@ -231,7 +233,7 @@ impl Default for PolicyReport {
 impl PolicyReport {
     /// Both unknown, until the engine detects them.
     pub fn new() -> Self {
-        PolicyReport { routing: AtomicU8::new(0), takeover: AtomicU8::new(0) }
+        PolicyReport { routing: AtomicU8::new(0), takeover: AtomicU8::new(0), routing_asked: AtomicBool::new(false) }
     }
 
     /// Both available: PipeWire offers both through its own interfaces.
@@ -257,7 +259,47 @@ impl PolicyReport {
     pub fn set_takeover(&self, a: Availability) {
         self.takeover.store(a as u8, Ordering::Release);
     }
+
+    /// The engine notes a routing command it could not carry out.
+    pub fn note_routing_asked(&self) {
+        self.routing_asked.store(true, Ordering::Release);
+    }
+
+    /// Whether the shell should show the routing notification now: routing
+    /// is unavailable, someone has routed this launch, and `latch` has not
+    /// been told yet (chapter 70 §2.8: one per launch, at the first move,
+    /// release or assign). True at most once per latch.
+    pub fn routing_notice_due(&self, latch: &NoticeLatch) -> bool {
+        self.routing() == Availability::Unavailable
+            && self.routing_asked.load(Ordering::Acquire)
+            && !latch.routing.swap(true, Ordering::AcqRel)
+    }
+
+    /// Whether the shell should show the takeover notification now: the
+    /// takeover is unavailable and `latch` has not been told yet. True at
+    /// most once per latch.
+    pub fn takeover_notice_due(&self, latch: &NoticeLatch) -> bool {
+        self.takeover() == Availability::Unavailable && !latch.takeover.swap(true, Ordering::AcqRel)
+    }
 }
+
+/// Which of the two policy notifications this launch has shown. A launch
+/// can run several engines (start retries, reconnects), so the latch lives
+/// outside them: the shell uses [`LAUNCH_NOTICES`].
+#[derive(Debug, Default)]
+pub struct NoticeLatch {
+    routing: AtomicBool,
+    takeover: AtomicBool,
+}
+
+impl NoticeLatch {
+    pub const fn new() -> Self {
+        NoticeLatch { routing: AtomicBool::new(false), takeover: AtomicBool::new(false) }
+    }
+}
+
+/// The process's latch: one of each notification per launch.
+pub static LAUNCH_NOTICES: NoticeLatch = NoticeLatch::new();
 
 #[cfg(test)]
 mod tests {
@@ -320,6 +362,27 @@ mod tests {
         assert_eq!(p.takeover(), Availability::Unavailable);
         let all = PolicyReport::all_available();
         assert_eq!((all.routing(), all.takeover()), (Availability::Available, Availability::Available));
+    }
+
+    #[test]
+    fn each_notice_is_due_once_per_latch() {
+        let latch = NoticeLatch::new();
+        let p = PolicyReport::new();
+        assert!(!p.takeover_notice_due(&latch), "unknown is not unavailable");
+        p.set_routing(Availability::Unavailable);
+        p.set_takeover(Availability::Unavailable);
+        assert!(!p.routing_notice_due(&latch), "nobody routed yet");
+        p.note_routing_asked();
+        assert!(p.routing_notice_due(&latch));
+        assert!(!p.routing_notice_due(&latch));
+        assert!(p.takeover_notice_due(&latch));
+        // A second engine in the same launch is not told again.
+        let next = PolicyReport::new();
+        next.set_takeover(Availability::Unavailable);
+        assert!(!next.takeover_notice_due(&latch));
+        let ok = PolicyReport::all_available();
+        ok.note_routing_asked();
+        assert!(!ok.routing_notice_due(&NoticeLatch::new()));
     }
 
     #[test]

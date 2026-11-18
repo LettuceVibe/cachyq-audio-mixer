@@ -68,10 +68,81 @@ pub fn config_dir() -> PathBuf {
 }
 
 /// The configuration directory for this process's environment.
+#[cfg(not(windows))]
 pub fn env_config_dir() -> Result<PathBuf, NoConfigDir> {
     let xdg = std::env::var("XDG_CONFIG_HOME").ok();
     let home = std::env::var("HOME").ok();
     config_dir_from(xdg.as_deref(), home.as_deref())
+}
+
+/// The configuration directory on Windows (chapter 70 §4.1): the roaming
+/// application-data folder from the known-folder lookup, never from the
+/// environment, except for the test-only override (chapter 70 §2.9).
+#[cfg(windows)]
+pub fn env_config_dir() -> Result<PathBuf, NoConfigDir> {
+    let var = std::env::var(CONFIG_DIR_VAR).ok();
+    let driver = std::env::var(TEST_DRIVER_VAR).ok();
+    match config_dir_override(var.as_deref(), driver.as_deref()) {
+        ConfigOverride::Use(dir) => return Ok(dir),
+        ConfigOverride::Ignored => {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                log::warn!("{CONFIG_DIR_VAR} is ignored: it needs {TEST_DRIVER_VAR}=1 and a path containing {MARKER}")
+            });
+        }
+        ConfigOverride::Unset => {}
+    }
+    windows_folders::roaming_app_data().map(|base| base.join(DIR_NAME)).ok_or(NoConfigDir)
+}
+
+/// The test-only variable that points the engine at a test directory.
+pub const CONFIG_DIR_VAR: &str = "CACHYQ_CONFIG_DIR";
+/// The switch that marks a run on a test machine with the driver.
+pub const TEST_DRIVER_VAR: &str = "CACHYQ_TEST_DRIVER";
+const MARKER: &str = cachyq_protocol::product::TEST_DIR_MARKER;
+
+/// What the test-only override says (chapter 70 §2.9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConfigOverride {
+    /// Both conditions hold: use this directory.
+    Use(PathBuf),
+    /// Set, but a condition fails: ignored, with one warning.
+    Ignored,
+    /// Not set (or empty).
+    Unset,
+}
+
+/// Decides the override from the values of `CACHYQ_CONFIG_DIR` and
+/// `CACHYQ_TEST_DRIVER`: the directory counts only when the switch is `1`
+/// and the path contains the test-directory marker, so a stray variable on
+/// a user's machine changes nothing.
+pub fn config_dir_override(config_dir: Option<&str>, test_driver: Option<&str>) -> ConfigOverride {
+    let Some(dir) = config_dir.filter(|d| !d.is_empty()) else { return ConfigOverride::Unset };
+    if test_driver == Some("1") && dir.contains(MARKER) {
+        ConfigOverride::Use(PathBuf::from(dir))
+    } else {
+        ConfigOverride::Ignored
+    }
+}
+
+#[cfg(windows)]
+mod windows_folders {
+    use std::path::PathBuf;
+
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_RoamingAppData, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
+
+    /// `<Roaming AppData>` from the known-folder lookup.
+    pub fn roaming_app_data() -> Option<PathBuf> {
+        // SAFETY: the folder id is a valid static GUID; the returned string
+        // is read once and then freed with the allocator Windows used.
+        unsafe {
+            let p = SHGetKnownFolderPath(&FOLDERID_RoamingAppData, KNOWN_FOLDER_FLAG(0), None).ok()?;
+            let path = p.to_string().ok().map(PathBuf::from);
+            CoTaskMemFree(Some(p.0 as *const core::ffi::c_void));
+            path
+        }
+    }
 }
 
 /// The named profile, cleaned as on load, or `None` when it is missing or
@@ -125,6 +196,24 @@ pub fn valid_profile_name(name: &str) -> bool {
         && !name.ends_with(char::is_whitespace)
         && !name.starts_with('.')
         && !name.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+        && (cfg!(not(windows)) || windows_name_ok(name))
+}
+
+/// The names Windows refuses as file names on top of the rules above
+/// (chapter 70 §4.2): any of `< > : " | ? *`, a trailing dot, and the
+/// reserved device names, ignoring case and with or without an extension.
+pub fn windows_name_ok(name: &str) -> bool {
+    if name.chars().any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')) || name.ends_with('.') {
+        return false;
+    }
+    // Windows reads the part before the first dot, trailing spaces dropped,
+    // as the device name.
+    let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|p| {
+            stem.strip_prefix(p).is_some_and(|d| d.len() == 1 && matches!(d.as_bytes()[0], b'1'..=b'9'))
+        });
+    !reserved
 }
 
 /// Whether `name` is taken by any of `existing`, comparing full Unicode
@@ -880,7 +969,39 @@ pub fn write_atomic_with(path: &Path, bytes: &[u8], before_rename: impl FnOnce(&
         f.sync_all()?;
     }
     before_rename(&tmp);
-    fs::rename(&tmp, path)
+    if cfg!(windows) {
+        rename_retrying(RENAME_TRIES, RENAME_GAP, || fs::rename(&tmp, path))
+    } else {
+        fs::rename(&tmp, path)
+    }
+}
+
+/// How often a refused rename is tried on Windows, and how far apart
+/// (chapter 70 §4.2).
+pub const RENAME_TRIES: u32 = 10;
+pub const RENAME_GAP: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Runs `rename` up to `tries` times, `gap` apart, while it fails because
+/// another program holds the target open (an indexer, a scanner, a backup
+/// tool). Any other error, or the last refusal, is reported. The temporary
+/// file stays for the next write to replace.
+pub fn rename_retrying(tries: u32, gap: std::time::Duration, mut rename: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    let mut left = tries.max(1);
+    loop {
+        match rename() {
+            Ok(()) => return Ok(()),
+            Err(e) if held_open(&e) && left > 1 => {
+                left -= 1;
+                std::thread::sleep(gap);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Access denied (5), a sharing violation (32) or a lock violation (33).
+fn held_open(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::PermissionDenied || (cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)))
 }
 
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
