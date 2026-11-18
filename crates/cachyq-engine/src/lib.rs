@@ -23,6 +23,7 @@ pub mod modargs;
 pub mod names;
 pub mod params;
 pub mod persist;
+pub mod placement;
 pub mod program;
 pub mod pw;
 pub mod rack;

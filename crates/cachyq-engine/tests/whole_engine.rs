@@ -1726,16 +1726,66 @@ mod h4 {
     #[test]
     #[ignore = "needs the private PipeWire daemon: make test-audio"]
     fn e55_memory_learns_and_forgets_a_user_move() {
+        // Since chapter 20 §12.8 a move off the strips is undone; a move to
+        // another strip is the user's move that the memory follows.
         let (e, p) = learn_strip_2("cachyq-e55");
         let g = graph();
         let player = g.node(&p.node_name).unwrap().id;
         let sink = g.node(&daemon::test_sink()).unwrap();
         daemon::set_metadata(player, "target.object", &sink.prop("object.serial").unwrap(), "Spa:Id");
+        wait_on(&p.node_name, &daemon::test_sink(), Duration::from_secs(2));
+        wait_on(&p.node_name, &name("strip.2"), Duration::from_secs(15));
         let key = "Output/Audio:cachyq-e55".to_string();
+        assert_eq!(memory().get(&key), Some(&name("strip.2")), "a move off the strips teaches nothing");
+        let strip3 = graph().node(&name("strip.3")).cloned().unwrap();
+        daemon::set_metadata(player, "target.object", &strip3.prop("object.serial").unwrap(), "Spa:Id");
         let deadline = Instant::now() + Duration::from_secs(15);
-        while memory().contains_key(&key) {
-            assert!(Instant::now() < deadline, "the entry was not dropped within 15 s of the user's move");
+        while memory().get(&key) != Some(&name("strip.3")) {
+            assert!(Instant::now() < deadline, "the entry did not follow the move to strip 3 within 15 s");
             thread::sleep(Duration::from_millis(250));
+        }
+        stop(e);
+    }
+
+    /// E-60: a program playing straight to a hardware device goes to the
+    /// System strip (chapter 20 §12.8).
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e60_a_stray_player_goes_to_the_system_strip() {
+        begin(V);
+        let (e, s) = boot();
+        let system = s.strips.iter().find(|s| s.kind == StripKind::Virtual).map(|s| name(&format!("strip.{}", s.id))).expect("a virtual strip");
+        let p = daemon::Player::start(None, "cachyq-e60", "cachyq-e60", Some(&daemon::test_sink()), 0.3);
+        wait_on(&p.node_name, &daemon::test_sink(), Duration::from_secs(5));
+        wait_on(&p.node_name, &system, Duration::from_secs(3 + 5 + 4));
+        assert!(!on(&p.node_name, &daemon::test_sink()), "off the hardware device");
+        stop(e);
+    }
+
+    /// E-61: two streams of one program on two strips come together on the
+    /// newer one's strip (chapter 20 §12.8).
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e61_one_program_plays_to_one_strip() {
+        begin(V);
+        let (e, _) = boot();
+        let dir = fixtures::scratch("e61");
+        let bin = daemon::player_copy(&dir, "cqtestplayer61");
+        let older = daemon::Player::start(Some(&bin), "cachyq-e61 tab", "cachyq-e61a", Some(&name("strip.2")), 0.3);
+        wait_on(&older.node_name, &name("strip.2"), Duration::from_secs(5));
+        let newer = daemon::Player::start(Some(&bin), "Chromium", "cachyq-e61b", Some(&name("strip.3")), 0.3);
+        wait_on(&newer.node_name, &name("strip.3"), Duration::from_secs(5));
+        wait_on(&older.node_name, &name("strip.3"), Duration::from_secs(3 + 5 + 4));
+        // Watch the snapshots for 6 s: the streams stay together and the app
+        // list holds the program once.
+        let until = Instant::now() + Duration::from_secs(6);
+        let mut entries = None;
+        while let Some(s) = next_snapshot(&e, until.saturating_duration_since(Instant::now())) {
+            entries = Some(s.apps.iter().filter(|a| a.id.contains("cqtestplayer61")).count());
+        }
+        assert!(on(&newer.node_name, &name("strip.3")) && on(&older.node_name, &name("strip.3")), "both stay on strip 3");
+        if let Some(n) = entries {
+            assert_eq!(n, 1, "one app entry");
         }
         stop(e);
     }

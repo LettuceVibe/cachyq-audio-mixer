@@ -25,6 +25,7 @@ use pipewire as pw;
 use crate::app_routes::{self, AppRoutes};
 use crate::appname::{display_app, display_title};
 use crate::apps::{self, ClientInfo, StreamLink};
+use crate::placement;
 use crate::program::program_binary;
 use crate::devices::{hardware_devices, is_hardware, NodeInfo};
 use crate::linking::{match_ports, Direction, Linker, Removal, RouteSet};
@@ -1483,11 +1484,69 @@ impl Engine {
             let Some(key) = app_routes::key(rec.class(), rec.prop("application.name").unwrap_or(""), &rec.name) else {
                 continue;
             };
-            let Some(dev) = self.app_routes.get(&key).cloned() else { continue };
+            let per_stream = self.app_routes.get(&key).cloned();
+            let app_level = self.program_of(id).and_then(|app| self.app_routes.get(&apps::route_key(stream_kind(&rec), &app)).cloned());
+            // The app-level entry wins (chapter 20 §12.8); its device may not be up yet.
+            let Some(dev) = placement::belongs(app_level.as_deref(), per_stream.as_deref(), |_| true) else { continue };
             if !self.peers(id).contains(&dev) {
                 self.pending_moves.insert(id, dev);
             }
         }
+    }
+
+    /// The sinks of the mixer's virtual strips that exist right now.
+    fn strip_sinks(&self) -> Vec<String> {
+        self.mixer
+            .strips
+            .iter()
+            .filter(|s| s.kind == StripKind::Virtual)
+            .map(|s| strip_nodes(s.id, s.kind).control)
+            .filter(|n| self.node_exists(n))
+            .collect()
+    }
+
+    /// Whether the memory names any device for a stream (app-level or
+    /// per-stream), present or not.
+    fn remembers(&self, stream: u32) -> bool {
+        let Some(rec) = self.conn.node(stream) else { return false };
+        let app_level = self.program_of(stream).and_then(|app| self.app_routes.get(&apps::route_key(stream_kind(&rec), &app)).cloned());
+        let per_stream = app_routes::key(rec.class(), rec.prop("application.name").unwrap_or(""), &rec.name).and_then(|k| self.app_routes.get(&k).cloned());
+        placement::belongs(app_level.as_deref(), per_stream.as_deref(), |_| true).is_some()
+    }
+
+    /// Where a stream's program belongs among `devices` (chapter 20 §12.8).
+    fn home_of(&self, stream: u32, devices: &[String]) -> Option<String> {
+        let rec = self.conn.node(stream)?;
+        let app_level = self.program_of(stream).and_then(|app| self.app_routes.get(&apps::route_key(stream_kind(&rec), &app)).cloned());
+        let per_stream = app_routes::key(rec.class(), rec.prop("application.name").unwrap_or(""), &rec.name).and_then(|k| self.app_routes.get(&k).cloned());
+        placement::belongs(app_level.as_deref(), per_stream.as_deref(), |d| devices.iter().any(|x| x == d))
+    }
+
+    /// Moves playback streams that are off the strips, or apart from the rest
+    /// of their program, to where they belong (chapter 20 §12.8). Returns the
+    /// streams moved; they count as young again.
+    fn place_streams(&mut self, ids: &[u32]) -> BTreeSet<u32> {
+        let strips = self.strip_sinks();
+        let system = self.system_strip().filter(|s| strips.contains(s));
+        let mut moved = BTreeSet::new();
+        for &id in ids {
+            let Some(rec) = self.conn.node(id) else { continue };
+            let target = self.target_of(id);
+            let on_strip = target.as_ref().is_some_and(|t| strips.contains(t));
+            let home = self.home_of(id, &strips);
+            let Some(dest) = placement::destination(stream_kind(&rec), target.as_deref(), on_strip, home.as_deref(), system.as_deref()) else {
+                continue;
+            };
+            let Some(node) = self.conn.node_id(&dest) else { continue };
+            log::info!("placing stream {id} ({}) on {dest}, was on {}", rec.name, target.as_deref().unwrap_or("-"));
+            if self.move_to_node(id, node) {
+                if let Some(r) = self.streams.get_mut(&id) {
+                    r.first_seen = Instant::now();
+                }
+                moved.insert(id);
+            }
+        }
+        moved
     }
 
     // =======================================================================
@@ -1523,11 +1582,7 @@ impl Engine {
             log::warn!("move refused: {} is not another program's stream", s.name);
             return false;
         }
-        let fits = match stream_kind(&s) {
-            StreamKind::Playback => t.class() == "Audio/Sink",
-            StreamKind::Record => matches!(t.class(), "Audio/Source" | "Audio/Sink"),
-        };
-        if !fits {
+        if !self.fits(stream, node) {
             log::warn!("move refused: {} cannot go to {} ({})", s.name, t.name, t.class());
             return false;
         }
@@ -1542,6 +1597,16 @@ impl Engine {
         self.conn.set_metadata(stream, "target.node", Some("Spa:Id"), Some(&node.to_string()));
         self.conn.set_metadata(stream, "target.object", Some("Spa:Id"), Some(&serial.to_string()));
         true
+    }
+
+    /// Whether a stream can go to a node: playback to a sink, recording from
+    /// a source or a sink's monitor.
+    fn fits(&self, stream: u32, node: u32) -> bool {
+        let (Some(s), Some(t)) = (self.conn.node(stream), self.conn.node(node)) else { return false };
+        match stream_kind(&s) {
+            StreamKind::Playback => t.class() == "Audio/Sink",
+            StreamKind::Record => matches!(t.class(), "Audio/Source" | "Audio/Sink"),
+        }
     }
 
     fn release_stream(&mut self, stream: u32) {
@@ -1814,14 +1879,27 @@ impl Engine {
         let mut changed = false;
         // program route key → (serial, target) of each of its streams
         let mut verdicts: BTreeMap<String, Vec<(u64, Option<String>)>> = BTreeMap::new();
-        let ids: Vec<u32> = self.streams.keys().copied().collect();
-        for id in ids {
-            if self.pending_moves.contains_key(&id) {
-                continue;
-            }
-            if self.streams.get(&id).is_some_and(|r| now.duration_since(r.first_seen) < YOUNG) {
-                continue;
-            }
+        let settled: Vec<u32> = self
+            .streams
+            .iter()
+            .filter(|(id, r)| !self.pending_moves.contains_key(id) && now.duration_since(r.first_seen) >= YOUNG)
+            .map(|(id, _)| *id)
+            .collect();
+        // Off the strips: placed before learning, so a stream that fell back to
+        // a hardware device does not make the memory forget (§12.8).
+        let off: Vec<u32> = {
+            let strips = self.strip_sinks();
+            settled.iter().copied().filter(|id| self.target_of(*id).is_some_and(|t| !strips.contains(&t))).collect()
+        };
+        let placed = self.place_streams(&off);
+        // A stream whose remembered device is missing sits on the System strip
+        // only as a fallback: that is no evidence, so it is not learned from.
+        let ids: Vec<u32> = settled
+            .iter()
+            .copied()
+            .filter(|id| !placed.contains(id) && self.home_of(*id, &available).is_some() == self.remembers(*id))
+            .collect();
+        for &id in &ids {
             let Some(rec) = self.conn.node(id) else { continue };
             let target = self.target_of(id);
             if let Some(key) = app_routes::key(rec.class(), rec.prop("application.name").unwrap_or(""), &rec.name) {
@@ -1842,6 +1920,8 @@ impl Engine {
             });
             changed |= app_routes::observe(&mut self.app_routes, &key, verdict.as_deref(), is_available);
         }
+        // A program's streams on different strips come together (§12.8).
+        self.place_streams(&ids);
         if changed {
             self.dirty = true;
         }
@@ -2053,15 +2133,21 @@ impl Engine {
                 self.save_now();
                 self.full_snapshot();
             }
-            EngineCommand::MoveStream { stream, target } => match self.conn.node_id(&target) {
-                Some(node) => {
+            // A stream of a known program moves, or is released, with the
+            // whole program (chapter 20 §12.8).
+            EngineCommand::MoveStream { stream, target } => match (self.conn.node_id(&target), self.program_kind(stream)) {
+                (Some(node), Some((app, kind))) if self.fits(stream, node) => self.assign_app(&app, kind, Some(target)),
+                (Some(node), _) => {
                     self.move_to_node(stream, node);
                 }
-                None => log::warn!("move refused: no node {target}"),
+                (None, _) => log::warn!("move refused: no node {target}"),
             },
             EngineCommand::ReleaseStream { stream } => {
                 if self.streams.contains_key(&stream) {
-                    self.release_stream(stream);
+                    match self.program_kind(stream) {
+                        Some((app, kind)) => self.assign_app(&app, kind, None),
+                        None => self.release_to_system(stream),
+                    }
                 }
             }
             EngineCommand::AssignApp { app, kind, target } => self.assign_app(&app, kind, target),
@@ -2125,17 +2211,43 @@ impl Engine {
             if let Some(r) = self.streams.get_mut(&id) {
                 r.first_seen = Instant::now();
             }
+            // The per-stream entry follows, so it cannot pull the stream elsewhere.
+            if let Some(k) = app_routes::key(rec.class(), rec.prop("application.name").unwrap_or(""), &rec.name) {
+                match &target {
+                    Some(t) => self.app_routes.insert(k, t.clone()),
+                    None => self.app_routes.remove(&k),
+                };
+            }
             match &target {
                 Some(t) => {
                     if let Some(node) = self.conn.node_id(t) {
                         self.move_to_node(id, node);
                     }
                 }
-                None => self.release_stream(id),
+                None => self.release_to_system(id),
             }
         }
         self.dirty = true;
         self.refresh_lists();
+    }
+
+    /// The program and direction of a stream, when its program is known.
+    fn program_kind(&self, stream: u32) -> Option<(String, StreamKind)> {
+        let rec = self.conn.node(stream)?;
+        Some((self.program_of(stream)?, stream_kind(&rec)))
+    }
+
+    /// A released playback stream goes to the System strip; a recording one,
+    /// or any stream when there is no System strip, to the default (§12.8).
+    fn release_to_system(&mut self, stream: u32) {
+        let playback = self.conn.node(stream).is_some_and(|r| stream_kind(&r) == StreamKind::Playback);
+        let system = self.system_strip().and_then(|s| self.conn.node_id(&s));
+        match system {
+            Some(node) if playback => {
+                self.move_to_node(stream, node);
+            }
+            _ => self.release_stream(stream),
+        }
     }
 
     fn load_profile(&mut self, name: &str) {
