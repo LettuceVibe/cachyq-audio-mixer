@@ -278,4 +278,6 @@ pub struct Seams {
     /// `{{ENV_PREFIX}}_NO_POLICY=1`: detection reports both interfaces
     /// unavailable (chapter 70 §2.8).
     pub no_policy: bool,
+    /// The control thread's timings: the spec's by default.
+    pub timing: super::Timing,
 }

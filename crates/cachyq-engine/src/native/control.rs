@@ -1,0 +1,1877 @@
+//! The control thread of the native backend (chapter 70 §2.1).
+//!
+//! It owns the mixer state, the driver's control handle, the device list and
+//! the program list, handles commands one at a time in order, and runs the
+//! timers of chapter 20 §16. Notifications from Windows reach it through its
+//! inbox. It talks to the audio thread only through `AudioLink`.
+//!
+//! The mixer rules themselves (the `Mixer`, the store, the app-route memory,
+//! the placement rule) are the ones the PipeWire engine uses; what differs is
+//! what they act on: driver endpoints instead of filter-chain modules, audio
+//! sessions instead of stream nodes, the default-endpoint policy instead of
+//! the `default` metadata.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use cachyq_protocol::product::{APP_NAME, DEVICE_PREFIX};
+use cachyq_protocol::{
+    AppState, AvailableApp, BusId, BusState, Device, EngineCommand, EngineEvent, Levels, MeterFrame, ProgramStream,
+    RackOrder, StreamKind, StripKind, StripState,
+};
+use cachyq_vad_contract::{CreateIn, EndpointKind, HelloIn, HelloOut, Name, CONTRACT_VERSION, MAX_NAME_UNITS};
+
+use crate::app_routes::{self, AppRoutes};
+use crate::appname::{display_app, display_title};
+use crate::apps::{self, ClientInfo, StreamLink};
+use crate::engine::{CommandSender, EngineHandle};
+use crate::meter::{app_entries, to_dbfs, FrameCounter, StreamLevels, FLOOR_DB};
+use crate::mixer::{starter_layout, Devices, Mixer, Outcome, Save, Shape};
+use crate::names::{bus_nodes, hold_sink, strip_nodes};
+use crate::params::volume_gain;
+use crate::persist::{name_taken, next_default_name, valid_profile_name, Config, Profile, Store};
+use crate::placement;
+use crate::program::program_binary;
+use crate::rack::prune;
+use crate::steps::{PolicyReport, StartFailure, StartStep, StepRecord};
+
+use super::policy::Policy;
+use super::seams::{
+    AudioChange, AudioLink, BlockClock, DeviceEvent, DriverPort, Endpoint, Flow, HardwareAudio, Mapping, OpenError,
+    Role, Seams, Session, SessionSource,
+};
+use super::Inbox;
+
+/// The control thread's timings. The defaults are the spec's; tests shorten
+/// the slow ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Timing {
+    /// Meter frames and list refreshes (chapter 20 §16).
+    pub meter: Duration,
+    /// Progress of a whole-mixer change.
+    pub change_poll: Duration,
+    /// Learning, per-app gains and the debounced save.
+    pub slow: Duration,
+    /// The young-session rule (chapter 20 §12.4).
+    pub young: Duration,
+    /// The longest wait for the build's endpoints to be listed.
+    pub settle: Duration,
+    /// Parking: the wait for the hold endpoint, and for programs to reach it.
+    pub hold_wait: Duration,
+    /// After the rebuild, the longest the hold endpoint stays.
+    pub hold_linger: Duration,
+    /// The control handle's open retry (chapter 70 §1.3).
+    pub open_retry: Duration,
+    pub open_for: Duration,
+    /// Shutdown: the longest wait for removals to complete.
+    pub removal_wait: Duration,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing {
+            meter: Duration::from_millis(33),
+            change_poll: Duration::from_millis(50),
+            slow: Duration::from_secs(5),
+            young: Duration::from_secs(3),
+            settle: Duration::from_millis(1500),
+            hold_wait: Duration::from_millis(1500),
+            hold_linger: Duration::from_secs(3),
+            open_retry: Duration::from_millis(100),
+            open_for: Duration::from_secs(2),
+            removal_wait: Duration::from_secs(2),
+        }
+    }
+}
+
+/// Starts the native engine on the given seams and returns at once.
+pub fn spawn_with(seams: Seams) -> EngineHandle {
+    let (tx, rx) = mpsc::channel();
+    let (evt_tx, evt_rx) = mpsc::channel();
+    let alive = Arc::new(AtomicBool::new(true));
+    let steps = Arc::new(StepRecord::opening_driver());
+    let report = Arc::new(PolicyReport::new());
+    let flag = alive.clone();
+    let (record, rep, inbox_tx) = (steps.clone(), report.clone(), tx.clone());
+    let spawned = thread::Builder::new().name("cachyq-engine".into()).spawn(move || {
+        let mut control = Control::new(seams, rx, inbox_tx, evt_tx, record, rep);
+        control.run();
+        let evt_tx = control.finish();
+        flag.store(false, Ordering::Release);
+        // The event stream ends last.
+        drop(evt_tx);
+    });
+    if let Err(e) = spawned {
+        log::error!("could not start the engine thread: {e}");
+        alive.store(false, Ordering::Release);
+    }
+    EngineHandle { cmd_tx: CommandSender::native(tx, alive), evt_rx, steps, policy: report }
+}
+
+/// `{{DEVICE_PREFIX}}<label>`, cut to 63 UTF-16 units at the last whole
+/// character that fits (chapter 70 §1.4).
+pub fn endpoint_name(label: &str) -> String {
+    cut_units(&format!("{DEVICE_PREFIX}{label}"), MAX_NAME_UNITS).to_owned()
+}
+
+/// The longest prefix of `s` that is at most `max` UTF-16 units and ends on
+/// a character boundary.
+pub fn cut_units(s: &str, max: usize) -> &str {
+    let mut units = 0;
+    for (i, c) in s.char_indices() {
+        units += c.len_utf16();
+        if units > max {
+            return &s[..i];
+        }
+    }
+    s
+}
+
+/// The program id behind a session: the executable's file name, lower-case,
+/// without `.exe`, cleaned like a Linux binary (chapter 70 §2.6).
+pub fn session_program(exe: &str) -> String {
+    let file = exe.rsplit(['\\', '/']).next().unwrap_or("").trim().to_lowercase();
+    let stem = file.strip_suffix(".exe").unwrap_or(&file);
+    program_binary(stem)
+}
+
+fn kind_of(flow: Flow) -> StreamKind {
+    match flow {
+        Flow::Render => StreamKind::Playback,
+        Flow::Capture => StreamKind::Record,
+    }
+}
+
+fn class_of(flow: Flow) -> &'static str {
+    match flow {
+        Flow::Render => "Stream/Output/Audio",
+        Flow::Capture => "Stream/Input/Audio",
+    }
+}
+
+fn silent() -> Levels {
+    [FLOOR_DB; 4]
+}
+
+/// An endpoint of the driver this engine created and mapped.
+struct Live {
+    number: u32,
+    kind: EndpointKind,
+    name: String,
+}
+
+/// One session the engine has seen.
+struct SessionRec {
+    id: u32,
+    info: Session,
+    first_seen: Instant,
+    /// The program id, when one can be made.
+    program: Option<String>,
+    /// The cleaned binary that names the program.
+    binary: String,
+    /// The per-app volume last written, while the session qualifies.
+    volume: Option<f32>,
+}
+
+#[derive(Clone)]
+struct Layout {
+    strips: Vec<StripState>,
+    buses: Vec<BusState>,
+    order: RackOrder,
+    take_default_output: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChangeState {
+    WaitingForHold,
+    Moving,
+    Rebuilt,
+}
+
+struct Change {
+    layout: Layout,
+    keep_nothing: bool,
+    /// (session id, the key it was on).
+    parked: Vec<(u32, String)>,
+    state: ChangeState,
+    clock: Instant,
+}
+
+struct Control {
+    driver: Box<dyn DriverPort>,
+    clock: Box<dyn BlockClock>,
+    hardware: Box<dyn HardwareAudio>,
+    sessions_src: Box<dyn SessionSource>,
+    policy: Policy,
+    audio: Box<dyn AudioLink>,
+    no_policy: bool,
+    timing: Timing,
+
+    inbox: Receiver<Inbox>,
+    inbox_tx: Sender<Inbox>,
+    evt_tx: Sender<EngineEvent>,
+    steps: Arc<StepRecord>,
+    store: Store,
+
+    // ---- the mixer state ----
+    mixer: Mixer,
+    profile_name: String,
+    take_default_output: bool,
+    mini_mode: bool,
+    app_routes: AppRoutes,
+    last_saved: Option<Profile>,
+    dirty: bool,
+
+    // ---- what the last full snapshot carried ----
+    devices_sent: Vec<Device>,
+    profiles_sent: Vec<String>,
+    streams_sent: Vec<ProgramStream>,
+    apps_sent: Vec<AvailableApp>,
+
+    // ---- the driver ----
+    handle_open: bool,
+    hello: Option<HelloOut>,
+    endpoints: BTreeMap<String, Live>,
+    refused: BTreeSet<String>,
+    /// Endpoint numbers whose removal was requested, for the shutdown wait.
+    removing: Vec<u32>,
+
+    // ---- Windows' lists ----
+    listing: Vec<Endpoint>,
+    /// Every endpoint id ever listed as one of the driver's, with its key.
+    ours: BTreeMap<String, String>,
+    /// Device serials: a number per endpoint id, first seen first.
+    serials: BTreeMap<String, u64>,
+    /// The remembered hardware defaults: render per role, capture console.
+    render_defaults: [Option<String>; 3],
+    capture_default: Option<String>,
+    sessions: BTreeMap<u64, SessionRec>,
+    next_session: u32,
+    pending_moves: BTreeMap<u32, String>,
+
+    built: bool,
+    change: Option<Change>,
+    meters_enabled: bool,
+    frames: FrameCounter,
+    next_meter: Instant,
+    next_slow: Instant,
+    next_change_poll: Instant,
+    quit: bool,
+}
+
+impl Control {
+    fn new(
+        seams: Seams,
+        inbox: Receiver<Inbox>,
+        inbox_tx: Sender<Inbox>,
+        evt_tx: Sender<EngineEvent>,
+        steps: Arc<StepRecord>,
+        report: Arc<PolicyReport>,
+    ) -> Control {
+        let Seams { driver, clock, hardware, sessions, policy, audio, config_dir, no_policy, timing } = seams;
+        let now = Instant::now();
+        Control {
+            driver,
+            clock,
+            hardware,
+            sessions_src: sessions,
+            policy: Policy::new(policy, report),
+            audio,
+            no_policy,
+            timing,
+            inbox,
+            inbox_tx,
+            evt_tx,
+            steps,
+            store: Store::at(config_dir),
+            mixer: Mixer::new(Vec::new(), Vec::new()),
+            profile_name: String::new(),
+            take_default_output: false,
+            mini_mode: false,
+            app_routes: AppRoutes::new(),
+            last_saved: None,
+            dirty: false,
+            devices_sent: Vec::new(),
+            profiles_sent: Vec::new(),
+            streams_sent: Vec::new(),
+            apps_sent: Vec::new(),
+            handle_open: false,
+            hello: None,
+            endpoints: BTreeMap::new(),
+            refused: BTreeSet::new(),
+            removing: Vec::new(),
+            listing: Vec::new(),
+            ours: BTreeMap::new(),
+            serials: BTreeMap::new(),
+            render_defaults: [None, None, None],
+            capture_default: None,
+            sessions: BTreeMap::new(),
+            next_session: 1,
+            pending_moves: BTreeMap::new(),
+            built: false,
+            change: None,
+            meters_enabled: true,
+            frames: FrameCounter::default(),
+            next_meter: now + timing.meter,
+            next_slow: now + timing.slow,
+            next_change_poll: now + timing.change_poll,
+            quit: false,
+        }
+    }
+
+    // =======================================================================
+    // The loop
+    // =======================================================================
+
+    fn run(&mut self) {
+        if !self.startup() {
+            return;
+        }
+        self.steps.enter(StartStep::Running);
+        while !self.quit {
+            let mut next = self.next_slow;
+            if self.meters_enabled {
+                next = next.min(self.next_meter);
+            }
+            if self.change.is_some() {
+                next = next.min(self.next_change_poll);
+            }
+            let wait = next.saturating_duration_since(Instant::now()).min(Duration::from_millis(100));
+            match self.inbox.recv_timeout(wait) {
+                Ok(msg) => {
+                    self.handle(msg);
+                    while !self.quit {
+                        match self.inbox.try_recv() {
+                            Ok(msg) => self.handle(msg),
+                            Err(_) => break,
+                        }
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                // This thread holds a sender itself.
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            self.timers();
+        }
+    }
+
+    fn handle(&mut self, msg: Inbox) {
+        match msg {
+            Inbox::Command(cmd) => self.command(cmd),
+            Inbox::Device(ev) => self.device_event(ev),
+        }
+    }
+
+    fn timers(&mut self) {
+        if self.quit {
+            return;
+        }
+        let now = Instant::now();
+        if self.change.is_some() && now >= self.next_change_poll {
+            self.next_change_poll = now + self.timing.change_poll;
+            self.poll_change();
+        }
+        if self.meters_enabled && now >= self.next_meter {
+            self.next_meter += self.timing.meter;
+            if self.next_meter < now {
+                self.next_meter = now + self.timing.meter;
+            }
+            self.meter_tick();
+        }
+        if now >= self.next_slow {
+            self.next_slow = now + self.timing.slow;
+            self.slow_tick();
+        }
+    }
+
+    /// Closes the handle if it is still open, and hands back the event
+    /// sender, which the caller drops last.
+    fn finish(mut self) -> Sender<EngineEvent> {
+        if self.handle_open {
+            self.driver.close();
+            self.handle_open = false;
+        }
+        self.evt_tx
+    }
+
+    fn send(&self, ev: EngineEvent) {
+        let _ = self.evt_tx.send(ev);
+    }
+
+    // =======================================================================
+    // Start-up (chapter 70 §2.1)
+    // =======================================================================
+
+    fn startup(&mut self) -> bool {
+        if !self.open_driver() {
+            return false;
+        }
+        // "Connecting" on Windows: the device list and the defaults.
+        self.steps.enter(StartStep::Connecting);
+        let tx = self.inbox_tx.clone();
+        self.hardware.subscribe(Arc::new(move |ev| {
+            // Forwarded only: never acts, never waits.
+            let _ = tx.send(Inbox::Device(ev));
+        }));
+        self.refresh_listing();
+        for role in Role::ALL {
+            let id = self.hardware.default_endpoint(Flow::Render, role);
+            self.default_changed(Flow::Render, role, id);
+        }
+        let id = self.hardware.default_endpoint(Flow::Capture, Role::Console);
+        self.default_changed(Flow::Capture, Role::Console, id);
+        self.steps.enter(StartStep::FirstEnumeration);
+        self.refresh_sessions();
+        self.policy.detect(self.no_policy);
+        self.initial_build();
+        true
+    }
+
+    /// Opens the control handle (retrying while another holds it) and sends
+    /// Hello. On failure the reason is recorded and the handle is closed.
+    fn open_driver(&mut self) -> bool {
+        let started = Instant::now();
+        loop {
+            match self.driver.open() {
+                Ok(()) => break,
+                Err(OpenError::InUse) if started.elapsed() + self.timing.open_retry <= self.timing.open_for => {
+                    thread::sleep(self.timing.open_retry);
+                }
+                Err(OpenError::InUse) => {
+                    log::error!(
+                        "the driver's control handle is in use: another {APP_NAME} holds it (perhaps another user's); giving up after {:?}",
+                        self.timing.open_for
+                    );
+                    self.steps.fail(StartFailure::DriverInUse);
+                    return false;
+                }
+                Err(OpenError::Missing) => {
+                    log::error!("the {APP_NAME} audio driver is not installed or not loaded");
+                    self.steps.fail(StartFailure::DriverMissing);
+                    return false;
+                }
+                Err(OpenError::Other(why)) => {
+                    log::error!("the driver's control handle could not be opened: {why}");
+                    self.steps.fail(StartFailure::DriverOther);
+                    return false;
+                }
+            }
+        }
+        self.handle_open = true;
+        // Block 0 is due one period from now.
+        let epoch = self.clock.now() + self.clock.frequency() / 100;
+        let req = HelloIn { contract_version: CONTRACT_VERSION, reserved: 0, epoch_qpc: epoch };
+        match self.driver.hello(&req) {
+            Ok(out) if out.contract_version == CONTRACT_VERSION => {
+                log::info!(
+                    "driver contract {}; up to {} endpoints; format {}; packets of {} frames{}",
+                    out.contract_version,
+                    out.max_endpoints,
+                    out.format,
+                    out.packet_frames,
+                    if out.copying != 0 { "; copying mode" } else { "" }
+                );
+                self.hello = Some(out);
+                true
+            }
+            Ok(out) => {
+                log::error!(
+                    "contract version mismatch: the driver has {}, this engine {CONTRACT_VERSION}; reinstall {APP_NAME}",
+                    out.contract_version
+                );
+                self.steps.fail(StartFailure::DriverVersion);
+                self.close_handle();
+                false
+            }
+            Err(e) => {
+                log::error!("the driver did not answer Hello: {e}");
+                self.steps.fail(StartFailure::DriverOther);
+                self.close_handle();
+                false
+            }
+        }
+    }
+
+    fn close_handle(&mut self) {
+        if self.handle_open {
+            self.driver.close();
+            self.handle_open = false;
+        }
+    }
+
+    // =======================================================================
+    // Windows' lists: endpoints, defaults, sessions (chapter 70 §2.3, §2.6)
+    // =======================================================================
+
+    fn refresh_listing(&mut self) {
+        self.listing = self.hardware.endpoints().into_iter().filter(|e| e.active).collect();
+        for e in &self.listing {
+            if let Some(k) = &e.driver_key {
+                self.ours.insert(e.id.clone(), k.clone());
+            }
+            let next = self.serials.len() as u64 + 1;
+            self.serials.entry(e.id.clone()).or_insert(next);
+        }
+    }
+
+    /// The hardware endpoints listed now, of one flow.
+    fn hardware_ids(&self, flow: Flow) -> Vec<String> {
+        let mut out: Vec<String> =
+            self.listing.iter().filter(|e| e.flow == flow && e.driver_key.is_none()).map(|e| e.id.clone()).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// The endpoint id Windows gives the driver endpoint `key`, when listed.
+    fn listed_id(&self, key: &str) -> Option<String> {
+        self.listing.iter().find(|e| e.driver_key.as_deref() == Some(key)).map(|e| e.id.clone())
+    }
+
+    fn is_ours(&self, id: &str) -> bool {
+        self.ours.contains_key(id) || self.listing.iter().any(|e| e.id == id && e.driver_key.is_some())
+    }
+
+    fn devices(&self) -> Devices {
+        let sinks = self.hardware_ids(Flow::Render);
+        let sources = self.hardware_ids(Flow::Capture);
+        let default_sink = self.render_defaults[Role::Console.index()].clone().filter(|d| sinks.contains(d));
+        let default_source = self.capture_default.clone().filter(|d| sources.contains(d));
+        Devices { sinks, sources, default_sink, default_source }
+    }
+
+    fn device_list(&self) -> Vec<Device> {
+        let mut out: Vec<Device> = self
+            .listing
+            .iter()
+            .filter(|e| e.driver_key.is_none())
+            .map(|e| Device {
+                node_name: e.id.clone(),
+                description: e.name.clone(),
+                media_class: match e.flow {
+                    Flow::Render => "Audio/Sink".into(),
+                    Flow::Capture => "Audio/Source".into(),
+                },
+                serial: self.serials.get(&e.id).copied().unwrap_or(0),
+                channels: 2,
+            })
+            .collect();
+        out.sort_by(|a, b| a.node_name.cmp(&b.node_name));
+        out.dedup_by(|a, b| a.node_name == b.node_name);
+        out
+    }
+
+    fn device_event(&mut self, ev: DeviceEvent) {
+        match ev {
+            DeviceEvent::ListChanged | DeviceEvent::ServiceStopped(_) => self.list_changed(),
+            DeviceEvent::DefaultChanged { flow, role, id } => {
+                let sink_before = self.devices().default_sink;
+                self.default_changed(flow, role, id);
+                if self.built && self.devices().default_sink != sink_before && self.take_default_for_waiting() {
+                    self.full_snapshot();
+                }
+            }
+        }
+    }
+
+    /// Remembers a hardware default. One of the driver's own endpoints is
+    /// never remembered (chapter 70 §2.7).
+    fn default_changed(&mut self, flow: Flow, role: Role, id: Option<String>) {
+        let Some(id) = id else { return };
+        if self.is_ours(&id) {
+            return;
+        }
+        match flow {
+            Flow::Render => self.render_defaults[role.index()] = Some(id),
+            Flow::Capture if role == Role::Console => self.capture_default = Some(id),
+            Flow::Capture => {}
+        }
+    }
+
+    /// The endpoint list changed: online flags, waiting A buses, pending
+    /// moves, and a snapshot when anything the interface shows changed.
+    fn list_changed(&mut self) {
+        let before = self.device_list();
+        self.refresh_listing();
+        if !self.built {
+            return;
+        }
+        let mut changed = self.refresh_online();
+        changed |= self.take_default_for_waiting();
+        self.resolve_pending_moves();
+        if changed || self.device_list() != before {
+            self.send_mixer();
+            self.full_snapshot();
+        }
+    }
+
+    /// Recomputes every online flag. A virtual strip or B bus is online while
+    /// its endpoint exists; hardware strips and A buses while their device is
+    /// listed.
+    fn refresh_online(&mut self) -> bool {
+        let sinks = self.hardware_ids(Flow::Render);
+        let sources = self.hardware_ids(Flow::Capture);
+        let mut changed = false;
+        for s in &mut self.mixer.strips {
+            let online = match s.kind {
+                StripKind::Virtual => self.endpoints.contains_key(&strip_nodes(s.id, s.kind).base),
+                StripKind::Hardware => s.hw_key.as_deref().is_some_and(|d| sources.iter().any(|x| x == d)),
+            };
+            changed |= s.online != online;
+            s.online = online;
+        }
+        for b in &mut self.mixer.buses {
+            let online = if b.id.is_a() {
+                b.target_hw_key.as_deref().is_some_and(|d| sinks.iter().any(|x| x == d))
+            } else {
+                self.endpoints.contains_key(&bus_nodes(b.id).base)
+            };
+            changed |= b.online != online;
+            b.online = online;
+        }
+        changed
+    }
+
+    /// A buses waiting for the default sink take it when it is known and
+    /// listed (chapter 20 §7.6). Returns whether any did.
+    fn take_default_for_waiting(&mut self) -> bool {
+        let Some(sink) = self.devices().default_sink else { return false };
+        let mut any = false;
+        for b in &mut self.mixer.buses {
+            if b.id.is_a() && b.waits_for_default {
+                b.target_hw_key = Some(sink.clone());
+                b.waits_for_default = false;
+                b.online = true;
+                any = true;
+            }
+        }
+        if any && self.built {
+            self.send_mixer();
+            self.save_now();
+        }
+        any
+    }
+
+    fn refresh_sessions(&mut self) {
+        let own = self.sessions_src.own_pid();
+        let list = self.sessions_src.sessions();
+        let mut seen = BTreeSet::new();
+        for s in list {
+            if s.system_sounds || s.pid == own {
+                continue;
+            }
+            seen.insert(s.token);
+            match self.sessions.get_mut(&s.token) {
+                Some(rec) => rec.info = s,
+                None => {
+                    let binary = session_program(&s.exe);
+                    let program = apps::app_id(&binary, &s.display_name);
+                    let id = self.next_session;
+                    self.next_session += 1;
+                    self.sessions.insert(
+                        s.token,
+                        SessionRec { id, info: s, first_seen: Instant::now(), program, binary, volume: None },
+                    );
+                }
+            }
+        }
+        let gone: Vec<u64> = self.sessions.keys().filter(|t| !seen.contains(t)).copied().collect();
+        for t in gone {
+            if let Some(r) = self.sessions.remove(&t) {
+                self.pending_moves.remove(&r.id);
+            }
+        }
+    }
+
+    /// Where a session is: the key of a driver endpoint, or a hardware
+    /// endpoint's id.
+    fn target_of(&self, rec: &SessionRec) -> String {
+        self.ours.get(&rec.info.endpoint).cloned().unwrap_or_else(|| rec.info.endpoint.clone())
+    }
+
+    fn session_by_id(&self, id: u32) -> Option<&SessionRec> {
+        self.sessions.values().find(|r| r.id == id)
+    }
+
+    /// The per-stream memory key of a session. Windows has no stream name;
+    /// the session's display name stands for the application name, and the
+    /// executable's name when that is empty (see spec-questions).
+    fn stream_key(rec: &SessionRec) -> Option<String> {
+        let exe = rec.info.exe.rsplit(['\\', '/']).next().unwrap_or("");
+        let stem = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".EXE")).unwrap_or(exe);
+        if rec.info.display_name.trim().is_empty() && stem.trim().is_empty() {
+            return None;
+        }
+        app_routes::key(class_of(rec.info.flow), &rec.info.display_name, stem)
+    }
+
+    fn shown_name(rec: &SessionRec) -> String {
+        display_app(&rec.info.display_name, &rec.binary, "", "")
+    }
+
+    fn stream_list(&self) -> Vec<ProgramStream> {
+        let mut recs: Vec<&SessionRec> = self.sessions.values().collect();
+        recs.sort_by_key(|r| r.id);
+        recs.into_iter()
+            .filter_map(|r| {
+                let shown = Self::shown_name(r);
+                if shown.is_empty() {
+                    return None;
+                }
+                let title = display_title("", &r.info.display_name, "", &shown);
+                Some(ProgramStream { id: r.id, kind: kind_of(r.info.flow), app: shown, title, target: Some(self.target_of(r)) })
+            })
+            .collect()
+    }
+
+    fn app_list(&self) -> Vec<AvailableApp> {
+        let mut clients: BTreeMap<u32, ClientInfo> = BTreeMap::new();
+        let mut links = Vec::new();
+        for r in self.sessions.values() {
+            clients.entry(r.info.pid).or_insert_with(|| ClientInfo {
+                id: r.info.pid,
+                app_name: r.info.display_name.clone(),
+                binary: r.binary.clone(),
+                api: String::new(),
+                portal_app_id: String::new(),
+            });
+            links.push(StreamLink { client_id: r.info.pid, kind: kind_of(r.info.flow), target: Some(self.target_of(r)) });
+        }
+        let clients: Vec<ClientInfo> = clients.into_values().collect();
+        apps::available(&clients, &links, &self.app_routes)
+    }
+
+    fn refresh_lists(&mut self) {
+        self.refresh_sessions();
+        let streams = self.stream_list();
+        let apps = self.app_list();
+        if streams != self.streams_sent || apps != self.apps_sent {
+            self.streams_sent = streams;
+            self.apps_sent = apps;
+            let state = self.state();
+            self.send(EngineEvent::State(state));
+        }
+    }
+
+    // =======================================================================
+    // Endpoints (chapter 70 §1.4, §1.5)
+    // =======================================================================
+
+    /// The endpoints the mixer needs: (key, kind, friendly name).
+    fn wanted_for(strips: &[StripState], buses: &[BusState]) -> Vec<(String, EndpointKind, String)> {
+        let mut out = Vec::new();
+        for s in strips.iter().filter(|s| s.kind == StripKind::Virtual) {
+            out.push((strip_nodes(s.id, s.kind).base, EndpointKind::Render, endpoint_name(&s.label)));
+        }
+        for b in buses.iter().filter(|b| !b.id.is_a()) {
+            out.push((bus_nodes(b.id).base, EndpointKind::Capture, endpoint_name(&b.label)));
+        }
+        out
+    }
+
+    fn wanted(&self) -> Vec<(String, EndpointKind, String)> {
+        let mut out = Self::wanted_for(&self.mixer.strips, &self.mixer.buses);
+        if self.change.is_some() && self.endpoints.contains_key(&hold_sink()) {
+            out.push((hold_sink(), EndpointKind::Render, format!("{APP_NAME} (switching profile)")));
+        }
+        out
+    }
+
+    /// Removes the endpoints nothing wants (or whose name changed: renaming
+    /// means recreating) and creates the missing ones.
+    fn sync_endpoints(&mut self) {
+        let wanted = self.wanted();
+        let stale: Vec<String> = self
+            .endpoints
+            .iter()
+            .filter(|(k, e)| !wanted.iter().any(|(wk, kind, name)| wk == *k && *kind == e.kind && *name == e.name))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for key in stale {
+            self.remove_endpoint(&key);
+        }
+        self.refused.retain(|k| wanted.iter().any(|(wk, _, _)| wk == k));
+        for (key, kind, name) in wanted {
+            if !self.endpoints.contains_key(&key) {
+                self.create_endpoint(&key, kind, &name);
+            }
+        }
+    }
+
+    fn create_endpoint(&mut self, key: &str, kind: EndpointKind, name: &str) -> bool {
+        let (Ok(k), Ok(n)) = (Name::encode(key), Name::encode(name)) else {
+            log::error!("endpoint {key}: the key or the name {name:?} cannot be sent to the driver");
+            self.refused.insert(key.to_owned());
+            return false;
+        };
+        let number = match self.driver.create(&CreateIn { kind: kind as u32, key: k, name: n }) {
+            Ok(out) => out.endpoint,
+            Err(e) => {
+                log::warn!("endpoint {key} ({name}) {e}; it stays offline");
+                self.refused.insert(key.to_owned());
+                return false;
+            }
+        };
+        let mapping: Mapping = match self.driver.map(number) {
+            Ok(m) => m,
+            Err(e) => {
+                log::warn!("endpoint {key}: mapping {e}; removing it");
+                let _ = self.driver.remove(number);
+                self.removing.push(number);
+                self.refused.insert(key.to_owned());
+                return false;
+            }
+        };
+        log::info!("endpoint {key} created as {name:?} (number {number})");
+        self.refused.remove(key);
+        self.endpoints.insert(key.to_owned(), Live { number, kind, name: name.to_owned() });
+        self.audio.send(AudioChange::EndpointUp { key: key.to_owned(), kind, mapping });
+        true
+    }
+
+    /// The audio thread lets go first, then the driver is asked.
+    fn remove_endpoint(&mut self, key: &str) {
+        let Some(live) = self.endpoints.remove(key) else { return };
+        self.audio.send(AudioChange::EndpointDown { key: key.to_owned() });
+        match self.driver.remove(live.number) {
+            Ok(()) => log::info!("endpoint {key} removal started"),
+            Err(e) => log::warn!("endpoint {key}: removal {e}"),
+        }
+        self.removing.push(live.number);
+    }
+
+    /// Whether every endpoint created is listed by Windows.
+    fn all_listed(&self) -> bool {
+        self.endpoints.keys().all(|k| self.listing.iter().any(|e| e.driver_key.as_deref() == Some(k.as_str())))
+    }
+
+    /// Waits until every endpoint the build created is listed, or for the
+    /// settle time (chapter 70 §2.1).
+    fn settle(&mut self) {
+        let deadline = Instant::now() + self.timing.settle;
+        loop {
+            self.refresh_listing();
+            if self.all_listed() || Instant::now() >= deadline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    // =======================================================================
+    // Pending moves (chapter 20 §12.5, chapter 70 §2.6)
+    // =======================================================================
+
+    /// A pending move waits for its endpoint to be listed. Without per-app
+    /// routing nothing can then be moved, so the entry is dropped.
+    fn resolve_pending_moves(&mut self) {
+        if self.pending_moves.is_empty() {
+            return;
+        }
+        let ready: Vec<(u32, String)> = self
+            .pending_moves
+            .iter()
+            .filter(|(_, key)| self.listed_id(key).is_some())
+            .map(|(s, k)| (*s, k.clone()))
+            .collect();
+        for (stream, key) in ready {
+            self.pending_moves.remove(&stream);
+            log::debug!("session {stream} would return to {key}; per-app routing is unavailable, so it is not moved");
+        }
+    }
+
+    /// Queues every session whose remembered place is not where it is now
+    /// (chapter 20 §12.6, the app-level entry first, §12.8).
+    fn queue_remembered_placements(&mut self) {
+        let mut queue = Vec::new();
+        for r in self.sessions.values() {
+            let Some(dev) = self.home_of(r, |_| true) else { continue };
+            if self.target_of(r) != dev {
+                queue.push((r.id, dev));
+            }
+        }
+        self.pending_moves.extend(queue);
+    }
+
+    fn home_of(&self, r: &SessionRec, available: impl Fn(&str) -> bool) -> Option<String> {
+        let app_level = r.program.as_ref().and_then(|p| self.app_routes.get(&apps::route_key(kind_of(r.info.flow), p)).cloned());
+        let per_stream = Self::stream_key(r).and_then(|k| self.app_routes.get(&k).cloned());
+        placement::belongs(app_level.as_deref(), per_stream.as_deref(), available)
+    }
+
+    // =======================================================================
+    // Default-output takeover (chapter 70 §2.7)
+    // =======================================================================
+
+    fn system_strip(&self) -> Option<String> {
+        self.mixer.strips.iter().find(|s| s.kind == StripKind::Virtual).map(|s| strip_nodes(s.id, s.kind).base)
+    }
+
+    /// Points all three roles at the System strip's endpoint. False when
+    /// nothing could be written.
+    fn take_over(&mut self) -> bool {
+        if !self.policy.takeover_available() {
+            log::info!("takeover skipped: the default-endpoint interface is unavailable");
+            return false;
+        }
+        let Some(key) = self.system_strip() else {
+            log::info!("takeover: no virtual strip to take over with");
+            return false;
+        };
+        let Some(id) = self.listed_id(&key) else {
+            log::warn!("takeover skipped: {key} is not listed by Windows");
+            return false;
+        };
+        Role::ALL.iter().all(|r| self.policy.set_default(&id, *r))
+    }
+
+    /// Gives each role back its remembered hardware default; a role with
+    /// none is left as it is.
+    fn give_back(&mut self) -> bool {
+        if !self.policy.takeover_available() {
+            log::info!("giving back the default output skipped: the default-endpoint interface is unavailable");
+            return false;
+        }
+        for r in Role::ALL {
+            if let Some(id) = self.render_defaults[r.index()].clone() {
+                if !self.policy.set_default(&id, r) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn follow_takeover(&mut self) {
+        if !self.take_default_output {
+            return;
+        }
+        if self.system_strip().is_some() {
+            self.refresh_listing();
+            self.take_over();
+        } else if self.give_back() {
+            self.take_default_output = false;
+        }
+    }
+
+    // =======================================================================
+    // Building and whole-mixer changes (chapter 20 §11, chapter 70 §2.2)
+    // =======================================================================
+
+    fn initial_build(&mut self) {
+        let start = self.store.startup_profile();
+        let devices = self.devices();
+        let (layout, routes, mini) = match start.profile {
+            Some(p) => (
+                Layout { strips: p.strips, buses: p.buses, order: p.order, take_default_output: p.take_default_output },
+                p.app_routes,
+                p.mini_mode,
+            ),
+            None => {
+                let (strips, buses) = starter_layout(Shape::Full, &devices);
+                (Layout { strips, buses, order: RackOrder::default(), take_default_output: false }, AppRoutes::new(), false)
+            }
+        };
+        self.profile_name = start.name;
+        self.app_routes = routes;
+        self.mini_mode = mini;
+        let migration = self.store.migrate_legacy_routes(&self.profile_name, &mut self.app_routes);
+        self.install_layout(layout);
+        self.build(&BTreeSet::new());
+        if migration.found {
+            if let Err(e) = self.store.retire_legacy_routes() {
+                log::warn!("could not retire the legacy app-route file: {e}");
+            }
+        }
+    }
+
+    fn install_layout(&mut self, layout: Layout) {
+        let strip_ids: Vec<u32> = layout.strips.iter().map(|s| s.id).collect();
+        let bus_ids: Vec<BusId> = layout.buses.iter().map(|b| b.id).collect();
+        self.mixer.order = prune(&layout.order, &strip_ids, &bus_ids);
+        self.mixer.strips = layout.strips;
+        self.mixer.buses = layout.buses;
+        self.take_default_output = layout.take_default_output;
+        for s in &mut self.mixer.strips {
+            s.solo = false;
+        }
+    }
+
+    /// Builds the installed layout; endpoints in `kept` stay as they are.
+    fn build(&mut self, kept: &BTreeSet<String>) {
+        let _ = kept;
+        self.take_default_for_waiting();
+        self.steps.enter(StartStep::LoadingModules);
+        self.sync_endpoints();
+        self.refresh_online();
+        self.steps.enter(StartStep::RoutesAndLinks);
+        self.send_mixer();
+        self.queue_remembered_placements();
+        self.built = true;
+        self.steps.enter(StartStep::Settling);
+        self.settle();
+        self.resolve_pending_moves();
+        if self.take_default_output && !self.take_over() {
+            // Nothing could be written: the flag keeps its value.
+        }
+        self.steps.enter(StartStep::Saving);
+        self.save_now();
+        self.steps.enter(StartStep::FirstSnapshot);
+        self.full_snapshot();
+    }
+
+    fn send_mixer(&mut self) {
+        self.audio.send(AudioChange::Mixer { strips: self.mixer.strips.clone(), buses: self.mixer.buses.clone() });
+    }
+
+    /// The endpoints of the current mixer a layout keeps: same key, kind
+    /// and friendly name (the keep rule, chapter 20 §11.1).
+    fn kept_for(&self, layout: &Layout, keep_nothing: bool) -> BTreeSet<String> {
+        if keep_nothing {
+            return BTreeSet::new();
+        }
+        let wanted = Self::wanted_for(&layout.strips, &layout.buses);
+        self.endpoints
+            .iter()
+            .filter(|(k, e)| wanted.iter().any(|(wk, kind, name)| wk == *k && *kind == e.kind && *name == e.name))
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    fn visible_keys(strips: &[StripState], buses: &[BusState]) -> Vec<String> {
+        Self::wanted_for(strips, buses).into_iter().map(|(k, _, _)| k).collect()
+    }
+
+    /// Starts a whole-mixer change (chapter 20 §11.3, with the hold endpoint
+    /// of chapter 70 §2.2).
+    fn start_change(&mut self, layout: Layout, keep_nothing: bool) {
+        if let Some(c) = &mut self.change {
+            if c.state != ChangeState::Rebuilt {
+                c.layout = layout;
+                c.keep_nothing |= keep_nothing;
+                return;
+            }
+            self.end_change();
+        }
+        // Who is where right now decides who is parked.
+        self.refresh_listing();
+        self.refresh_sessions();
+        let kept = self.kept_for(&layout, keep_nothing);
+        let leaving: Vec<String> = Self::visible_keys(&self.mixer.strips, &self.mixer.buses)
+            .into_iter()
+            .filter(|k| !kept.contains(k) && self.endpoints.contains_key(k))
+            .collect();
+        let parked: Vec<(u32, String)> = self
+            .sessions
+            .values()
+            .map(|r| (r.id, self.target_of(r)))
+            .filter(|(_, t)| leaving.contains(t))
+            .collect();
+        // Parking works only by making the hold endpoint the default.
+        if parked.is_empty() || !self.policy.takeover_available() {
+            self.rebuild(layout, keep_nothing, Vec::new());
+            return;
+        }
+        let hold = hold_sink();
+        if !self.create_endpoint(&hold, EndpointKind::Render, &format!("{APP_NAME} (switching profile)")) {
+            self.rebuild(layout, keep_nothing, Vec::new());
+            return;
+        }
+        self.change = Some(Change { layout, keep_nothing, parked, state: ChangeState::WaitingForHold, clock: Instant::now() });
+        self.next_change_poll = Instant::now() + self.timing.change_poll;
+    }
+
+    fn parking(&self) -> bool {
+        self.change.as_ref().is_some_and(|c| c.state != ChangeState::Rebuilt)
+    }
+
+    fn on_hold(&self, session: u32) -> bool {
+        self.session_by_id(session).is_some_and(|r| self.target_of(r) == hold_sink())
+    }
+
+    fn poll_change(&mut self) {
+        self.refresh_listing();
+        self.refresh_sessions();
+        let Some(c) = &self.change else { return };
+        let (state, elapsed) = (c.state, c.clock.elapsed());
+        match state {
+            ChangeState::WaitingForHold => {
+                if let Some(id) = self.listed_id(&hold_sink()) {
+                    // Programs that follow the default go to the hold endpoint.
+                    for r in Role::ALL {
+                        self.policy.set_default(&id, r);
+                    }
+                    if let Some(c) = &mut self.change {
+                        c.state = ChangeState::Moving;
+                    }
+                } else if elapsed >= self.timing.hold_wait {
+                    self.rebuild_from_change();
+                }
+            }
+            ChangeState::Moving => {
+                let all_there = c.parked.iter().all(|(s, _)| self.session_by_id(*s).is_none() || self.on_hold(*s));
+                if all_there || elapsed >= self.timing.hold_wait {
+                    self.rebuild_from_change();
+                }
+            }
+            ChangeState::Rebuilt => {
+                let none_left = c.parked.iter().all(|(s, _)| !self.on_hold(*s));
+                if none_left || elapsed >= self.timing.hold_linger {
+                    self.end_change();
+                }
+            }
+        }
+    }
+
+    fn rebuild_from_change(&mut self) {
+        let Some(c) = &mut self.change else { return };
+        let (layout, keep_nothing, parked) = (c.layout.clone(), c.keep_nothing, c.parked.clone());
+        c.state = ChangeState::Rebuilt;
+        c.clock = Instant::now();
+        self.rebuild(layout, keep_nothing, parked);
+        // The default leaves the hold endpoint: to the System strip while the
+        // takeover is on, else back to the hardware.
+        if !(self.take_default_output && self.take_over()) {
+            self.give_back();
+        }
+    }
+
+    fn end_change(&mut self) {
+        if self.change.take().is_some() {
+            self.remove_endpoint(&hold_sink());
+        }
+    }
+
+    /// The rebuild proper (chapter 20 §11.4).
+    fn rebuild(&mut self, layout: Layout, keep_nothing: bool, parked: Vec<(u32, String)>) {
+        // (a) Takeover first.
+        if self.take_default_output && !layout.take_default_output && self.give_back() {
+            self.take_default_output = false;
+        }
+        let kept = self.kept_for(&layout, keep_nothing);
+        let new_keys = Self::visible_keys(&layout.strips, &layout.buses);
+        let old_keys = Self::visible_keys(&self.mixer.strips, &self.mixer.buses);
+        // (b) Programs follow their devices; parked ones return where they were.
+        let follow: Vec<(u32, String)> = self
+            .sessions
+            .values()
+            .map(|r| (r.id, self.target_of(r)))
+            .filter(|(_, t)| old_keys.contains(t) && new_keys.contains(t))
+            .collect();
+        self.pending_moves.extend(follow);
+        for (s, dev) in &parked {
+            if new_keys.contains(dev) {
+                self.pending_moves.insert(*s, dev.clone());
+            }
+        }
+        // (c) Endpoints not kept go before any new one is created.
+        let drop: Vec<String> = self.endpoints.keys().filter(|k| !kept.contains(*k) && **k != hold_sink()).cloned().collect();
+        for key in drop {
+            self.remove_endpoint(&key);
+        }
+        self.install_layout(layout);
+        self.build(&kept);
+    }
+
+    // =======================================================================
+    // Learning (chapter 20 §12.6 as chapter 70 §2.6 maps it)
+    // =======================================================================
+
+    fn learn(&mut self) {
+        if !self.built || self.change.is_some() {
+            return;
+        }
+        let available: Vec<String> = Self::visible_keys(&self.mixer.strips, &self.mixer.buses)
+            .into_iter()
+            .filter(|k| self.endpoints.contains_key(k))
+            .collect();
+        let strips: Vec<String> = self
+            .mixer
+            .strips
+            .iter()
+            .filter(|s| s.kind == StripKind::Virtual)
+            .map(|s| strip_nodes(s.id, s.kind).base)
+            .filter(|k| self.endpoints.contains_key(k))
+            .collect();
+        let is_available = |n: &str| available.iter().any(|a| a == n);
+        let now = Instant::now();
+        let mut changed = false;
+        let mut verdicts: BTreeMap<String, Vec<(u32, Option<String>)>> = BTreeMap::new();
+        let mut per_stream: Vec<(String, String)> = Vec::new();
+        for r in self.sessions.values() {
+            if self.pending_moves.contains_key(&r.id) || now.duration_since(r.first_seen) < self.timing.young {
+                continue;
+            }
+            let target = self.target_of(r);
+            // A playback session off the strips would be moved on Linux and
+            // not learned from; here it is not moved, and still not learned
+            // from, so its entries are kept.
+            if r.info.flow == Flow::Render && !strips.contains(&target) {
+                continue;
+            }
+            // Sitting somewhere only because its remembered device is
+            // missing teaches nothing.
+            let remembers = self.home_of(r, |_| true).is_some();
+            if remembers && self.home_of(r, is_available).is_none() {
+                continue;
+            }
+            if let Some(key) = Self::stream_key(r) {
+                per_stream.push((key, target.clone()));
+            }
+            if let Some(p) = &r.program {
+                verdicts.entry(apps::route_key(kind_of(r.info.flow), p)).or_default().push((r.id, Some(target)));
+            }
+        }
+        for (key, target) in per_stream {
+            changed |= app_routes::observe(&mut self.app_routes, &key, Some(&target), is_available);
+        }
+        for (key, streams) in verdicts {
+            let on_ours =
+                streams.iter().filter(|(_, t)| t.as_deref().is_some_and(is_available)).max_by_key(|(id, _)| *id).map(|(_, t)| t.clone());
+            let verdict = on_ours.unwrap_or_else(|| {
+                streams.iter().filter(|(_, t)| t.is_some()).min_by_key(|(id, _)| *id).and_then(|(_, t)| t.clone())
+            });
+            changed |= app_routes::observe(&mut self.app_routes, &key, verdict.as_deref(), is_available);
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    // =======================================================================
+    // Mini strips and meters (chapter 70 §2.6)
+    // =======================================================================
+
+    /// Sessions on a mini strip's endpoint whose program is known:
+    /// (token, strip, program).
+    fn mini_sessions(&self) -> Vec<(u64, u32, String)> {
+        let minis: Vec<(u32, String)> = self
+            .mixer
+            .strips
+            .iter()
+            .filter(|s| s.mini && s.kind == StripKind::Virtual)
+            .map(|s| (s.id, strip_nodes(s.id, s.kind).base))
+            .collect();
+        let mut out = Vec::new();
+        for (token, r) in &self.sessions {
+            if r.info.flow != Flow::Render {
+                continue;
+            }
+            let target = self.target_of(r);
+            let Some((strip, _)) = minis.iter().find(|(_, k)| *k == target) else { continue };
+            let Some(p) = &r.program else { continue };
+            out.push((*token, *strip, p.clone()));
+        }
+        out
+    }
+
+    /// Per-app gains as session volumes: written only when the value
+    /// changes; a session that stops qualifying is set back to 1 once.
+    fn update_minis(&mut self) {
+        let wanted = self.mini_sessions();
+        let tokens: Vec<u64> = self.sessions.keys().copied().collect();
+        for token in tokens {
+            let want = wanted.iter().find(|(t, _, _)| *t == token).and_then(|(_, strip, app)| {
+                // Windows takes 0 … 1: above 0 dB is applied as 0 dB.
+                self.mixer.strip(*strip).and_then(|s| s.app_gains.get(app)).map(|db| volume_gain(*db).min(1.0))
+            });
+            let had = self.sessions.get(&token).and_then(|r| r.volume);
+            let write = match (want, had) {
+                (Some(g), h) if h != Some(g) => Some(g),
+                (None, Some(_)) => Some(1.0),
+                _ => None,
+            };
+            if let Some(g) = write {
+                self.sessions_src.set_volume(token, g);
+                if let Some(r) = self.sessions.get_mut(&token) {
+                    r.volume = want;
+                }
+            }
+        }
+    }
+
+    fn meter_tick(&mut self) {
+        if !self.built {
+            return;
+        }
+        self.refresh_lists();
+        self.update_minis();
+        let (strips, buses) = self.audio.drain_meters();
+        let mut per_stream = Vec::new();
+        for (token, strip, app) in self.mini_sessions() {
+            let Some([l, r]) = self.sessions_src.peaks(token) else { continue };
+            let (l, r) = (to_dbfs(l as f64), to_dbfs(r as f64));
+            // Windows gives peaks only: the RMS values are the peaks.
+            per_stream.push(StreamLevels { strip, app, levels: [l, r, l, r] });
+        }
+        per_stream.retain(|s| s.levels.iter().any(|v| *v > FLOOR_DB));
+        let pad = |mut v: Vec<Levels>, n: usize| {
+            v.resize(n, silent());
+            v
+        };
+        let frame = MeterFrame {
+            seq: self.frames.take(),
+            strips: pad(strips, self.mixer.strips.len()),
+            buses: pad(buses, self.mixer.buses.len()),
+            apps: app_entries(&per_stream),
+        };
+        self.send(EngineEvent::Meters(frame));
+    }
+
+    fn slow_tick(&mut self) {
+        if !self.built {
+            return;
+        }
+        self.refresh_sessions();
+        self.learn();
+        self.update_minis();
+        if self.dirty {
+            self.save_now();
+        }
+    }
+
+    // =======================================================================
+    // State, snapshots and saving
+    // =======================================================================
+
+    fn state(&self) -> AppState {
+        AppState {
+            strips: self.mixer.strips.clone(),
+            buses: self.mixer.buses.clone(),
+            devices: self.devices_sent.clone(),
+            streams: self.streams_sent.clone(),
+            apps: self.apps_sent.clone(),
+            profile_name: self.profile_name.clone(),
+            profiles: self.profiles_sent.clone(),
+            take_default_output: self.take_default_output,
+            mini_mode: self.mini_mode,
+            order: self.mixer.order.clone(),
+        }
+    }
+
+    fn full_snapshot(&mut self) {
+        if !self.built {
+            return;
+        }
+        self.refresh_sessions();
+        self.devices_sent = self.device_list();
+        self.profiles_sent = self.store.list_profiles();
+        self.streams_sent = self.stream_list();
+        self.apps_sent = self.app_list();
+        self.dirty = true;
+        let state = self.state();
+        self.send(EngineEvent::State(state));
+    }
+
+    fn profile(&self) -> Profile {
+        let strip_ids: Vec<u32> = self.mixer.strips.iter().map(|s| s.id).collect();
+        let bus_ids: Vec<BusId> = self.mixer.buses.iter().map(|b| b.id).collect();
+        Profile {
+            take_default_output: self.take_default_output,
+            mini_mode: self.mini_mode,
+            strips: self.mixer.strips.clone(),
+            buses: self.mixer.buses.clone(),
+            order: prune(&self.mixer.order, &strip_ids, &bus_ids),
+            app_routes: self.app_routes.clone(),
+        }
+    }
+
+    fn save_now(&mut self) {
+        if !self.built || self.parking() {
+            return;
+        }
+        self.learn();
+        let p = self.profile();
+        match self.store.save_profile(&self.profile_name, &p) {
+            Ok(()) => {
+                self.dirty = false;
+                self.last_saved = Some(p);
+            }
+            Err(e) => log::error!("saving profile {:?} failed: {e}", self.profile_name),
+        }
+    }
+
+    /// Carries out what a mixer change asks for. Parameter writes reach the
+    /// audio thread with the mixer itself.
+    fn apply(&mut self, o: Outcome) {
+        self.sync_endpoints();
+        self.refresh_online();
+        self.send_mixer();
+        match o.save {
+            Save::Now => self.save_now(),
+            Save::Debounce => self.dirty = true,
+            Save::No => {}
+        }
+        if o.snapshot {
+            self.full_snapshot();
+        }
+    }
+
+    // =======================================================================
+    // Commands (chapter 30 §3)
+    // =======================================================================
+
+    fn command(&mut self, cmd: EngineCommand) {
+        let devices = self.devices();
+        match cmd {
+            EngineCommand::SetGain { target, db } => {
+                let o = self.mixer.set_gain(target, db);
+                self.apply(o);
+            }
+            EngineCommand::SetMute { target, on } => {
+                let o = self.mixer.set_mute(target, on);
+                self.apply(o);
+            }
+            EngineCommand::SetSolo { strip, on } => {
+                let o = self.mixer.set_solo(strip, on);
+                self.apply(o);
+            }
+            EngineCommand::SetRoute { strip, bus, on } => {
+                let o = self.mixer.set_route(strip, bus, on);
+                self.apply(o);
+            }
+            EngineCommand::SetGate { strip, gate } => {
+                let o = self.mixer.set_gate(strip, gate);
+                self.apply(o);
+            }
+            EngineCommand::SetComp { strip, comp } => {
+                let o = self.mixer.set_comp(strip, comp);
+                self.apply(o);
+            }
+            EngineCommand::SetEq { strip, eq } => {
+                let o = self.mixer.set_eq(strip, eq);
+                self.apply(o);
+            }
+            EngineCommand::SetLimiter { bus, limiter } => {
+                let o = self.mixer.set_limiter(bus, limiter);
+                self.apply(o);
+            }
+            EngineCommand::SetStripDevice { strip, device } => {
+                let o = self.mixer.set_strip_device(strip, device, &devices);
+                self.apply(o);
+            }
+            EngineCommand::SetBusTarget { bus, device } => {
+                let o = self.mixer.set_bus_target(bus, device, &devices);
+                self.apply(o);
+            }
+            EngineCommand::SetDefaultOutput { on } => {
+                if on {
+                    if self.take_over() {
+                        self.take_default_output = true;
+                    }
+                } else if self.give_back() {
+                    self.take_default_output = false;
+                }
+                self.full_snapshot();
+            }
+            EngineCommand::SetMetersEnabled { on } => {
+                if on && !self.meters_enabled {
+                    // What accumulated while off is thrown away.
+                    let _ = self.audio.drain_meters();
+                    for t in self.sessions.keys().copied().collect::<Vec<_>>() {
+                        let _ = self.sessions_src.peaks(t);
+                    }
+                    let _ = self.frames.take();
+                    self.next_meter = Instant::now() + self.timing.meter;
+                }
+                self.meters_enabled = on;
+            }
+            EngineCommand::SetLabel { target, label } => {
+                if !self.mixer.has(target) {
+                    self.full_snapshot();
+                    return;
+                }
+                let visible = match target {
+                    cachyq_protocol::Target::Strip(id) => {
+                        self.mixer.strip(id).filter(|s| s.kind == StripKind::Virtual).map(|s| strip_nodes(id, s.kind).base)
+                    }
+                    cachyq_protocol::Target::Bus(id) => (!id.is_a()).then(|| bus_nodes(id).base),
+                };
+                let (o, recreate) = self.mixer.set_label(target, &label);
+                if recreate {
+                    // Programs on the endpoint are noted to come back once
+                    // the recreated endpoint is listed.
+                    if let Some(key) = visible {
+                        let on: Vec<u32> = self.sessions.values().filter(|r| self.target_of(r) == key).map(|r| r.id).collect();
+                        for id in on {
+                            self.pending_moves.insert(id, key.clone());
+                        }
+                    }
+                }
+                self.apply(o);
+            }
+            EngineCommand::AddStrip { kind, mini } => {
+                let o = self.mixer.add_strip(kind, mini, &devices);
+                self.apply(o);
+            }
+            EngineCommand::RemoveStrip { strip } => {
+                let o = self.mixer.remove_strip(strip);
+                let snapshot = o.snapshot;
+                self.apply(Outcome { snapshot: false, ..o });
+                self.follow_takeover();
+                if snapshot {
+                    self.full_snapshot();
+                }
+            }
+            EngineCommand::AddBusPair => {
+                let o = self.mixer.add_bus_pair(&devices);
+                self.apply(o);
+            }
+            EngineCommand::AddBus { bus } => {
+                let o = self.mixer.add_bus(bus, &devices);
+                self.apply(o);
+            }
+            EngineCommand::RemoveBusPair { n } => {
+                let o = self.mixer.remove_bus_pair(n);
+                self.apply(o);
+            }
+            EngineCommand::RemoveBus { bus } => {
+                let o = self.mixer.remove_bus(bus);
+                self.apply(o);
+            }
+            EngineCommand::SetAppGain { strip, app, db } => {
+                let o = self.mixer.set_app_gain(strip, &app, db);
+                self.apply(o);
+                self.update_minis();
+            }
+            EngineCommand::ResetStrip { strip } => {
+                let o = self.mixer.reset_strip(strip);
+                self.apply(o);
+            }
+            EngineCommand::SetOrder { order } => {
+                if self.parking() {
+                    return;
+                }
+                let strip_ids: Vec<u32> = self.mixer.strips.iter().map(|s| s.id).collect();
+                let bus_ids: Vec<BusId> = self.mixer.buses.iter().map(|b| b.id).collect();
+                self.mixer.order = prune(&order, &strip_ids, &bus_ids);
+                self.save_now();
+                self.full_snapshot();
+            }
+            EngineCommand::MoveStream { stream, target } => self.move_stream(stream, &target),
+            EngineCommand::ReleaseStream { stream } => self.release_stream(stream),
+            EngineCommand::AssignApp { app, kind, target } => {
+                self.policy.routing_asked();
+                log::info!("assign {app} ({kind:?}) to {target:?}: remembered; per-app routing is unavailable, nothing moves");
+                self.assign_app(&app, kind, target);
+            }
+            EngineCommand::LoadProfile { name } => self.load_profile(&name),
+            EngineCommand::SaveProfileAs { name } => self.save_as(&name),
+            EngineCommand::NewProfile { name, mini } => self.new_profile(&name, mini),
+            EngineCommand::DeleteProfile { name } => self.delete_profile(&name),
+            EngineCommand::RenameProfile { from, to } => self.rename_profile(&from, &to),
+            EngineCommand::SetMiniMode { on } => {
+                if self.parking() {
+                    return;
+                }
+                if self.mini_mode != on {
+                    self.mini_mode = on;
+                    self.save_now();
+                }
+                self.full_snapshot();
+            }
+            EngineCommand::RestartEngine => {
+                self.save_now();
+                let layout = self.current_layout();
+                self.start_change(layout, true);
+            }
+            EngineCommand::ResetMixer => {
+                if devices.sinks.is_empty() {
+                    return;
+                }
+                let shape = if self.mini_mode { Shape::Mini } else { Shape::Full };
+                let (strips, buses) = starter_layout(shape, &devices);
+                self.start_change(Layout { strips, buses, order: RackOrder::default(), take_default_output: false }, false);
+            }
+            EngineCommand::Shutdown => self.shutdown(),
+        }
+    }
+
+    fn current_layout(&self) -> Layout {
+        Layout {
+            strips: self.mixer.strips.clone(),
+            buses: self.mixer.buses.clone(),
+            order: self.mixer.order.clone(),
+            take_default_output: self.take_default_output,
+        }
+    }
+
+    /// Whether `target` can take a session of this flow: a render endpoint
+    /// for playback, a capture endpoint for recording. Windows has no
+    /// monitor a program could record (chapter 70 §2.6).
+    fn fits(&self, flow: Flow, target: &str) -> bool {
+        let strip_keys = || {
+            self.mixer.strips.iter().filter(|s| s.kind == StripKind::Virtual).map(|s| strip_nodes(s.id, s.kind).base)
+        };
+        let b_keys = || self.mixer.buses.iter().filter(|b| !b.id.is_a()).map(|b| bus_nodes(b.id).base);
+        match flow {
+            Flow::Render => strip_keys().any(|k| k == target) || self.hardware_ids(Flow::Render).iter().any(|h| h == target),
+            Flow::Capture => b_keys().any(|k| k == target) || self.hardware_ids(Flow::Capture).iter().any(|h| h == target),
+        }
+    }
+
+    /// "Move stream": with per-app routing unavailable nothing moves; for a
+    /// known program the memory is written as "assign app" writes it.
+    fn move_stream(&mut self, stream: u32, target: &str) {
+        self.policy.routing_asked();
+        let Some(r) = self.session_by_id(stream) else {
+            log::warn!("move refused: no session {stream}");
+            return;
+        };
+        let flow = r.info.flow;
+        let program = r.program.clone();
+        if !self.fits(flow, target) {
+            log::warn!("move refused: session {stream} ({flow:?}) cannot go to {target}");
+            return;
+        }
+        log::info!("move of session {stream} to {target}: per-app routing is unavailable, nothing moves");
+        if let Some(app) = program {
+            self.assign_app(&app, kind_of(flow), Some(target.to_owned()));
+        }
+    }
+
+    fn release_stream(&mut self, stream: u32) {
+        self.policy.routing_asked();
+        let Some(r) = self.session_by_id(stream) else { return };
+        let (flow, program) = (r.info.flow, r.program.clone());
+        log::info!("release of session {stream}: per-app routing is unavailable, nothing moves");
+        if let Some(app) = program {
+            self.assign_app(&app, kind_of(flow), None);
+        }
+    }
+
+    /// Writes the app-level entry, and the per-stream entry of each of the
+    /// program's sessions in that direction, as "assign app" does (chapter 20
+    /// §12.4, §12.8). The sessions count as young again.
+    fn assign_app(&mut self, app: &str, kind: StreamKind, target: Option<String>) {
+        let key = apps::route_key(kind, app);
+        match &target {
+            Some(t) => {
+                self.app_routes.insert(key, t.clone());
+            }
+            None => {
+                self.app_routes.remove(&key);
+            }
+        }
+        let mut keys = Vec::new();
+        for r in self.sessions.values_mut() {
+            if kind_of(r.info.flow) != kind || r.program.as_deref() != Some(app) {
+                continue;
+            }
+            r.first_seen = Instant::now();
+            keys.extend(Self::stream_key(r));
+        }
+        for k in keys {
+            match &target {
+                Some(t) => self.app_routes.insert(k, t.clone()),
+                None => self.app_routes.remove(&k),
+            };
+        }
+        self.dirty = true;
+        self.refresh_lists();
+    }
+
+    fn load_profile(&mut self, name: &str) {
+        if name == self.profile_name || !valid_profile_name(name) {
+            return;
+        }
+        let p = match self.store.load_profile(name) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("profile {name:?} could not be loaded: {e}");
+                self.full_snapshot();
+                return;
+            }
+        };
+        self.save_now();
+        self.open(name, p);
+    }
+
+    fn open(&mut self, name: &str, p: Profile) {
+        self.profile_name = name.to_owned();
+        self.app_routes = p.app_routes;
+        self.mini_mode = p.mini_mode;
+        let layout = Layout { strips: p.strips, buses: p.buses, order: p.order, take_default_output: p.take_default_output };
+        self.start_change(layout, false);
+    }
+
+    fn save_as(&mut self, name: &str) {
+        let name = name.trim();
+        if !valid_profile_name(name) {
+            return;
+        }
+        let mut existing = self.store.list_profiles();
+        existing.push(self.profile_name.clone());
+        if name_taken(name, &existing) {
+            self.full_snapshot();
+            return;
+        }
+        self.profile_name = name.to_owned();
+        self.save_now();
+        self.full_snapshot();
+    }
+
+    fn new_profile(&mut self, name: &str, mini: bool) {
+        let name = name.trim();
+        let mut existing = self.store.list_profiles();
+        existing.push(self.profile_name.clone());
+        let name = if name.is_empty() {
+            next_default_name(&existing)
+        } else {
+            if !valid_profile_name(name) {
+                return;
+            }
+            if name_taken(name, &existing) {
+                self.full_snapshot();
+                return;
+            }
+            name.to_owned()
+        };
+        let devices = self.devices();
+        let (strips, buses) = starter_layout(if mini { Shape::Mini } else { Shape::Full }, &devices);
+        self.save_now();
+        self.profile_name = name;
+        self.app_routes = AppRoutes::new();
+        self.mini_mode = mini;
+        self.start_change(Layout { strips, buses, order: RackOrder::default(), take_default_output: false }, false);
+    }
+
+    fn delete_profile(&mut self, name: &str) {
+        if name != self.profile_name {
+            if valid_profile_name(name) {
+                if let Err(e) = self.store.delete_profile(name) {
+                    log::warn!("deleting profile {name:?} failed: {e}");
+                }
+            } else {
+                log::warn!("not deleting {name:?}: not a valid profile name");
+            }
+            self.full_snapshot();
+            return;
+        }
+        let replacement = self
+            .store
+            .list_profiles()
+            .into_iter()
+            .filter(|n| n != name)
+            .find_map(|n| self.store.load_profile(&n).ok().map(|p| (n, p)));
+        let devices = self.devices();
+        if replacement.is_none() && devices.sinks.is_empty() {
+            return;
+        }
+        if let Err(e) = self.store.delete_profile(name) {
+            log::warn!("deleting profile {name:?} failed: {e}");
+            self.full_snapshot();
+            return;
+        }
+        self.dirty = false;
+        match replacement {
+            Some((n, p)) => self.open(&n, p),
+            None => {
+                let fresh = next_default_name(&self.store.list_profiles());
+                let (strips, buses) = starter_layout(Shape::Full, &devices);
+                self.profile_name = fresh;
+                self.app_routes = AppRoutes::new();
+                self.mini_mode = false;
+                self.start_change(Layout { strips, buses, order: RackOrder::default(), take_default_output: false }, false);
+            }
+        }
+    }
+
+    fn rename_profile(&mut self, from: &str, to: &str) {
+        let to = to.trim();
+        if self.parking() {
+            self.full_snapshot();
+            return;
+        }
+        let open = from == self.profile_name;
+        if open {
+            self.save_now();
+        }
+        match self.store.rename_profile(from, to) {
+            Ok(_) => {
+                if open {
+                    self.profile_name = to.to_owned();
+                    if let Err(e) = self.store.save_config(&Config { last_profile: to.to_owned() }) {
+                        log::error!("could not update the configuration file: {e}");
+                    }
+                }
+            }
+            Err(e) => log::warn!("renaming profile {from:?} to {to:?} refused: {e:?}"),
+        }
+        self.full_snapshot();
+    }
+
+    /// The shutdown command on Windows (chapter 70 §1.3): save and back up,
+    /// stop the audio thread, remove every endpoint, wait up to 2 s for the
+    /// removals to complete, close the handle. The event stream ends after.
+    fn shutdown(&mut self) {
+        self.steps.enter(StartStep::ShuttingDown);
+        if self.built && !self.parking() {
+            self.save_now();
+            if let Some(p) = &self.last_saved {
+                if let Err(e) = self.store.write_backup(&self.profile_name, p) {
+                    log::error!("writing the backup copy failed: {e}");
+                }
+            }
+        }
+        self.audio.send(AudioChange::Stop);
+        self.change = None;
+        let live: Vec<u32> = std::mem::take(&mut self.endpoints).into_values().map(|e| e.number).collect();
+        self.removing.extend(live);
+        if self.handle_open {
+            match self.driver.remove_all() {
+                Ok(n) => log::info!("removing every endpoint: {n} removals started"),
+                Err(e) => log::warn!("remove all: {e}"),
+            }
+            self.wait_for_removals();
+            self.close_handle();
+        }
+        self.quit = true;
+    }
+
+    fn wait_for_removals(&mut self) {
+        let deadline = Instant::now() + self.timing.removal_wait;
+        let mut pending = std::mem::take(&mut self.removing);
+        loop {
+            // A number the driver no longer knows has completed too.
+            pending.retain(|n| self.driver.status(*n).is_ok_and(|s| s.removed == 0));
+            if pending.is_empty() {
+                return;
+            }
+            if Instant::now() >= deadline {
+                log::warn!("{} endpoint removals still pending after {:?}: {pending:?}", pending.len(), self.timing.removal_wait);
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_cut_at_63_units_on_a_character_boundary() {
+        assert_eq!(endpoint_name("Discord"), "CachyQ Discord");
+        let long = "y".repeat(70);
+        assert_eq!(endpoint_name(&long).encode_utf16().count(), 63);
+        // 7 + 55 = 62 units; the note takes two more and does not fit.
+        let s = format!("{}🎵", "x".repeat(55));
+        assert_eq!(endpoint_name(&s), format!("CachyQ {}", "x".repeat(55)));
+        assert_eq!(cut_units("ab", 0), "");
+        assert_eq!(cut_units("aé", 2), "aé");
+    }
+
+    #[test]
+    fn session_programs_are_cleaned_like_linux_binaries() {
+        assert_eq!(session_program("Discord.exe"), "discord");
+        assert_eq!(session_program("C:\\Program Files\\Steam\\steamwebhelper.exe"), "steam");
+        assert_eq!(session_program("firefox.EXE"), "firefox");
+        assert_eq!(session_program("tool"), "tool");
+    }
+}

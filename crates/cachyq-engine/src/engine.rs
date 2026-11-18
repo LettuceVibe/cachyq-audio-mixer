@@ -29,9 +29,7 @@ compile_error!("this target has no engine backend: build on Linux, or on Windows
 enum Route {
     #[cfg(target_os = "linux")]
     PipeWire(::pipewire::channel::Sender<EngineCommand>),
-    // Constructed once the native control thread exists (W1 step 5).
     #[cfg(native_backend)]
-    #[cfg_attr(not(windows), allow(dead_code))]
     Native(std::sync::mpsc::Sender<crate::native::Inbox>),
 }
 
@@ -56,7 +54,6 @@ impl CommandSender {
     }
 
     #[cfg(native_backend)]
-    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn native(tx: std::sync::mpsc::Sender<crate::native::Inbox>, alive: Arc<AtomicBool>) -> Self {
         CommandSender { route: Route::Native(tx), alive }
     }
@@ -72,7 +69,6 @@ impl CommandSender {
             Route::Native(tx) => tx.send(crate::native::Inbox::Command(cmd)).map_err(|SendError(m)| match m {
                 crate::native::Inbox::Command(c) => SendError(c),
                 // Only commands are sent through this route.
-                #[allow(unreachable_patterns)]
                 _ => unreachable!("a command sender only sends commands"),
             }),
         }

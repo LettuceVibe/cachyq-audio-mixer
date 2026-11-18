@@ -8,15 +8,18 @@
 use cachyq_protocol::EngineCommand;
 
 pub mod audio;
+pub mod control;
 pub mod fake;
+pub mod policy;
 pub mod seams;
+
+pub use control::{spawn_with, Timing};
 
 /// What the control thread's inbox carries: commands from the shell, and
 /// notifications forwarded from the threads Windows calls back on.
 #[derive(Debug)]
 pub(crate) enum Inbox {
     Command(EngineCommand),
-    #[allow(dead_code)] // sent once the control thread subscribes (step 5)
     Device(seams::DeviceEvent),
 }
 

@@ -190,6 +190,7 @@ impl FakeSystem {
             audio: Box::new(FakeAudio(self.clone())),
             config_dir: config_dir.into(),
             no_policy: false,
+            timing: super::Timing::default(),
         }
     }
 
