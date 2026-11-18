@@ -2,6 +2,8 @@
 //! private daemon, without the whole engine. Ignored in the ordinary run;
 //! `make test-audio` selects them under harness variant H0, one at a time.
 
+#![cfg(target_os = "linux")]
+
 mod daemon;
 mod fixtures;
 

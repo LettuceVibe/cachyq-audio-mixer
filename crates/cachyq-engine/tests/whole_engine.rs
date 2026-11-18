@@ -4,6 +4,8 @@
 //! module under its own variant, one test at a time. Rows that wait on an
 //! open spec item carry `open_item` in their name and are skipped there.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 mod daemon;
 mod fixtures;

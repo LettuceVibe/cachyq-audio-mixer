@@ -4,7 +4,7 @@ members = ["crates/cachyq-protocol", "crates/cachyq-engine", "src-tauri"]
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.70"
+rust-version = "1.82"
 license-file = "LICENSE"
 publish = false
 
