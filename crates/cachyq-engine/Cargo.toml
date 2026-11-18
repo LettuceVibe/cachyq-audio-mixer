@@ -13,6 +13,8 @@ publish.workspace = true
 cachyq-protocol.workspace = true
 log = "0.4"
 toml.workspace = true
+# The driver contract (draft); only the native backend uses it.
+cachyq-vad-contract = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pipewire = { version = "0.10", features = ["v0_3_77"] }
@@ -20,7 +22,10 @@ pipewire = { version = "0.10", features = ["v0_3_77"] }
 [features]
 # The native backend (chapter 70 §2) on Linux, against its in-process fakes.
 # Windows always builds it; see build.rs.
-native = []
+native = ["dep:cachyq-vad-contract"]
+
+[target.'cfg(windows)'.dependencies]
+cachyq-vad-contract.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

@@ -469,6 +469,7 @@ name = "cachyq-engine"
 version = "0.1.0"
 dependencies = [
  "cachyq-protocol",
+ "cachyq-vad-contract",
  "log",
  "pipewire",
  "serde_json",
@@ -482,6 +483,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "cachyq-vad-contract"
+version = "0.1.0"
 
 [[package]]
 name = "cairo-rs"

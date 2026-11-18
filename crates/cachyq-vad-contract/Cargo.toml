@@ -1,0 +1,11 @@
+[package]
+name = "cachyq-vad-contract"
+version = "0.1.0"
+description = "DRAFT: the contract between the engine and the virtual audio driver: control requests, their records and the endpoint memory layout"
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+# No dependencies, and no_std: the driver side mirrors these records in C.
+[dependencies]
