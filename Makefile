@@ -1,7 +1,7 @@
 # Developer entry points. Everything runs in order, never in parallel: the
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
-.PHONY: all build ui check test test-rust test-ui test-audio test-guard \
+.PHONY: all build ui check test test-rust test-native test-ui test-audio test-guard \
         release notices check-licences flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
@@ -38,7 +38,15 @@ test: node_modules
 	exit $$status
 
 test-rust:
-	cargo test --workspace --no-fail-fast
+	@status=0; \
+	cargo test --workspace --no-fail-fast || status=1; \
+	$(MAKE) --no-print-directory test-native || status=1; \
+	exit $$status
+
+# The native (Windows) backend's control thread against its fakes, on any
+# platform (chapter 70 §2.9): WIN-01, WIN-02, WIN-13 tier U, WIN-18, WIN-23.
+test-native:
+	cargo test -p cachyq-engine --features native --no-fail-fast
 
 test-ui: node_modules
 	pnpm test
