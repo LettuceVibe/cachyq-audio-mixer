@@ -41,6 +41,8 @@ use crate::persist::{self, name_taken, next_default_name, valid_profile_name, Pr
 use crate::pw::{Connection, CreatedNode, GraphEvent, ModuleId, NodeRecord, Removed, StreamId};
 use crate::rack::prune;
 
+use crate::steps::PolicyReport;
+
 use super::{CommandSender, EngineHandle};
 
 /// Start the PipeWire engine thread and return its handle at once.
@@ -58,7 +60,12 @@ pub(super) fn spawn() -> EngineHandle {
         log::error!("could not start the engine thread: {e}");
         alive.store(false, Ordering::Release);
     }
-    EngineHandle { cmd_tx: CommandSender::pipewire(cmd_tx, alive), evt_rx, steps }
+    EngineHandle {
+        cmd_tx: CommandSender::pipewire(cmd_tx, alive),
+        evt_rx,
+        steps,
+        policy: Arc::new(PolicyReport::all_available()),
+    }
 }
 
 fn run_thread(

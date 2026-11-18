@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use cachyq_protocol::{EngineCommand, EngineEvent};
 
-use crate::steps::StepRecord;
+use crate::steps::{PolicyReport, StepRecord};
 
 #[cfg(target_os = "linux")]
 mod pipewire;
@@ -86,8 +86,12 @@ pub struct EngineHandle {
     /// Snapshots and meter frames. Reports a disconnect once the engine thread
     /// has released everything and ended.
     pub evt_rx: Receiver<EngineEvent>,
-    /// The start step the engine is in (chapter 20 §1, diagnostic only).
+    /// The start step the engine is in (chapter 20 §1, diagnostic only);
+    /// on Windows also why a start failed (chapter 70 §2.1).
     pub steps: Arc<StepRecord>,
+    /// Whether per-app routing and the default-output takeover work on this
+    /// run (chapter 70 §2.8). Always both available on Linux.
+    pub policy: Arc<PolicyReport>,
 }
 
 /// Start the engine and return at once. The engine connects, follows the
