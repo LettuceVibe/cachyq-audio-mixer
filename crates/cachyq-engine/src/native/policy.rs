@@ -29,10 +29,22 @@ impl Policy {
     /// `CACHYQ_NO_POLICY=1`: both are reported unavailable.
     pub fn detect(&mut self, no_policy: bool) {
         let build = self.port.windows_build();
-        self.report.set_routing(Availability::Unavailable);
-        log::info!("policy: per-app routing unavailable on Windows build {build} (no cleared source; moves are remembered, not made)");
-        let found = if no_policy {
+        if no_policy {
             log::info!("policy: CACHYQ_NO_POLICY is set");
+        }
+        let routing = !no_policy
+            && panic::catch_unwind(AssertUnwindSafe(|| self.port.routing_available())).unwrap_or_else(|_| {
+                log::error!("policy: detecting per-app routing faulted");
+                false
+            });
+        if routing {
+            self.report.set_routing(Availability::Available);
+            log::info!("policy: per-app routing available on Windows build {build}");
+        } else {
+            self.report.set_routing(Availability::Unavailable);
+            log::info!("policy: per-app routing unavailable on Windows build {build} (moves are remembered and held, not made)");
+        }
+        let found = if no_policy {
             false
         } else {
             match panic::catch_unwind(AssertUnwindSafe(|| self.port.detect())) {
@@ -50,6 +62,10 @@ impl Policy {
             self.report.set_takeover(Availability::Unavailable);
             log::warn!("policy: takeover unavailable on Windows build {build}");
         }
+    }
+
+    pub fn routing_available(&self) -> bool {
+        self.report.routing() == Availability::Available
     }
 
     pub fn takeover_available(&self) -> bool {

@@ -33,7 +33,7 @@ use crate::meter::{app_entries, to_dbfs, FrameCounter, StreamLevels, FLOOR_DB};
 use crate::mixer::{starter_layout, Devices, Mixer, Outcome, Save, Shape};
 use crate::names::{bus_nodes, hold_sink, strip_nodes};
 use crate::params::volume_gain;
-use crate::persist::{name_taken, next_default_name, valid_profile_name, Config, Profile, Store};
+use crate::persist::{name_taken, next_default_name, valid_profile_name, Config, HeldRoutes, Profile, Store};
 use crate::placement;
 use crate::program::program_binary;
 use crate::rack::prune;
@@ -223,6 +223,8 @@ struct Control {
     take_default_output: bool,
     mini_mode: bool,
     app_routes: AppRoutes,
+    /// The open profile's held keys (chapter 70 §2.6).
+    held: HeldRoutes,
     last_saved: Option<Profile>,
     dirty: bool,
 
@@ -293,6 +295,7 @@ impl Control {
             take_default_output: false,
             mini_mode: false,
             app_routes: AppRoutes::new(),
+            held: HeldRoutes::new(),
             last_saved: None,
             dirty: false,
             devices_sent: Vec::new(),
@@ -964,6 +967,9 @@ impl Control {
 
     fn initial_build(&mut self) {
         let start = self.store.startup_profile();
+        // A restored profile was written back from the backup first, so its
+        // held keys are read from the file either way.
+        self.held = if start.profile.is_some() { self.store.load_held(&start.name) } else { HeldRoutes::new() };
         let devices = self.devices();
         let (layout, routes, mini) = match start.profile {
             Some(p) => (
@@ -980,6 +986,12 @@ impl Control {
         self.app_routes = routes;
         self.mini_mode = mini;
         let migration = self.store.migrate_legacy_routes(&self.profile_name, &mut self.app_routes);
+        // Where routing works, held choices take effect from this start: the
+        // keys are cleared before the first build, which saves the profile.
+        if self.policy.routing_available() && !self.held.is_empty() {
+            log::info!("per-app routing is available: {} held choices released", self.held.len());
+            self.held.clear();
+        }
         self.install_layout(layout);
         self.build(&BTreeSet::new());
         if migration.found {
@@ -1206,6 +1218,11 @@ impl Control {
             if self.pending_moves.contains_key(&r.id) || now.duration_since(r.first_seen) < self.timing.young {
                 continue;
             }
+            // A held program is left out entirely, so where Windows really
+            // plays it changes neither the choice nor its absence.
+            if r.program.as_ref().is_some_and(|p| self.held.contains(&apps::route_key(kind_of(r.info.flow), p))) {
+                continue;
+            }
             let target = self.target_of(r);
             // A playback session off the strips would be moved on Linux and
             // not learned from; here it is not moved, and still not learned
@@ -1386,7 +1403,7 @@ impl Control {
         }
         self.learn();
         let p = self.profile();
-        match self.store.save_profile(&self.profile_name, &p) {
+        match self.store.save_profile_held(&self.profile_name, &p, &self.held) {
             Ok(()) => {
                 self.dirty = false;
                 self.last_saved = Some(p);
@@ -1649,6 +1666,11 @@ impl Control {
     /// §12.4, §12.8). The sessions count as young again.
     fn assign_app(&mut self, app: &str, kind: StreamKind, target: Option<String>) {
         let key = apps::route_key(kind, app);
+        // Nothing can move the program now, so the choice is held until a
+        // start where routing works; held with no entry means "none".
+        if !self.policy.routing_available() {
+            self.held.insert(key.clone());
+        }
         match &target {
             Some(t) => {
                 self.app_routes.insert(key, t.clone());
@@ -1692,6 +1714,7 @@ impl Control {
     }
 
     fn open(&mut self, name: &str, p: Profile) {
+        self.held = self.store.load_held(name);
         self.profile_name = name.to_owned();
         self.app_routes = p.app_routes;
         self.mini_mode = p.mini_mode;
@@ -1736,6 +1759,7 @@ impl Control {
         self.save_now();
         self.profile_name = name;
         self.app_routes = AppRoutes::new();
+        self.held.clear();
         self.mini_mode = mini;
         self.start_change(Layout { strips, buses, order: RackOrder::default(), take_default_output: false }, false);
     }
@@ -1775,6 +1799,7 @@ impl Control {
                 let (strips, buses) = starter_layout(Shape::Full, &devices);
                 self.profile_name = fresh;
                 self.app_routes = AppRoutes::new();
+                self.held.clear();
                 self.mini_mode = false;
                 self.start_change(Layout { strips, buses, order: RackOrder::default(), take_default_output: false }, false);
             }
@@ -1813,7 +1838,7 @@ impl Control {
         if self.built && !self.parking() {
             self.save_now();
             if let Some(p) = &self.last_saved {
-                if let Err(e) = self.store.write_backup(&self.profile_name, p) {
+                if let Err(e) = self.store.write_backup_held(&self.profile_name, p, &self.held) {
                     log::error!("writing the backup copy failed: {e}");
                 }
             }

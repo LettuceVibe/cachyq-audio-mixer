@@ -141,6 +141,7 @@ struct World {
     own_pid: u32,
     // ---- policy ----
     policy: Option<PolicyScript>,
+    routing: bool,
     policy_calls: usize,
     default_writes: Vec<(String, Role)>,
     build: u32,
@@ -391,6 +392,12 @@ impl FakeSystem {
 
     pub fn script_policy(&self, p: PolicyScript) {
         self.w().policy = Some(p);
+    }
+
+    /// Whether the fake reports per-app routing available at detection
+    /// (never, by default, as in the first Windows release).
+    pub fn set_routing_available(&self, on: bool) {
+        self.w().routing = on;
     }
 
     /// Every default-endpoint write that went through, in order.
@@ -670,6 +677,10 @@ impl SessionSource for FakeSessions {
 struct FakePolicy(FakeSystem);
 
 impl PolicyPort for FakePolicy {
+    fn routing_available(&mut self) -> bool {
+        self.0.w().routing
+    }
+
     fn windows_build(&self) -> u32 {
         self.0.w().build
     }

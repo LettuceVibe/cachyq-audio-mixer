@@ -19,7 +19,7 @@ use cachyq_engine::mixer::{starter_layout, Devices, Shape};
 use cachyq_engine::native::fake::{DriverCall, FakeSystem, PolicyScript};
 use cachyq_engine::native::seams::{AudioChange, Flow, OpenError, Role, Session};
 use cachyq_engine::native::{spawn_with, Timing};
-use cachyq_engine::persist::{Profile, Store};
+use cachyq_engine::persist::{HeldRoutes, Profile, Store};
 use cachyq_engine::steps::{Availability, NoticeLatch, StartFailure, StartStep};
 use cachyq_protocol::{AppState, EngineCommand, EngineEvent, RackOrder, StreamKind, StripKind, Target};
 use cachyq_vad_contract::EndpointKind;
@@ -182,6 +182,22 @@ fn devices_now() -> Devices {
         sources: vec![MIC.into()],
         default_sink: Some(SPEAKERS.into()),
         default_source: Some(MIC.into()),
+    }
+}
+
+/// Polls the saved profile until its memory and held keys satisfy `f`.
+fn poll_saved(dir: &Path, name: &str, what: &str, f: impl Fn(&AppRoutes, &HeldRoutes) -> bool) -> (AppRoutes, HeldRoutes) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    loop {
+        let store = Store::at(dir);
+        if let Ok(p) = store.load_profile(name) {
+            let held = store.load_held(name);
+            if f(&p.app_routes, &held) {
+                return (p.app_routes, held);
+            }
+        }
+        assert!(Instant::now() < deadline, "the saved profile never showed {what}");
+        std::thread::sleep(Duration::from_millis(25));
     }
 }
 
@@ -614,6 +630,7 @@ fn win13_no_policy_accepts_every_command_and_moves_nothing() {
     shutdown(h);
     let p = Store::at(&dir).load_profile("Default").unwrap();
     assert_eq!(p.app_routes.get("Output/Audio:bin:brave").map(String::as_str), Some("cachyq.strip.2"), "assign wrote its entry");
+    assert!(Store::at(&dir).load_held("Default").contains("Output/Audio:bin:brave"), "and held its key");
 }
 
 #[test]
@@ -714,17 +731,53 @@ fn win23_learning_keeps_one_place_per_program_without_moving_anything() {
     assert_eq!(learnt.get("Output/Audio:bin:player").map(String::as_str), Some("cachyq.strip.1"), "an off-strip session teaches nothing");
     assert!(!learnt.contains_key("Input/Audio:bin:rec"), "the user moved the recorder: dropped");
 
+    const BRAVE: &str = "Output/Audio:bin:brave";
     let brave = st_stream(&st, 500);
+    let unmoved = |sys: &FakeSystem| {
+        let now: BTreeMap<u64, String> = sys.sessions_now().into_iter().map(|s| (s.token, s.endpoint)).collect();
+        assert_eq!(now[&40], ep("cachyq.strip.2"));
+        assert_eq!(now[&41], SPEAKERS);
+        assert_eq!(now[&42], MIC);
+    };
+    // Without the hold, learning would put brave back on strip 2 once the
+    // session is no longer young (and save it): this waits past that and two
+    // more ticks.
+    let settle = || std::thread::sleep(quick().young + 2 * quick().slow + Duration::from_millis(100));
+
     h.cmd_tx.send(EngineCommand::MoveStream { stream: brave, target: "cachyq.strip.1".into() }).unwrap();
-    poll_routes(&dir, "Default", "the move", |r| r.get("Output/Audio:bin:brave").map(String::as_str) == Some("cachyq.strip.1"));
+    poll_saved(&dir, "Default", "the move held", |r, held| {
+        r.get(BRAVE).map(String::as_str) == Some("cachyq.strip.1") && held.contains(BRAVE)
+    });
+    settle();
+    let (r, held) = poll_saved(&dir, "Default", "the move after two ticks", |_, _| true);
+    assert_eq!(r.get(BRAVE).map(String::as_str), Some("cachyq.strip.1"), "the hold keeps the choice");
+    assert!(held.contains(BRAVE));
+    unmoved(&sys);
+
     h.cmd_tx.send(EngineCommand::ReleaseStream { stream: brave }).unwrap();
-    poll_routes(&dir, "Default", "the release", |r| !r.contains_key("Output/Audio:bin:brave"));
-    // Nothing moved at any point.
-    let now: BTreeMap<u64, String> = sys.sessions_now().into_iter().map(|s| (s.token, s.endpoint)).collect();
-    assert_eq!(now[&40], ep("cachyq.strip.2"));
-    assert_eq!(now[&41], SPEAKERS);
-    assert_eq!(now[&42], MIC);
+    poll_saved(&dir, "Default", "the release", |r, held| !r.contains_key(BRAVE) && held.contains(BRAVE));
+    settle();
+    let (r, held) = poll_saved(&dir, "Default", "the release after two ticks", |_, _| true);
+    assert!(!r.contains_key(BRAVE), "held as none");
+    assert_eq!(held.iter().collect::<Vec<_>>(), vec![BRAVE]);
+    unmoved(&sys);
     shutdown(h);
+
+    // The file: held_routes with the top-level keys, before [[strips]].
+    let text = std::fs::read_to_string(Store::at(&dir).profile_path("Default")).unwrap();
+    let held_at = text.find("held_routes = [\"Output/Audio:bin:brave\"]").expect("held_routes written");
+    assert!(held_at < text.find("[[strips]]").unwrap());
+    assert!(Store::at(&dir).load_held("Default").contains(BRAVE), "loads back held");
+
+    // A start where routing works releases the hold, and the save drops it.
+    sys.set_routing_available(true);
+    let h = start_with(&sys, &dir, quick(), false);
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    assert_eq!(h.policy.routing(), Availability::Available);
+    poll_saved(&dir, "Default", "nothing held", |_, held| held.is_empty());
+    shutdown(h);
+    let text = std::fs::read_to_string(Store::at(&dir).profile_path("Default")).unwrap();
+    assert!(!text.contains("held_routes"), "{text}");
 }
 
 /// The stream id of the brave session in a snapshot.

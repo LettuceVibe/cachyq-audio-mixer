@@ -222,8 +222,15 @@ pub enum PolicyError {
 }
 
 /// The undocumented interface behind the takeover. Per-app routing has no
-/// cleared source (decision 9), so it has no seam yet.
+/// cleared source (decision 9), so it has only its detection here.
 pub trait PolicyPort: Send {
+    /// Whether per-app routing is available. No source is cleared in the
+    /// first Windows release, so the real port keeps this default; the fake
+    /// can report it available, for the start where held keys are cleared
+    /// (chapter 70 §2.6, WIN-23).
+    fn routing_available(&mut self) -> bool {
+        false
+    }
     /// The running Windows build, for the detection log line.
     fn windows_build(&self) -> u32;
     /// Tries each identity the cleared crate gives, newest first; an identity
