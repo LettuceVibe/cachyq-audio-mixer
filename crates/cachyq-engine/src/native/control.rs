@@ -139,6 +139,22 @@ pub fn session_program(exe: &str) -> String {
     program_binary(stem)
 }
 
+/// The per-stream memory key of a session (chapter 70 §2.6): the session's
+/// display name, keeping its case, stands for the application name; the
+/// executable's file name, lower-cased and without `.exe`, for the node
+/// name. A display name that is an indirect resource string (it starts with
+/// `@`) counts as blank.
+pub fn session_stream_key(flow: Flow, display_name: &str, exe: &str) -> Option<String> {
+    let file = exe.rsplit(['\\', '/']).next().unwrap_or("").trim().to_lowercase();
+    let stem = file.strip_suffix(".exe").unwrap_or(&file);
+    let display = display_name.trim();
+    let display = if display.starts_with('@') { "" } else { display };
+    if display.is_empty() && stem.is_empty() {
+        return None;
+    }
+    app_routes::key(class_of(flow), display, stem)
+}
+
 fn kind_of(flow: Flow) -> StreamKind {
     match flow {
         Flow::Render => StreamKind::Playback,
@@ -700,16 +716,8 @@ impl Control {
         self.sessions.values().find(|r| r.id == id)
     }
 
-    /// The per-stream memory key of a session. Windows has no stream name;
-    /// the session's display name stands for the application name, and the
-    /// executable's name when that is empty (see spec-questions).
     fn stream_key(rec: &SessionRec) -> Option<String> {
-        let exe = rec.info.exe.rsplit(['\\', '/']).next().unwrap_or("");
-        let stem = exe.strip_suffix(".exe").or_else(|| exe.strip_suffix(".EXE")).unwrap_or(exe);
-        if rec.info.display_name.trim().is_empty() && stem.trim().is_empty() {
-            return None;
-        }
-        app_routes::key(class_of(rec.info.flow), &rec.info.display_name, stem)
+        session_stream_key(rec.info.flow, &rec.info.display_name, &rec.info.exe)
     }
 
     fn shown_name(rec: &SessionRec) -> String {

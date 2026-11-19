@@ -18,7 +18,7 @@ use cachyq_engine::engine::EngineHandle;
 use cachyq_engine::mixer::{starter_layout, Devices, Shape};
 use cachyq_engine::native::fake::{DriverCall, FakeSystem, PolicyScript};
 use cachyq_engine::native::seams::{AudioChange, Flow, OpenError, Role, Session};
-use cachyq_engine::native::{spawn_with, Timing};
+use cachyq_engine::native::{session_stream_key, spawn_with, Timing};
 use cachyq_engine::persist::{HeldRoutes, Profile, Store};
 use cachyq_engine::steps::{Availability, NoticeLatch, StartFailure, StartStep};
 use cachyq_protocol::{AppState, EngineCommand, EngineEvent, RackOrder, StreamKind, StripKind, Target};
@@ -799,4 +799,21 @@ fn the_engine_writes_only_into_the_directory_it_was_given() {
     shutdown(h);
     assert!(dir.join("profiles").join("Default.toml").is_file());
     assert!(dir.join("config.toml").is_file());
+}
+
+// ---------------------------------------------------------------------------
+// WIN-25: the per-stream key of a Windows session (chapter 70 §2.6)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn win25_the_per_stream_key_of_a_windows_session() {
+    let key = |flow, display: &str, exe: &str| session_stream_key(flow, display, exe);
+    assert_eq!(key(Flow::Render, "Spotify", "Spotify.exe").as_deref(), Some("Output/Audio:Spotify"));
+    assert_eq!(key(Flow::Render, "", "Brave.exe").as_deref(), Some("Output/Audio:brave"));
+    assert_eq!(key(Flow::Render, "", "brave.exe").as_deref(), Some("Output/Audio:brave"));
+    assert_eq!(key(Flow::Render, "@%SystemRoot%\\System32\\x.dll,-101", "Game.EXE").as_deref(), Some("Output/Audio:game"));
+    assert_eq!(key(Flow::Capture, "", "Discord.exe").as_deref(), Some("Input/Audio:discord"));
+    // A full path counts by its file name; nothing at all gives no key.
+    assert_eq!(key(Flow::Render, " ", "C:\\Apps\\Brave.exe").as_deref(), Some("Output/Audio:brave"));
+    assert_eq!(key(Flow::Render, "", ""), None);
 }

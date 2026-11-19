@@ -13,7 +13,7 @@ pub mod fake;
 pub mod policy;
 pub mod seams;
 
-pub use control::{spawn_with, Timing};
+pub use control::{session_stream_key, spawn_with, Timing};
 
 /// What the control thread's inbox carries: commands from the shell, and
 /// notifications forwarded from the threads Windows calls back on.
