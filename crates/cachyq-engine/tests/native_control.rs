@@ -817,3 +817,87 @@ fn win25_the_per_stream_key_of_a_windows_session() {
     assert_eq!(key(Flow::Render, " ", "C:\\Apps\\Brave.exe").as_deref(), Some("Output/Audio:brave"));
     assert_eq!(key(Flow::Render, "", ""), None);
 }
+
+// ---------------------------------------------------------------------------
+// WIN-24: programs parked by a whole-mixer change are held (chapter 70 §2.6)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn win24_a_program_parked_off_its_strip_is_held_until_it_is_back() {
+    const TUNES: &str = "Output/Audio:bin:tunesplayer";
+    let sys = machine();
+    let dir = scratch("native-win24");
+    // P and Q both have a strip "Music": strip 2 in P, strip 4 in Q, so the
+    // switch recreates its endpoint. The takeover is on in both.
+    let no_source = Devices { sources: vec![], default_source: None, ..devices_now() };
+    let (strips, buses) = starter_layout(Shape::Full, &no_source);
+    assert_eq!(strips[1].label, "Music");
+    let routes = |key: &str| AppRoutes::from([(TUNES.to_string(), key.to_string())]);
+    let p = Profile {
+        take_default_output: true,
+        mini_mode: false,
+        strips: strips.clone(),
+        buses: buses.clone(),
+        order: RackOrder::default(),
+        app_routes: routes("cachyq.strip.2"),
+    };
+    let mut q_strips = strips;
+    q_strips[1].id = 4;
+    let q = Profile { strips: q_strips, app_routes: routes("cachyq.strip.4"), ..p.clone() };
+    save_profile(&dir, "Q", &q);
+    save_profile(&dir, "P", &p); // the last saved opens at start-up
+
+    let h = start_with(&sys, &dir, quick(), false);
+    let st = next_state(&h, Duration::from_secs(10)).unwrap();
+    assert_eq!(st.profile_name, "P");
+    assert!(st.take_default_output);
+    sys.add_session(session(60, 600, "TunesPlayer.exe", &ep("cachyq.strip.2"), Flow::Render));
+    sys.follow_default(60);
+    std::thread::sleep(quick().young + 2 * quick().slow + Duration::from_millis(100)); // settled
+    let latch = NoticeLatch::new();
+    assert!(!h.policy.routing_notice_due(&latch), "nobody routed yet");
+
+    h.cmd_tx.send(EngineCommand::LoadProfile { name: "Q".into() }).unwrap();
+    state_where(&h, "profile Q", |s| s.profile_name == "Q" && s.strips.iter().any(|x| x.id == 4));
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while sys.live_keys().contains(&"cachyq.hold".to_string()) {
+        assert!(Instant::now() < deadline, "the hold endpoint stayed");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // Held before the hold endpoint became the default.
+    let lines = logs().lock().unwrap().clone();
+    let held_at = lines.iter().position(|l| l.contains("parking holds") && l.contains(TUNES)).expect("the key was held");
+    let default_at = lines.iter().position(|l| l.contains("parking for profile \"Q\": the hold endpoint is now the default")).expect("parked");
+    assert!(held_at < default_at, "held first");
+    // On the System strip now; the move back is dropped with one line.
+    assert_eq!(sys.sessions_now().iter().find(|s| s.token == 60).unwrap().endpoint, ep("cachyq.strip.1"));
+    let dropped = |l: &String| l.contains("pending move") && l.contains("cachyq.strip.4") && l.contains("dropped");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while logs().lock().unwrap().iter().filter(|l| dropped(l)).count() == 0 {
+        assert!(Instant::now() < deadline, "the pending move was not dropped");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(h.policy.routing_notice_due(&latch), "one routing notification");
+    assert!(!h.policy.routing_notice_due(&latch));
+
+    // Two learning ticks: Q still names Music, held.
+    std::thread::sleep(2 * quick().slow + Duration::from_millis(100));
+    let (r, _) = poll_saved(&dir, "Q", "the held key", |_, held| held.contains(TUNES));
+    assert_eq!(r.get(TUNES).map(String::as_str), Some("cachyq.strip.4"));
+    assert_eq!(logs().lock().unwrap().iter().filter(|l| dropped(l)).count(), 1, "one log line");
+
+    // Windows' own per-app setting puts it back on Music: released, and
+    // learning follows it again.
+    sys.move_session(60, &ep("cachyq.strip.4"));
+    poll_saved(&dir, "Q", "the key released", |_, held| !held.contains(TUNES));
+    sys.move_session(60, &ep("cachyq.strip.3"));
+    poll_saved(&dir, "Q", "learning following again", |r, _| r.get(TUNES).map(String::as_str) == Some("cachyq.strip.3"));
+
+    // A second switch in the same launch: no second notification.
+    sys.move_session(60, &ep("cachyq.strip.4"));
+    sys.follow_default(60);
+    h.cmd_tx.send(EngineCommand::LoadProfile { name: "P".into() }).unwrap();
+    state_where(&h, "profile P", |s| s.profile_name == "P");
+    assert!(!h.policy.routing_notice_due(&latch), "once per launch");
+    shutdown(h);
+}

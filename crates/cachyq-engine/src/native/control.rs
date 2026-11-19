@@ -891,7 +891,7 @@ impl Control {
             .collect();
         for (stream, key) in ready {
             self.pending_moves.remove(&stream);
-            log::debug!("session {stream} would return to {key}; per-app routing is unavailable, so it is not moved");
+            log::info!("pending move of session {stream} to {key} dropped: per-app routing is unavailable");
         }
     }
 
@@ -1096,6 +1096,7 @@ impl Control {
             self.rebuild(layout, keep_nothing, Vec::new());
             return;
         }
+        self.hold_parked(&leaving);
         let hold = hold_sink();
         if !self.create_endpoint(&hold, EndpointKind::Render, &format!("{APP_NAME} (switching profile)")) {
             self.rebuild(layout, keep_nothing, Vec::new());
@@ -1103,6 +1104,39 @@ impl Control {
         }
         self.change = Some(Change { layout, keep_nothing, parked, state: ChangeState::WaitingForHold, clock: Instant::now() });
         self.next_change_poll = Instant::now() + self.timing.change_poll;
+    }
+
+    /// Before parking, the app-level key of every program with a settled
+    /// session on an endpoint the change removes is held, in each direction
+    /// it has sessions in, so that learning does not forget where it belongs
+    /// once it ends on the new default (chapter 70 §2.6). The first such
+    /// parking of a launch is told as a routing command is.
+    fn hold_parked(&mut self, leaving: &[String]) {
+        if self.policy.routing_available() {
+            return;
+        }
+        let now = Instant::now();
+        let programs: BTreeSet<String> = self
+            .sessions
+            .values()
+            .filter(|r| now.duration_since(r.first_seen) >= self.timing.young && leaving.contains(&self.target_of(r)))
+            .filter_map(|r| r.program.clone())
+            .collect();
+        let mut held = Vec::new();
+        for r in self.sessions.values() {
+            if let Some(p) = r.program.as_ref().filter(|p| programs.contains(*p)) {
+                let key = apps::route_key(kind_of(r.info.flow), p);
+                if self.held.insert(key.clone()) {
+                    held.push(key);
+                }
+            }
+        }
+        for key in &held {
+            log::info!("parking holds {key}: its program is on an endpoint the change removes and cannot be moved back");
+        }
+        if !programs.is_empty() {
+            self.policy.routing_asked();
+        }
     }
 
     fn parking(&self) -> bool {
@@ -1125,6 +1159,7 @@ impl Control {
                     for r in Role::ALL {
                         self.policy.set_default(&id, r);
                     }
+                    log::info!("parking for profile {:?}: the hold endpoint is now the default", self.profile_name);
                     if let Some(c) = &mut self.change {
                         c.state = ChangeState::Moving;
                     }
@@ -1219,7 +1254,7 @@ impl Control {
             .collect();
         let is_available = |n: &str| available.iter().any(|a| a == n);
         let now = Instant::now();
-        let mut changed = false;
+        let mut changed = self.release_held(&is_available);
         let mut verdicts: BTreeMap<String, Vec<(u32, Option<String>)>> = BTreeMap::new();
         let mut per_stream: Vec<(String, String)> = Vec::new();
         for r in self.sessions.values() {
@@ -1265,6 +1300,37 @@ impl Control {
         if changed {
             self.dirty = true;
         }
+    }
+
+    /// While routing is unavailable a held key is released only when every
+    /// settled session of the program in that direction is where it belongs,
+    /// because Windows or the user put it there. A key held as none (no
+    /// app-level entry) is never released this way (chapter 70 §2.6).
+    fn release_held(&mut self, is_available: &dyn Fn(&str) -> bool) -> bool {
+        if self.held.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        let mut released = Vec::new();
+        for key in &self.held {
+            if !self.app_routes.contains_key(key) {
+                continue;
+            }
+            let settled: Vec<&SessionRec> = self
+                .sessions
+                .values()
+                .filter(|r| now.duration_since(r.first_seen) >= self.timing.young)
+                .filter(|r| r.program.as_ref().is_some_and(|p| apps::route_key(kind_of(r.info.flow), p) == *key))
+                .collect();
+            if !settled.is_empty() && settled.iter().all(|r| self.home_of(r, is_available) == Some(self.target_of(r))) {
+                released.push(key.clone());
+            }
+        }
+        for key in &released {
+            self.held.remove(key);
+            log::info!("{key} released: its program is back where it belongs");
+        }
+        !released.is_empty()
     }
 
     // =======================================================================

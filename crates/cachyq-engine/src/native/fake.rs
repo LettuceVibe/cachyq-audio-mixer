@@ -138,6 +138,8 @@ struct World {
     volumes: BTreeMap<u64, f32>,
     volume_writes: Vec<(u64, f32)>,
     peaks: BTreeMap<u64, [f32; 2]>,
+    /// Sessions that follow the default render device (console role).
+    followers: BTreeSet<u64>,
     own_pid: u32,
     // ---- policy ----
     policy: Option<PolicyScript>,
@@ -364,11 +366,21 @@ impl FakeSystem {
     }
 
     /// Moves a session to another endpoint, as Windows does when the
-    /// program's device changes.
+    /// program's device changes (its own per-app setting, say). The session
+    /// stops following the default.
     pub fn move_session(&self, token: u64, endpoint: &str) {
-        if let Some(s) = self.w().sessions.iter_mut().find(|s| s.token == token) {
+        let mut w = self.w();
+        w.followers.remove(&token);
+        if let Some(s) = w.sessions.iter_mut().find(|s| s.token == token) {
             s.endpoint = endpoint.into();
         }
+    }
+
+    /// From now on the session moves whenever the console render default is
+    /// changed through the policy port, as a program on the default device
+    /// does.
+    pub fn follow_default(&self, token: u64) {
+        self.w().followers.insert(token);
     }
 
     pub fn sessions_now(&self) -> Vec<Session> {
@@ -705,6 +717,12 @@ impl PolicyPort for FakePolicy {
         }
         w.default_writes.push((endpoint_id.to_owned(), role));
         w.defaults.insert((Flow::Render, role), endpoint_id.to_owned());
+        if role == Role::Console {
+            let World { sessions, followers, .. } = &mut *w;
+            for s in sessions.iter_mut().filter(|s| followers.contains(&s.token)) {
+                s.endpoint = endpoint_id.to_owned();
+            }
+        }
         let notify = w.notify.clone();
         drop(w);
         if let Some(n) = notify {
