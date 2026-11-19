@@ -5,7 +5,7 @@
 //! they work on `config_dir()`. Everything else goes through `Store`, which is
 //! given its directory, so tests can point it at a scratch directory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::io::Write as _;
@@ -41,6 +41,13 @@ pub struct Profile {
     pub order: RackOrder,
     pub app_routes: AppRoutes,
 }
+
+/// The held keys of a profile (`held_routes`, chapter 30 §5.4; chapter 70
+/// §2.6): app-level keys of the app-route memory held while per-app routing
+/// is unavailable. Only the native engine reads or writes them; the Linux
+/// engine ignores the key on load and never writes it, so they stay outside
+/// [`Profile`].
+pub type HeldRoutes = BTreeSet<String>;
 
 /// The configuration file's content.
 #[derive(Debug, Clone, PartialEq)]
@@ -342,11 +349,31 @@ impl Store {
 
     /// Writes the profile file only.
     fn write_profile_file(&self, name: &str, profile: &Profile) -> std::io::Result<()> {
+        self.write_profile_text(name, &profile_to_toml(profile))
+    }
+
+    fn write_profile_text(&self, name: &str, text: &str) -> std::io::Result<()> {
         if !valid_profile_name(name) {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a valid profile name"));
         }
         fs::create_dir_all(self.profiles_dir())?;
-        write_atomic(&self.profile_path(name), profile_to_toml(profile).as_bytes())
+        write_atomic(&self.profile_path(name), text.as_bytes())
+    }
+
+    /// As [`Store::save_profile`], with the profile's held keys (the native
+    /// engine).
+    pub fn save_profile_held(&self, name: &str, profile: &Profile, held: &HeldRoutes) -> std::io::Result<()> {
+        self.write_profile_text(name, &profile_to_toml_held(profile, held))?;
+        self.save_config(&Config { last_profile: name.to_owned() })
+    }
+
+    /// The held keys saved in profile `name`. A file that cannot be read
+    /// holds nothing here: reading the profile itself reports why.
+    pub fn load_held(&self, name: &str) -> HeldRoutes {
+        if !valid_profile_name(name) {
+            return HeldRoutes::new();
+        }
+        fs::read_to_string(self.profile_path(name)).ok().and_then(|t| held_from_toml(&t).ok()).unwrap_or_default()
     }
 
     pub fn load_config(&self) -> Config {
@@ -447,8 +474,13 @@ impl Store {
 
     /// Writes `profile-backup.toml` for the profile just saved.
     pub fn write_backup(&self, name: &str, profile: &Profile) -> std::io::Result<()> {
+        self.write_backup_held(name, profile, &HeldRoutes::new())
+    }
+
+    /// As [`Store::write_backup`], with the profile's held keys.
+    pub fn write_backup_held(&self, name: &str, profile: &Profile, held: &HeldRoutes) -> std::io::Result<()> {
         fs::create_dir_all(&self.dir)?;
-        let text = backup_text(name, profile);
+        let text = format!("backup_of = {}\n{}", toml_string(name), profile_to_toml_held(profile, held));
         write_atomic(&self.backup_path(), text.as_bytes())
     }
 
@@ -585,10 +617,20 @@ fn list<T>(items: &[T], f: impl Fn(&T) -> String) -> String {
 /// The profile as written to its file (chapter 30 §5.4). The rack order is
 /// pruned against the profile's own strips and buses first.
 pub fn profile_to_toml(profile: &Profile) -> String {
+    profile_to_toml_held(profile, &HeldRoutes::new())
+}
+
+/// The profile file with its held keys: `held_routes` is written with the
+/// other top-level keys, sorted, and omitted when empty (chapter 30 §5.4).
+pub fn profile_to_toml_held(profile: &Profile, held: &HeldRoutes) -> String {
     let mut s = String::new();
     let w = &mut s;
     let _ = writeln!(w, "take_default_output = {}", profile.take_default_output);
     let _ = writeln!(w, "mini_mode = {}", profile.mini_mode);
+    if !held.is_empty() {
+        let keys: Vec<&String> = held.iter().collect();
+        let _ = writeln!(w, "held_routes = {}", list(&keys, |k| toml_string(k)));
+    }
 
     for st in &profile.strips {
         let _ = writeln!(w, "\n[[strips]]");
@@ -907,6 +949,18 @@ fn parse_order(t: &Table) -> Res<RackOrder> {
         folded_strips: strips("foldedStrips")?,
         folded_buses: buses("foldedBuses")?,
     })
+}
+
+/// The `held_routes` of a profile file; absent means nothing held. A value
+/// that is not a list of strings is an error, as any wrong type is.
+pub fn held_from_toml(text: &str) -> Result<HeldRoutes, String> {
+    let t: Table = text.parse().map_err(|e: toml::de::Error| e.message().to_owned())?;
+    let Some(v) = t.get("held_routes") else { return Ok(HeldRoutes::new()) };
+    v.as_array()
+        .ok_or("held_routes is not a list")?
+        .iter()
+        .map(|k| k.as_str().map(str::to_owned).ok_or_else(|| format!("held_routes holds a non-string: {k}")))
+        .collect()
 }
 
 fn parse_profile(text: &str) -> Res<Profile> {
