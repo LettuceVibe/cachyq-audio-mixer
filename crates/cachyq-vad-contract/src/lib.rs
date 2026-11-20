@@ -326,7 +326,22 @@ pub struct ControlBlock {
     pub free_runs: AtomicU64,
     pub missed_periods: AtomicU64,
     pub streams_opened: AtomicU64,
+    /// Which packet is the engine's in which period. During period `n`
+    /// (from boundary `n` to boundary `n + 1`) the engine's packet is number
+    /// `(n - packet0_period) mod packet_count`: on a render endpoint the one
+    /// it reads, on a capture endpoint the one it writes. The driver writes
+    /// this before it turns `running` on. (Draft addition by the audio
+    /// thread's author, W3: the engine cannot know which of a stream's
+    /// packets came first.)
+    pub packet0_period: AtomicU64,
 }
+
+/// The period, in copying mode, whose ring slot the engine reads from a
+/// render endpoint during period `n`: slot `(n - RENDER_RING_LAG) mod
+/// RING_PERIODS`. The driver copied it in at boundary `n - 1`. A capture
+/// endpoint's engine writes slot `n mod RING_PERIODS` during period `n`.
+/// (Draft, W3.)
+pub const RENDER_RING_LAG: u64 = 2;
 
 /// Where the parts of an endpoint's block sit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -370,6 +385,14 @@ impl BlockLayout {
     pub const fn packet(&self, i: usize) -> usize {
         self.packets + i * self.packet_bytes
     }
+
+    /// The offset of ring slot `i` (0 … 7), in copying mode.
+    pub const fn ring_slot(&self, i: usize) -> Option<usize> {
+        match self.ring {
+            Some(at) => Some(at + i * self.packet_bytes),
+            None => None,
+        }
+    }
 }
 
 // Sizes the C side must match. A change here is a contract change.
@@ -385,7 +408,7 @@ const _: () = {
     assert!(size_of::<RemoveAllOut>() == 4);
     assert!(size_of::<Counters>() == 24);
     assert!(size_of::<StatusOut>() == 32);
-    assert!(size_of::<ControlBlock>() == 80);
+    assert!(size_of::<ControlBlock>() == 88);
     assert!(size_of::<ControlBlock>() <= PAGE);
     assert!(offset_of!(ControlBlock, running) == 40);
     assert!(offset_of!(ControlBlock, free_runs) == 56);
