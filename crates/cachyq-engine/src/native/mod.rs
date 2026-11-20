@@ -11,6 +11,7 @@ pub mod audio;
 pub mod control;
 pub mod fake;
 pub mod policy;
+pub mod rt;
 pub mod seams;
 
 pub use control::{session_stream_key, spawn_with, Timing};
