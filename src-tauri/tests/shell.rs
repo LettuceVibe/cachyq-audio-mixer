@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use cachyq_protocol::{AppState, EngineCommand, EngineEvent, MeterFrame, UiPrefs};
 use cachyq_shell::exit::{leave, wait_for_end, EXIT_WAIT_CAP};
+#[cfg(target_os = "linux")]
 use cachyq_shell::nvidia::env_overrides;
 use cachyq_shell::prefs::{self, PrefsFile};
 use cachyq_shell::pump::{run_pump, Emitter};
@@ -271,6 +272,8 @@ fn fake_root(name: &str) -> PathBuf {
     dir
 }
 
+// The NVIDIA settings are Linux's (chapter 70 §3: 7.11 does not apply).
+#[cfg(target_os = "linux")]
 #[test]
 fn s08_nvidia_webkit_settings() {
     let unset = |_: &str| None;

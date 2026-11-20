@@ -87,6 +87,30 @@ impl Holder {
     }
 }
 
+/// Leaving maximise on Windows (chapter 70 §3.5): the window's maximised
+/// state is read from Tauri's window events, and a change from on to off
+/// restores the default size. Nothing is tiled and no margin is set there, so
+/// this is the part of the holder above that item 2 of chapter 30 §7.18 needs,
+/// by itself.
+#[derive(Debug, Default)]
+pub struct MaximiseWatch {
+    maximized: bool,
+}
+
+impl MaximiseWatch {
+    pub const fn new() -> Self {
+        MaximiseWatch { maximized: false }
+    }
+
+    /// The window now reports `maximized`. Answers the size to restore when
+    /// it has just left maximise: exactly one per transition.
+    pub fn on_state(&mut self, maximized: bool) -> Option<(i32, i32)> {
+        let left = self.maximized && !maximized;
+        self.maximized = maximized;
+        left.then_some(DEFAULT_SIZE)
+    }
+}
+
 /// The two configure events a re-apply of the margins causes (chapter 30
 /// §7.18 item 1): GTK resets the shadow width to 0 on every allocation of
 /// an undecorated window, and GDK on Wayland keeps the geometry by
@@ -128,6 +152,19 @@ impl ConfigureFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leaving_maximise_restores_the_default_size_once() {
+        let mut w = MaximiseWatch::new();
+        assert_eq!(w.on_state(false), None);
+        assert_eq!(w.on_state(true), None);
+        assert_eq!(w.on_state(true), None);
+        assert_eq!(w.on_state(false), Some((808, 428)));
+        assert_eq!(w.on_state(false), None);
+        // Again, later.
+        assert_eq!(w.on_state(true), None);
+        assert_eq!(w.on_state(false), Some((808, 428)));
+    }
 
     fn t(top: bool, right: bool, bottom: bool, left: bool) -> Tiled {
         Tiled { top, right, bottom, left }

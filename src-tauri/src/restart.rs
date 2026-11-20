@@ -72,8 +72,19 @@ pub fn reexec(program: &std::path::Path, args: &[OsString], env: &[(OsString, Os
     }
     #[cfg(not(unix))]
     {
-        let _ = (program, args, env);
-        io::Error::new(io::ErrorKind::Unsupported, "re-execution is only supported on Unix")
+        // Windows cannot replace a running process's image (chapter 70
+        // §3.6): start the new process, then end this one at once, without
+        // the exit path's save. Ending it closes the stuck engine's driver
+        // handle, which removes its endpoints.
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        match cmd.spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(e) => e,
+        }
     }
 }
 
@@ -81,6 +92,13 @@ pub fn reexec(program: &std::path::Path, args: &[OsString], env: &[(OsString, Os
 /// `.SingleInstance` appended (chapter 30 §7.8).
 pub fn claim_name() -> String {
     format!("{APP_ID}.SingleInstance")
+}
+
+/// The single-instance plugin's named mutex on Windows: the application
+/// identifier with `-sim` appended, as the plugin's published source builds
+/// it without its `semver` feature (chapter 70 §3.3).
+pub fn claim_mutex_name() -> String {
+    format!("{APP_ID}-sim")
 }
 
 /// Waits until `owned` says the claim is free, checking every
@@ -125,7 +143,27 @@ pub fn claim_owned() -> bool {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+/// Whether the claim's named mutex exists now. The claim goes with the
+/// process that made it, so this is false once the replaced process is gone.
+#[cfg(windows)]
+pub fn claim_owned() -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+
+    // SAFETY: the handle is closed at once; only its existence is asked for.
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE.0, false, &HSTRING::from(claim_mutex_name())) {
+            Ok(handle) => {
+                let _ = CloseHandle(handle);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn claim_owned() -> bool {
     false
 }
@@ -138,6 +176,7 @@ mod tests {
     fn the_marker_and_claim_names() {
         assert_eq!(marker_name(), "CACHYQ_RESTARTED");
         assert_eq!(claim_name(), "io.github.LettuceVibe.CachyQ.SingleInstance");
+        assert_eq!(claim_mutex_name(), "io.github.LettuceVibe.CachyQ-sim");
         assert!(is_marked(Some(OsStr::new("1"))));
         assert!(!is_marked(Some(OsStr::new("0"))));
         assert!(!is_marked(None));

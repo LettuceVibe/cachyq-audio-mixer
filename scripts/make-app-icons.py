@@ -10,7 +10,8 @@ own pink; never modified) and writes
                                  (src-tauri/src/app_icon.rs)
   src-tauri/icons/NxN.png        the installed icons (tauri.conf.json, the
   src-tauri/icons/icon.png       Flatpak manifest), in the stock MAIN APP
-                                 colour (512 px)
+                                 colour (512 px); icon.ico is the Windows
+                                 executable's icon, the same artwork
 
 The neon follows the MAIN APP colour by the pack's own rule. The artwork's
 channels are three exposures of one light: red is the whole glow, blue its
@@ -38,8 +39,8 @@ BASE = os.path.join(ICONS, "palm", "palm-neon-base.png")
 
 #: The stock MAIN APP colour (mainColor.ts MAIN_DEFAULT, app_icon.rs MAIN_DEFAULT).
 STOCK = "#3B3D3C"
-#: The pink sources the shell keeps.
-SOURCES = [16, 24, 32, 48, 64, 128, 256]
+#: The pink sources the shell keeps (20 px is the Windows tray's 125 % size).
+SOURCES = [16, 20, 24, 32, 48, 64, 128, 256]
 #: The installed icons, as NxN.png; icon.png is 512.
 INSTALLED = [16, 24, 32, 48, 64, 128, 256]
 #: Blue's strength next to red in the artwork's own pink #FF008C.
@@ -107,6 +108,11 @@ def main():
     for n in INSTALLED:
         recolour(sized[n], STOCK).save(os.path.join(ICONS, f"{n}x{n}.png"))
     recolour(sized[512], STOCK).save(os.path.join(ICONS, "icon.png"))
+    # The Windows build embeds an .ico in the executable (tauri-build needs
+    # it): the stock-colour icons at each size, 256 px last.
+    ico_sizes = [16, 24, 32, 48, 64, 128, 256]
+    frames = [recolour(sized[n], STOCK) for n in ico_sizes]
+    frames[-1].save(os.path.join(ICONS, "icon.ico"), format="ICO", sizes=[(n, n) for n in ico_sizes], append_images=frames[:-1])
     print(f"palm sources {SOURCES} and installed icons {INSTALLED} + 512 in {STOCK}", file=sys.stderr)
 
 

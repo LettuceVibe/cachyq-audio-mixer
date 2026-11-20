@@ -29,8 +29,9 @@ pub const MAIN_DEFAULT: &str = "#3B3D3C";
 const KNOT: f64 = 140.0 / 255.0;
 
 /// The artwork in its own pink at each size the shell hands over.
-const SOURCES: [(u32, &[u8]); 7] = [
+const SOURCES: [(u32, &[u8]); 8] = [
     (16, include_bytes!("../icons/palm/16x16.png")),
+    (20, include_bytes!("../icons/palm/20x20.png")),
     (24, include_bytes!("../icons/palm/24x24.png")),
     (32, include_bytes!("../icons/palm/32x32.png")),
     (48, include_bytes!("../icons/palm/48x48.png")),
@@ -38,8 +39,24 @@ const SOURCES: [(u32, &[u8]); 7] = [
     (128, include_bytes!("../icons/palm/128x128.png")),
     (256, include_bytes!("../icons/palm/256x256.png")),
 ];
-/// The sizes the tray item offers its host, which picks one.
-const TRAY_SIZES: [u32; 5] = [16, 24, 32, 48, 64];
+/// The sizes the Linux tray item offers its host, which picks one.
+pub const LINUX_TRAY_SIZES: [u32; 5] = [16, 24, 32, 48, 64];
+/// The Windows notification area's sizes at 100, 125, 150, 200 and 300 %
+/// scaling (chapter 70 §3.1).
+pub const WINDOWS_TRAY_SIZES: [u32; 5] = [16, 20, 24, 32, 48];
+/// The sizes this platform's tray item uses.
+pub const TRAY_SIZES: [u32; 5] = if cfg!(windows) { WINDOWS_TRAY_SIZES } else { LINUX_TRAY_SIZES };
+/// The tray size that fits a notification area whose small-icon metric is
+/// `metric` px: the offered size equal to it, else the nearest one (a metric
+/// between two sizes takes the larger, which the system scales down).
+pub fn pick_tray_size(metric: i32, sizes: &[u32]) -> Option<u32> {
+    let want = u32::try_from(metric).ok().filter(|m| *m > 0)?;
+    sizes
+        .iter()
+        .copied()
+        .min_by_key(|s| (s.abs_diff(want), u32::MAX - *s))
+}
+
 /// The window's icon.
 const WINDOW_SIZE: u32 = 256;
 
@@ -246,6 +263,29 @@ mod tests {
         let mut out = px;
         recolour(&mut out, &neon_matrix(colour));
         out
+    }
+
+    /// The Windows tray offers one picture per scaling step and the system's
+    /// small-icon metric picks it (16, 20, 24, 32, 48 at 100 to 300 %).
+    #[test]
+    fn the_windows_tray_size_follows_the_icon_metric() {
+        for (metric, want) in [(16, 16), (20, 20), (24, 24), (32, 32), (48, 48)] {
+            assert_eq!(pick_tray_size(metric, &WINDOWS_TRAY_SIZES), Some(want), "metric {metric}");
+        }
+        // Between two steps the nearer one; a tie takes the larger.
+        assert_eq!(pick_tray_size(22, &WINDOWS_TRAY_SIZES), Some(24));
+        assert_eq!(pick_tray_size(18, &WINDOWS_TRAY_SIZES), Some(20));
+        assert_eq!(pick_tray_size(64, &WINDOWS_TRAY_SIZES), Some(48));
+        assert_eq!(pick_tray_size(0, &WINDOWS_TRAY_SIZES), None);
+        assert_eq!(pick_tray_size(-3, &WINDOWS_TRAY_SIZES), None);
+    }
+
+    /// Every size either tray offers has a source (the Windows 20 px one is new).
+    #[test]
+    fn every_tray_size_has_a_source() {
+        for size in LINUX_TRAY_SIZES.iter().chain(WINDOWS_TRAY_SIZES.iter()) {
+            assert!(sources().iter().any(|p| p.size == *size), "{size} px");
+        }
     }
 
     /// S-19 (a): the artwork's own pink changes nothing, every byte.

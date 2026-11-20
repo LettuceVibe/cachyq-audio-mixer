@@ -11,12 +11,21 @@ pub mod autostart;
 pub mod edge_band;
 pub mod edge_resize;
 pub mod exit;
+#[cfg(target_os = "linux")]
 pub mod global_keys;
+#[cfg(not(target_os = "linux"))]
+#[path = "global_keys_none.rs"]
+pub mod global_keys;
+pub mod log_file;
 pub mod move_handle;
+#[cfg(target_os = "linux")]
 pub mod nvidia;
+pub mod notices;
 pub mod prefs;
 pub mod pump;
 pub mod restart;
+pub mod run_key;
+pub mod session_events;
 pub mod state_cell;
 pub mod supervisor;
 pub mod tiled;
@@ -26,8 +35,15 @@ pub mod window_policy;
 
 mod app;
 mod commands;
+#[cfg(target_os = "linux")]
 mod tray;
+#[cfg(windows)]
+#[path = "tray_win.rs"]
+mod tray;
+#[cfg(windows)]
+mod win;
 
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::sync::Arc;
 
@@ -49,22 +65,18 @@ pub const MAIN_WINDOW: &str = "main";
 
 /// Starts the application.
 pub fn run() {
-    // Before any thread or the toolkit exists: the web view reads these.
-    let nvidia_env = nvidia::env_overrides(|name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()), Path::new("/"));
-    for (name, value) in &nvidia_env {
-        std::env::set_var(name, value);
-    }
-
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    if !nvidia_env.is_empty() {
-        let set: Vec<String> = nvidia_env.iter().map(|(name, value)| format!("{name}={value}")).collect();
-        log::info!("NVIDIA GPU found: {}", set.join(" "));
-    }
+    #[cfg(target_os = "linux")]
+    init_linux_logging();
+    #[cfg(windows)]
+    win::init_logging();
 
     let config_dir = match cachyq_engine::persist::env_config_dir() {
         Ok(dir) => dir,
         Err(e) => {
+            #[cfg(not(windows))]
             eprintln!("{APP}: cannot find the configuration directory ({e}); set HOME or XDG_CONFIG_HOME");
+            #[cfg(windows)]
+            log::error!("{APP}: cannot find the configuration directory ({e})");
             std::process::exit(1);
         }
     };
@@ -141,6 +153,8 @@ pub fn run() {
             commands::reset_mixer,
         ])
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            win::on_window_event(window, event);
             if let WindowEvent::CloseRequested { api, .. } = event {
                 // Closing hides to the tray; the engine and devices stay.
                 api.prevent_close();
@@ -157,6 +171,8 @@ pub fn run() {
             connect_press_handlers(app, move_handle, tiled.clone());
             #[cfg(target_os = "linux")]
             connect_tiled_watcher(app, tiled);
+            #[cfg(windows)]
+            win::setup_window(app);
             let shell = app::start(&handle, PrefsFile::at(config_dir), hidden, marked);
             app.manage(shell.clone());
             shell.apply(&handle, on_start(&args));
@@ -165,7 +181,10 @@ pub fn run() {
             tray::start(shell.clone(), handle.clone(), &app_icon::tray_pictures(&app_icon::applied()));
             // The Easy route keys system-wide, through the desktop portal.
             app.manage(global_keys::GlobalKeys::start(handle.clone(), shell.prefs.load().easy_route));
+            #[cfg(target_os = "linux")]
             signals::start(shell, handle);
+            #[cfg(windows)]
+            win::install_exit_paths(&handle, shell);
             Ok(())
         })
         .build(tauri::generate_context!());
@@ -181,9 +200,28 @@ pub fn run() {
         if let RunEvent::Exit = event {
             if let Some(shell) = handle.try_state::<Arc<Shell>>() {
                 shell.on_process_exit();
+                #[cfg(windows)]
+                shell.remove_notice_icon(handle);
             }
         }
     });
+}
+
+/// Linux logging: standard error, filtered by `RUST_LOG`, and the NVIDIA
+/// web-view settings that must be in the environment before any thread or the
+/// toolkit exists (chapter 30 §7.11, §7.1).
+#[cfg(target_os = "linux")]
+fn init_linux_logging() {
+    let nvidia_env = nvidia::env_overrides(|name| std::env::var_os(name).map(|v| v.to_string_lossy().into_owned()), Path::new("/"));
+    for (name, value) in &nvidia_env {
+        std::env::set_var(name, value);
+    }
+
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    if !nvidia_env.is_empty() {
+        let set: Vec<String> = nvidia_env.iter().map(|(name, value)| format!("{name}={value}")).collect();
+        log::info!("NVIDIA GPU found: {}", set.join(" "));
+    }
 }
 
 /// Connects the margin-resize and window-move press handlers to the main
@@ -227,6 +265,7 @@ fn connect_tiled_watcher(app: &tauri::App, state: TiledState) {
     }
 }
 
+#[cfg(target_os = "linux")]
 mod signals {
     //! SIGTERM, SIGINT and SIGHUP leave through the normal exit path
     //! (chapter 30 §7.9) instead of ending the process at once.

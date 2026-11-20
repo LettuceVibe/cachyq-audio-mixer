@@ -15,6 +15,7 @@ use cachyq_protocol::EngineCommand as C;
 use tauri::{Manager, State};
 
 use crate::app::Shell;
+#[cfg(not(windows))]
 use crate::autostart::{self, AutostartEnv};
 use crate::move_handle::MoveHandle;
 use crate::tiled::{Tiled, TiledState};
@@ -72,14 +73,30 @@ pub fn get_reconnecting(shell: Shared<'_>) -> bool {
     shell.reconnecting()
 }
 
+#[cfg(not(windows))]
 #[tauri::command]
 pub fn get_autostart() -> Result<bool, String> {
     autostart::get(&AutostartEnv::from_process())
 }
 
+#[cfg(not(windows))]
 #[tauri::command]
 pub fn set_autostart(on: bool) -> Answer {
     autostart::set(&AutostartEnv::from_process(), on)
+}
+
+/// Windows: the Run key's value (chapter 70 §3.2).
+#[cfg(windows)]
+#[tauri::command]
+pub fn get_autostart() -> Result<bool, String> {
+    crate::run_key::get(&crate::run_key::RegistryRun)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn set_autostart(on: bool) -> Answer {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    crate::run_key::set(&crate::run_key::RegistryRun, &exe.to_string_lossy(), on)
 }
 
 /// Whether the pointer is over the top bar's bare surface (chapter 30 §7.15).

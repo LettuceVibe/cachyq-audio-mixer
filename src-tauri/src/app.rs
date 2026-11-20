@@ -11,12 +11,13 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use cachyq_engine::engine::{self, CommandSender};
-use cachyq_engine::steps::StepRecord;
+use cachyq_engine::steps::{PolicyReport, StepRecord, LAUNCH_NOTICES};
 use cachyq_protocol::{AppState, EngineCommand, MeterFrame};
 use serde_json::json;
 use tauri::{AppHandle, Emitter as _, Manager};
 
 use crate::prefs::PrefsFile;
+use crate::notices::{self, DriverLatch, Look};
 use crate::pump::{run_pump, Emitter};
 use crate::restart;
 use crate::state_cell::LatestState;
@@ -59,6 +60,10 @@ pub struct Shell {
     stream_done: Mutex<Option<mpsc::Receiver<()>>>,
     /// The newest engine's start-step record (chapter 30 §7.17).
     steps: Mutex<Option<Arc<StepRecord>>>,
+    /// The newest engine's policy report (chapter 70 §2.8), for the notices.
+    policy: Mutex<Option<Arc<PolicyReport>>>,
+    /// Whether this launch has told the user about the driver yet.
+    driver_notice: DriverLatch,
     /// The re-execution seam (chapter 30 §7.17).
     reexec: restart::Reexec,
 }
@@ -95,6 +100,7 @@ impl Shell {
         let number = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         *lock(&self.engine) = Some(handle.cmd_tx);
         *lock(&self.steps) = Some(handle.steps.clone());
+        *lock(&self.policy) = Some(handle.policy.clone());
         let notes = lock(&self.notes).clone();
         let (done_tx, done_rx) = mpsc::channel();
         *lock(&self.stream_done) = Some(done_rx);
@@ -150,6 +156,18 @@ impl Shell {
                     thread::spawn(move || shell.leave(&app));
                 }
             }
+        }
+    }
+
+    /// Shows the notifications that have become due (chapter 70 §2.1, §2.8):
+    /// at most one of each kind per launch, however often this is called.
+    /// Where the engine reports nothing to say (Linux), it does nothing.
+    fn show_due_notices(&self, app: &AppHandle) {
+        let (Some(steps), Some(policy)) = (lock(&self.steps).clone(), lock(&self.policy).clone()) else { return };
+        let state = self.latest.current();
+        let look = Look { failure: steps.failure(), policy: &policy, state: state.as_ref() };
+        for text in notices::due(&look, &self.driver_notice, &LAUNCH_NOTICES) {
+            show_notice(app, &text);
         }
     }
 
@@ -219,6 +237,12 @@ impl Shell {
         }
     }
 
+    /// The notification's own icon goes with the process (Windows).
+    #[cfg(windows)]
+    pub fn remove_notice_icon(&self, app: &AppHandle) {
+        crate::win::remove_toast_icon(app);
+    }
+
     /// Applies the window rules' steps (chapter 30 §7.4–§7.6). Window calls
     /// are queued to the interface thread, never waited for.
     pub fn apply(&self, app: &AppHandle, actions: Vec<WindowAction>) {
@@ -254,6 +278,17 @@ impl Shell {
             log::warn!("cannot reach the window: {e}");
         }
     }
+}
+
+/// Shows one notification: a Windows toast, and a log line everywhere.
+fn show_notice(app: &AppHandle, text: &str) {
+    log::warn!("notice: {text}");
+    #[cfg(windows)]
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
+        crate::win::toast(&window, text);
+    }
+    #[cfg(not(windows))]
+    let _ = app;
 }
 
 /// Sends a pump's events to the window and tells the supervisor about
@@ -292,6 +327,8 @@ pub fn start(app: &AppHandle, prefs: PrefsFile, hidden: bool, marked: bool) -> A
         leaving: AtomicBool::new(false),
         stream_done: Mutex::new(None),
         steps: Mutex::new(None),
+        policy: Mutex::new(None),
+        driver_notice: DriverLatch::new(),
         reexec: restart::reexec,
     });
     shell.spawn_engine(app);
@@ -323,6 +360,8 @@ pub fn start(app: &AppHandle, prefs: PrefsFile, hidden: bool, marked: bool) -> A
             actions
         };
         me.carry_out(&app, actions);
+        // Cheap: a few atomic reads, and each notice comes once per launch.
+        me.show_due_notices(&app);
     });
     if let Err(e) = started {
         log::error!("cannot start the supervisor: {e}");
