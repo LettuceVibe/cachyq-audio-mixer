@@ -499,6 +499,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "toml 0.8.23",
  "webkit2gtk",
+ "windows",
  "zbus",
 ]
 

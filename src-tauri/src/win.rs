@@ -1,0 +1,239 @@
+//! The Windows parts of the shell (chapter 70 §3, §4.3): logging to a file,
+//! the console, the window's settings, the exit paths and the notification.
+//! Compiled on Windows only; the decisions they carry out are in
+//! `session_events`, `window_geometry`, `log_file` and `notices`, which the
+//! unit tests drive on any platform.
+
+use std::fs::OpenOptions;
+use std::os::windows::io::IntoRawHandle;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use cachyq_protocol::product::{APP, APP_NAME};
+use tauri::{AppHandle, Manager, Size, WebviewWindow, Window, WindowEvent};
+use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Console::{
+    AttachConsole, GetConsoleWindow, SetConsoleCtrlHandler, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
+    STD_OUTPUT_HANDLE,
+};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW, NIF_INFO, NIF_STATE, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NIS_HIDDEN, NOTIFYICONDATAW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+
+use crate::app::Shell;
+use crate::log_file::{self, Tee, TeeWriter};
+use crate::session_events::{console_event_leaves, on_window_message, Reply};
+use crate::window_geometry::MaximiseWatch;
+use crate::MAIN_WINDOW;
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---- the console and the log --------------------------------------------------
+
+/// A program started from the Start menu has no console. Started from one,
+/// the shell (a Windows-subsystem program) attaches to its parent's console
+/// and points its standard handles at it, so the log can go to standard
+/// error as well and Ctrl-C reaches it (chapter 70 §4.3, §3.4). True when it
+/// has a console now.
+fn attach_parent_console() -> bool {
+    // SAFETY: plain calls; the console output file is opened by name and its
+    // handle is handed over to the process's standard handles for good.
+    unsafe {
+        if !GetConsoleWindow().is_invalid() {
+            return true;
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS).is_err() {
+            return false;
+        }
+        if let Ok(out) = OpenOptions::new().write(true).open("CONOUT$") {
+            let handle = HANDLE(out.into_raw_handle());
+            let _ = SetStdHandle(STD_OUTPUT_HANDLE, handle);
+            let _ = SetStdHandle(STD_ERROR_HANDLE, handle);
+        }
+        true
+    }
+}
+
+/// Logging for the Windows shell: one file per launch in the logs folder,
+/// five kept, filtered by `RUST_LOG` (default `info`), and standard error
+/// too when started from a console.
+pub fn init_logging() {
+    let console = attach_parent_console();
+    let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    let opened = log_file::local_app_data()
+        .map(|base| log_file::logs_dir_under(&base))
+        .ok_or_else(|| "the Local AppData folder cannot be found".to_string())
+        .and_then(|dir| log_file::open_launch_log(&dir, APP, log_file::KEEP).map_err(|e| format!("{}: {e}", dir.display())));
+    match opened {
+        Ok(file) => {
+            builder.target(env_logger::Target::Pipe(Box::new(TeeWriter(Arc::new(Tee::new(file, console))))));
+            builder.format_colors_off();
+        }
+        Err(e) => {
+            // Without a file the log goes to standard error, if there is one.
+            eprintln!("{APP}: cannot open the log file ({e})");
+        }
+    }
+    builder.init();
+}
+
+// ---- the window ---------------------------------------------------------------
+
+/// The window's Windows settings (chapter 70 §3.5), before it is first shown:
+/// no system shadow or border (or a frame floats 6 px outside the mixer), and
+/// a transparent web view background, so nothing paints the margin.
+pub fn setup_window(app: &tauri::App) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
+        log::warn!("window: no main window to set up");
+        return;
+    };
+    if let Err(e) = window.set_shadow(false) {
+        log::warn!("window: cannot switch the shadow off: {e}");
+    }
+    if let Err(e) = window.set_background_color(Some(tauri::window::Color(0, 0, 0, 0))) {
+        log::warn!("window: cannot make the web view background transparent: {e}");
+    }
+}
+
+static MAXIMISE: Mutex<MaximiseWatch> = Mutex::new(MaximiseWatch { maximized: false });
+
+/// Tauri's window events: leaving maximise restores 808 × 428 logical px
+/// (chapter 70 §3.5), once per transition.
+pub fn on_window_event(window: &Window, event: &WindowEvent) {
+    if !matches!(event, WindowEvent::Resized(_)) || window.label() != MAIN_WINDOW {
+        return;
+    }
+    let Ok(maximized) = window.is_maximized() else { return };
+    let restore = lock(&MAXIMISE).on_state(maximized);
+    if let Some((w, h)) = restore {
+        if let Err(e) = window.set_size(Size::Logical(tauri::LogicalSize::new(f64::from(w), f64::from(h)))) {
+            log::warn!("window: cannot restore the default size: {e}");
+        }
+    }
+}
+
+/// The notification area's icon size for this system: the small-icon metric
+/// (16, 20, 24, 32 or 48 at 100, 125, 150, 200 and 300 % scaling).
+pub fn small_icon_metric() -> i32 {
+    // SAFETY: a plain query.
+    unsafe { GetSystemMetrics(SM_CXSMICON) }
+}
+
+// ---- the exit paths -----------------------------------------------------------
+
+struct Exit {
+    shell: Arc<Shell>,
+    app: AppHandle,
+}
+
+static EXIT: OnceLock<Exit> = OnceLock::new();
+
+/// Window procedure of the subclass on the main window: answers Windows'
+/// end-of-session query and runs the exit path on the end-of-session message.
+unsafe extern "system" fn session_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    match on_window_message(msg, wparam.0) {
+        Reply::PassOn => DefSubclassProc(hwnd, msg, wparam, lparam),
+        Reply::Answer(v) => LRESULT(v),
+        Reply::LeaveThenAnswer(v) => {
+            if let Some(exit) = EXIT.get() {
+                log::info!("the Windows session is ending: quitting");
+                // Windows allows a few seconds for this, more than the exit
+                // path's 2 s cap, and the process may end as soon as this
+                // returns, so it runs here rather than on another thread.
+                exit.shell.leave(&exit.app);
+            }
+            LRESULT(v)
+        }
+    }
+}
+
+/// A console control event: Ctrl-C, Ctrl-Break or closing the console leave
+/// through the exit path (chapter 70 §3.4). Runs on a thread Windows starts;
+/// for "close" the system ends the process when this returns, so it waits.
+unsafe extern "system" fn console_proc(event: u32) -> BOOL {
+    if !console_event_leaves(event) {
+        return BOOL(0);
+    }
+    if let Some(exit) = EXIT.get() {
+        log::info!("console control event {event}: quitting");
+        exit.shell.leave(&exit.app);
+    }
+    BOOL(1)
+}
+
+/// Installs both exit paths. The window's subclass must be set from the
+/// thread that owns the window, which is where Tauri's setup runs.
+pub fn install_exit_paths(app: &AppHandle, shell: Arc<Shell>) {
+    let _ = EXIT.set(Exit { shell, app: app.clone() });
+    match app.get_webview_window(MAIN_WINDOW).map(|w| w.hwnd()) {
+        Some(Ok(hwnd)) => {
+            // SAFETY: the procedure is a plain function and uses no reference data.
+            let ok = unsafe { SetWindowSubclass(hwnd, Some(session_proc), 1, 0) };
+            if !ok.as_bool() {
+                log::warn!("exit: cannot watch for the end of the Windows session");
+            }
+        }
+        _ => log::warn!("exit: no window to watch for the end of the Windows session"),
+    }
+    // SAFETY: the handler is a plain function.
+    if let Err(e) = unsafe { SetConsoleCtrlHandler(Some(console_proc), true) } {
+        log::warn!("exit: cannot catch console control events: {e}");
+    }
+}
+
+// ---- notifications --------------------------------------------------------------
+
+/// Identifies the notification's own (hidden) icon among the window's.
+const TOAST_ID: u32 = 0xC0DE;
+
+fn put(dst: &mut [u16], text: &str) {
+    let n = dst.len() - 1;
+    let mut i = 0;
+    for unit in text.encode_utf16().take(n) {
+        dst[i] = unit;
+        i += 1;
+    }
+    dst[i] = 0;
+}
+
+/// Shows one Windows notification: a balloon from a hidden notification-area
+/// icon of the main window, which Windows presents as a toast. The icon
+/// stays hidden and is removed at exit.
+pub fn toast(window: &WebviewWindow, text: &str) {
+    let Ok(hwnd) = window.hwnd() else {
+        log::warn!("notification: no window to show it from: {text}");
+        return;
+    };
+    let mut data = NOTIFYICONDATAW {
+        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: TOAST_ID,
+        uFlags: NIF_INFO | NIF_STATE,
+        dwState: NIS_HIDDEN,
+        dwStateMask: NIS_HIDDEN,
+        dwInfoFlags: NIIF_INFO,
+        ..Default::default()
+    };
+    put(&mut data.szInfoTitle, APP_NAME);
+    put(&mut data.szInfo, text);
+    // SAFETY: `data` is fully initialised and outlives both calls.
+    unsafe {
+        if !Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() && !Shell_NotifyIconW(NIM_ADD, &data).as_bool() {
+            log::warn!("notification: Windows did not take it: {text}");
+            return;
+        }
+    }
+    log::info!("notification shown: {text}");
+}
+
+/// Removes the notification's icon at exit.
+pub fn remove_toast_icon(app: &AppHandle) {
+    let Some(Ok(hwnd)) = app.get_webview_window(MAIN_WINDOW).map(|w| w.hwnd()) else { return };
+    let data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: TOAST_ID, ..Default::default() };
+    // SAFETY: `data` is fully initialised.
+    let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
+}
+
