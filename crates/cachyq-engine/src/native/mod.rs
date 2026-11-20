@@ -17,6 +17,8 @@ mod priority;
 pub mod resample;
 pub mod rt;
 pub mod seams;
+#[cfg(windows)]
+pub mod win;
 
 pub use control::{session_stream_key, spawn_with, Timing};
 

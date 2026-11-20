@@ -32,9 +32,21 @@ native = ["dep:cachyq-vad-contract", "dep:rubato", "dep:audioadapter-buffers"]
 cachyq-vad-contract.workspace = true
 rubato = { version = "1.0", default-features = false }
 audioadapter-buffers = "2.0"
-# The known-folder lookup (chapter 70 §4.1); later the WASAPI, session and
-# driver calls of the native backend.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }
+# The known-folder lookup (chapter 70 §4.1), the block clock and the
+# hardware streams; later the session and driver calls.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
+    # The block clock and the real-time threads' priority.
+    "Win32_Security",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+    # Hardware streams.
+    "Win32_Media_Audio",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+] }
 
 [dev-dependencies]
 serde_json.workspace = true
