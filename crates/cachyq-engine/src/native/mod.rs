@@ -9,8 +9,10 @@ use cachyq_protocol::EngineCommand;
 
 pub mod audio;
 pub mod control;
+pub mod device;
 pub mod fake;
 pub mod policy;
+mod priority;
 pub mod rt;
 pub mod seams;
 
