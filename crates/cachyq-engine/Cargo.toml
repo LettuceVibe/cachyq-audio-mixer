@@ -15,6 +15,10 @@ log = "0.4"
 toml.workspace = true
 # The driver contract (draft); only the native backend uses it.
 cachyq-vad-contract = { workspace = true, optional = true }
+# The adaptive resampler of hardware streams (chapter 70 §2.4). Sinc only:
+# the FFT resamplers and their dependencies stay out.
+rubato = { version = "1.0", default-features = false, optional = true }
+audioadapter-buffers = { version = "2.0", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pipewire = { version = "0.10", features = ["v0_3_77"] }
@@ -22,10 +26,12 @@ pipewire = { version = "0.10", features = ["v0_3_77"] }
 [features]
 # The native backend (chapter 70 §2) on Linux, against its in-process fakes.
 # Windows always builds it; see build.rs.
-native = ["dep:cachyq-vad-contract"]
+native = ["dep:cachyq-vad-contract", "dep:rubato", "dep:audioadapter-buffers"]
 
 [target.'cfg(windows)'.dependencies]
 cachyq-vad-contract.workspace = true
+rubato = { version = "1.0", default-features = false }
+audioadapter-buffers = "2.0"
 # The known-folder lookup (chapter 70 §4.1); later the WASAPI, session and
 # driver calls of the native backend.
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell"] }

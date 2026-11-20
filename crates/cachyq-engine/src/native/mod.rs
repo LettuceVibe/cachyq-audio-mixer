@@ -13,6 +13,7 @@ pub mod device;
 pub mod fake;
 pub mod policy;
 mod priority;
+pub mod resample;
 pub mod rt;
 pub mod seams;
 
