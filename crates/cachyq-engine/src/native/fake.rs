@@ -14,15 +14,17 @@
 use std::alloc::{self, Layout};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use cachyq_protocol::Levels;
 use cachyq_vad_contract::{
     BlockLayout, ControlBlock, CreateIn, CreateOut, EndpointKind, HelloIn, HelloOut, SampleFormat, StatusOut,
-    CONTRACT_VERSION, MIN_ENDPOINTS, PAGE, PERIOD_FRAMES,
+    CONTRACT_VERSION, MIN_ENDPOINTS, PACKET_COUNT, PAGE, PERIOD_FRAMES, RING_PERIODS,
 };
+
+use super::device::{self, DeviceStream, SampleType, StreamFormat, StreamLost, StreamOpener};
 
 use super::seams::{
     AudioChange, AudioLink, BlockClock, DeviceEvent, DriverError, DriverPort, Endpoint, Flow, HardwareAudio, Mapping,
@@ -31,6 +33,15 @@ use super::seams::{
 
 /// The fake performance counter's frequency.
 pub const FAKE_QPC_HZ: i64 = 10_000_000;
+/// One period on the fake counter.
+pub const FAKE_PERIOD: i64 = FAKE_QPC_HZ / 100;
+/// Samples in one period of an endpoint: 480 stereo frames.
+const PERIOD_SAMPLES: usize = PERIOD_FRAMES as usize * 2;
+
+/// What a program playing into an endpoint writes: called once per period
+/// with the period's number in the stream (0 for its first) and the
+/// period's interleaved samples to fill.
+pub type Player = Box<dyn FnMut(u64, &mut [f32]) + Send>;
 
 /// One call the engine made on the driver, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +120,155 @@ struct DriverEndpoint {
     block: Arc<Block>,
     mapped: bool,
     removed: bool,
+    // ---- the driver's timer and the Windows audio engine, played by the fake
+    /// The engine's frame counter at the last boundary, and for how many
+    /// boundaries it has stood still.
+    engine_frames: u64,
+    stood_still: u32,
+    free_running: bool,
+    /// Periods the running stream has had.
+    stream_periods: u64,
+    player: Option<Player>,
+    /// What a recording program has received, while one records.
+    recorded: Option<Vec<f32>>,
+}
+
+impl DriverEndpoint {
+    fn packet_ptr(&self, layout: &BlockLayout, period: u64) -> *mut f32 {
+        let c = self.block.control();
+        let count = u64::from(c.packet_count.load(Ordering::Acquire)).max(1);
+        let index = period.wrapping_sub(c.packet0_period.load(Ordering::Acquire)) % count;
+        // SAFETY: the layout keeps every packet inside the block.
+        unsafe { self.block.ptr.as_ptr().add(layout.packet(index as usize % PACKET_COUNT as usize)) as *mut f32 }
+    }
+
+    fn slot_ptr(&self, layout: &BlockLayout, period: u64) -> Option<*mut f32> {
+        let at = layout.ring_slot((period % u64::from(RING_PERIODS)) as usize)?;
+        // SAFETY: as above, for the ring.
+        Some(unsafe { self.block.ptr.as_ptr().add(at) as *mut f32 })
+    }
+
+    /// The driver's work at period boundary `n` (chapter 70 §1.6), and the
+    /// Windows audio engine's: the program's next period goes into the
+    /// render packet, the completed capture packet goes to the recorder.
+    fn boundary(&mut self, n: u64) {
+        let c = self.block.control();
+        let copying = c.copying.load(Ordering::Acquire) != 0;
+        let layout = BlockLayout::new(copying);
+        let running = c.running.load(Ordering::Acquire) != 0;
+        let frames = c.engine_frames.load(Ordering::Acquire);
+        if frames == self.engine_frames {
+            self.stood_still = self.stood_still.saturating_add(1);
+        } else {
+            self.stood_still = 0;
+            self.free_running = false;
+        }
+        self.engine_frames = frames;
+        // The engine has finished block n - 1 when its counter says so.
+        let kept_up = frames >= n * u64::from(PERIOD_FRAMES);
+        if running && self.stream_periods > 0 {
+            if !kept_up {
+                c.missed_periods.fetch_add(1, Ordering::AcqRel);
+            }
+            if self.stood_still >= 3 && !self.free_running {
+                self.free_running = true;
+                c.free_runs.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        c.driver_frames.fetch_add(u64::from(PERIOD_FRAMES), Ordering::AcqRel);
+        if !running {
+            return;
+        }
+        let silence = !kept_up || self.free_running;
+        match self.kind {
+            // The engine wrote period n - 1; it goes out now.
+            EndpointKind::Capture => {
+                if let Some(last) = n.checked_sub(1) {
+                    let done = self.packet_ptr(&layout, last);
+                    // SAFETY: both ranges are one period inside the block.
+                    unsafe {
+                        if copying {
+                            // Copying mode: a period more. What the engine
+                            // wrote goes into the next packet; the one
+                            // before it is the one that completes.
+                            let next = self.packet_ptr(&layout, n);
+                            match self.slot_ptr(&layout, last) {
+                                Some(slot) if !silence => std::ptr::copy_nonoverlapping(slot, next, PERIOD_SAMPLES),
+                                _ => std::ptr::write_bytes(next, 0, PERIOD_SAMPLES),
+                            }
+                        } else if silence {
+                            std::ptr::write_bytes(done, 0, PERIOD_SAMPLES);
+                        }
+                        // A recorder gets the periods its stream was open for.
+                        if let (Some(tape), true) = (&mut self.recorded, self.stream_periods > 0) {
+                            tape.extend_from_slice(std::slice::from_raw_parts(done, PERIOD_SAMPLES));
+                        }
+                    }
+                }
+            }
+            EndpointKind::Render => {
+                // SAFETY: as above.
+                unsafe {
+                    if copying {
+                        // The packet the program filled during period n - 1
+                        // is copied into the ring.
+                        if let (Some(last), false) = (n.checked_sub(1), self.stream_periods == 0) {
+                            let filled = self.packet_ptr(&layout, last + 1);
+                            if let Some(slot) = self.slot_ptr(&layout, last) {
+                                std::ptr::copy_nonoverlapping(filled, slot, PERIOD_SAMPLES);
+                            }
+                        }
+                    }
+                    // The program fills, during period n, the packet the
+                    // engine reads in period n + 1.
+                    let filling = std::slice::from_raw_parts_mut(self.packet_ptr(&layout, n + 1), PERIOD_SAMPLES);
+                    match &mut self.player {
+                        Some(play) => play(self.stream_periods, filling),
+                        None => filling.fill(0.0),
+                    }
+                }
+            }
+        }
+        self.stream_periods += 1;
+    }
+}
+
+// SAFETY: the raw pointers are into the endpoint's own block.
+unsafe impl Send for DriverEndpoint {}
+
+/// How a scripted hardware device behaves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FakeDeviceSpec {
+    pub rate: u32,
+    pub channels: u16,
+    pub sample: SampleType,
+    pub period_frames: u32,
+    /// How far the device's own clock runs off the counter, in parts per
+    /// million (positive: fast).
+    pub ppm: f64,
+}
+
+impl Default for FakeDeviceSpec {
+    fn default() -> Self {
+        FakeDeviceSpec { rate: 48_000, channels: 2, sample: SampleType::F32, period_frames: 480, ppm: 0.0 }
+    }
+}
+
+struct FakeDevice {
+    flow: Flow,
+    spec: FakeDeviceSpec,
+    /// A capture device's signal: a sine of this frequency and amplitude.
+    tone: Option<(f64, f32)>,
+    /// What a render device was given, front pair only, interleaved.
+    played: Vec<f32>,
+    /// Every call on its streams fails.
+    lost: bool,
+    /// Its streams' events stop coming.
+    stalled: bool,
+    /// Opening a stream fails.
+    refuses: bool,
+    opens: u32,
+    events: u64,
 }
 
 #[derive(Default)]
@@ -150,13 +310,29 @@ struct World {
     // ---- the audio thread ----
     audio: Vec<AudioChange>,
     meter_sizes: (usize, usize),
+    // ---- the driver's timer ----
+    /// The next period boundary the fake driver has to serve.
+    next_boundary: u64,
+    // ---- hardware streams ----
+    devices: BTreeMap<String, Arc<Mutex<FakeDevice>>>,
 }
+
+/// The fake performance counter, and who is waiting on it for what.
+struct FakeTime {
+    now: AtomicI64,
+    waiters: Mutex<Vec<std::sync::Weak<AtomicI64>>>,
+}
+
+/// A waiter that is not waiting and will not act by itself.
+const IDLE: i64 = i64::MAX;
+/// A waiter that is at work and will wait again.
+const BUSY: i64 = i64::MIN;
 
 /// The simulated system. Clone it freely: every clone sees the same state.
 #[derive(Clone)]
 pub struct FakeSystem {
     world: Arc<Mutex<World>>,
-    clock: Arc<AtomicI64>,
+    time: Arc<FakeTime>,
 }
 
 impl Default for FakeSystem {
@@ -168,7 +344,8 @@ impl Default for FakeSystem {
 impl FakeSystem {
     pub fn new() -> Self {
         let world = World { own_pid: 4242, build: 26100, ..World::default() };
-        FakeSystem { world: Arc::new(Mutex::new(world)), clock: Arc::new(AtomicI64::new(1_000_000)) }
+        let time = FakeTime { now: AtomicI64::new(1_000_000), waiters: Mutex::new(Vec::new()) };
+        FakeSystem { world: Arc::new(Mutex::new(world)), time: Arc::new(time) }
     }
 
     fn w(&self) -> MutexGuard<'_, World> {
@@ -186,7 +363,7 @@ impl FakeSystem {
     pub fn seams(&self, config_dir: impl Into<std::path::PathBuf>) -> Seams {
         Seams {
             driver: Box::new(FakeDriver(self.clone())),
-            clock: Box::new(FakeClock(self.clock.clone())),
+            clock: self.block_clock(),
             hardware: Box::new(FakeHardware(self.clone())),
             sessions: Box::new(FakeSessions(self.clone())),
             policy: Box::new(FakePolicy(self.clone())),
@@ -283,8 +460,26 @@ impl FakeSystem {
     pub fn start_stream(&self, key: &str) -> bool {
         let Some(b) = self.block_of(key) else { return false };
         let c = b.control();
+        if c.running.load(Ordering::Acquire) != 0 {
+            return true;
+        }
+        let (next, kind) = {
+            let mut w = self.w();
+            let next = w.next_boundary;
+            let kind = w.endpoints.values_mut().find(|e| e.key == key && !e.removed).map(|e| {
+                e.stream_periods = 0;
+                e.kind
+            });
+            (next, kind)
+        };
+        // The stream's first packet: a program fills it during the period
+        // that starts at the next boundary, so the engine reads it one
+        // period later; a capture stream's first packet is the engine's to
+        // write in that very period.
+        let first = if kind == Some(EndpointKind::Render) { next + 1 } else { next };
         c.packet_count.store(2, Ordering::Release);
         c.packet_frames.store(PERIOD_FRAMES, Ordering::Release);
+        c.packet0_period.store(first, Ordering::Release);
         c.streams_opened.fetch_add(1, Ordering::AcqRel);
         c.running.store(1, Ordering::Release);
         true
@@ -294,6 +489,10 @@ impl FakeSystem {
         if let Some(b) = self.block_of(key) {
             b.control().running.store(0, Ordering::Release);
         }
+        self.endpoint_mut(key, |e| {
+            e.player = None;
+            e.recorded = None;
+        });
     }
 
     /// Writes interleaved samples into render packet `i`, as a program
@@ -341,6 +540,9 @@ impl FakeSystem {
 
     /// Takes a hardware endpoint away and tells the engine.
     pub fn remove_hardware(&self, id: &str) {
+        if let Some(d) = self.w().devices.remove(id) {
+            d.lock().unwrap_or_else(|e| e.into_inner()).lost = true;
+        }
         self.w().hardware.retain(|e| e.id != id);
         self.notify(DeviceEvent::ListChanged);
     }
@@ -427,11 +629,391 @@ impl FakeSystem {
     // ---- the clock ----------------------------------------------------------------
 
     pub fn advance_clock(&self, ticks: i64) {
-        self.clock.fetch_add(ticks, Ordering::AcqRel);
+        self.time.now.fetch_add(ticks, Ordering::AcqRel);
     }
 
     pub fn clock_now(&self) -> i64 {
-        self.clock.load(Ordering::Acquire)
+        self.time.now.load(Ordering::Acquire)
+    }
+
+    /// A handle on the fake counter, as the engine's threads hold them.
+    pub fn block_clock(&self) -> Box<dyn BlockClock> {
+        Box::new(FakeClock::new(&self.time, IDLE))
+    }
+
+    fn waiters(&self) -> Vec<Arc<AtomicI64>> {
+        let mut list = self.time.waiters.lock().unwrap_or_else(|e| e.into_inner());
+        list.retain(|w| w.strong_count() > 0);
+        list.iter().filter_map(|w| w.upgrade()).collect()
+    }
+
+    /// Waits (in real time) until `count` threads are waiting on the fake
+    /// counter. A test calls this after starting a thread that will wait,
+    /// before it steps the counter.
+    pub fn await_waiters(&self, count: usize) {
+        let began = Instant::now();
+        loop {
+            let waiting = self.waiters().iter().filter(|w| !matches!(w.load(Ordering::Acquire), IDLE | BUSY)).count();
+            if waiting >= count {
+                return;
+            }
+            assert!(began.elapsed() < Duration::from_secs(10), "only {waiting} of {count} threads came to wait");
+            std::thread::yield_now();
+        }
+    }
+
+    /// Moves the fake counter to `target`, stopping at every moment some
+    /// thread waits for and letting that thread finish its work before the
+    /// counter moves on. So whatever happens, happens in the counter's
+    /// order, and when this returns every waiting thread waits for a moment
+    /// after `target`.
+    pub fn run_until(&self, target: i64) {
+        let mut began = Instant::now();
+        loop {
+            let now = self.time.now.load(Ordering::Acquire);
+            let waiters = self.waiters();
+            let cells: Vec<i64> = waiters.iter().map(|w| w.load(Ordering::Acquire)).collect();
+            // At rest means: everyone waits for a later moment, or is idle.
+            // A thread at work, or one whose moment has come, is not.
+            if cells.iter().any(|c| *c <= now) {
+                assert!(began.elapsed() < Duration::from_secs(20), "a thread on the fake counter never came to rest");
+                std::thread::yield_now();
+                continue;
+            }
+            let next = cells.into_iter().min().unwrap_or(IDLE);
+            if next > target {
+                if target > now {
+                    self.time.now.store(target, Ordering::Release);
+                }
+                return;
+            }
+            self.time.now.store(next, Ordering::Release);
+            began = Instant::now();
+        }
+    }
+
+    // ---- the driver's timer, and the programs on its endpoints ------------------------
+
+    /// The counter value of period boundary `n`.
+    pub fn boundary_qpc(&self, n: u64) -> i64 {
+        self.w().epoch + n as i64 * FAKE_PERIOD
+    }
+
+    /// The next boundary the fake driver will serve.
+    pub fn next_boundary(&self) -> u64 {
+        self.w().next_boundary
+    }
+
+    /// Lets `count` periods pass. For each boundary: everything due before
+    /// it happens; then the driver's timer runs (and the programs on the
+    /// endpoints play and record); then the boundary's own moment comes,
+    /// at which the engine's block for the new period is due.
+    pub fn run_periods(&self, count: u64) {
+        for _ in 0..count {
+            let n = self.w().next_boundary;
+            let at = self.boundary_qpc(n);
+            self.run_until(at - 1);
+            {
+                let mut w = self.w();
+                for e in w.endpoints.values_mut().filter(|e| !e.removed) {
+                    e.boundary(n);
+                }
+                w.next_boundary = n + 1;
+            }
+            self.run_until(at);
+        }
+    }
+
+    /// Lets time pass until the counter reads `seconds` more.
+    pub fn run_seconds(&self, seconds: f64) {
+        let until = self.clock_now() + (seconds * FAKE_QPC_HZ as f64) as i64;
+        while self.boundary_qpc(self.next_boundary()) <= until {
+            self.run_periods(1);
+        }
+    }
+
+    fn endpoint_mut<R>(&self, key: &str, f: impl FnOnce(&mut DriverEndpoint) -> R) -> Option<R> {
+        self.w().endpoints.values_mut().find(|e| e.key == key && !e.removed).map(f)
+    }
+
+    /// A program plays into a render endpoint from the next boundary on.
+    pub fn play(&self, key: &str, player: Player) -> bool {
+        self.endpoint_mut(key, |e| e.player = Some(player)).is_some() && self.start_stream(key)
+    }
+
+    /// A program plays a sine of `hz` at `amplitude` on both channels.
+    pub fn play_sine(&self, key: &str, hz: f64, amplitude: f32) -> bool {
+        self.play(
+            key,
+            Box::new(move |period, out| {
+                for (i, pair) in out.chunks_exact_mut(2).enumerate() {
+                    let frame = period * u64::from(PERIOD_FRAMES) + i as u64;
+                    let v = amplitude * (std::f64::consts::TAU * hz * frame as f64 / 48_000.0).sin() as f32;
+                    pair[0] = v;
+                    pair[1] = v;
+                }
+            }),
+        )
+    }
+
+    /// A program records from a capture endpoint from the next boundary on.
+    pub fn record(&self, key: &str) -> bool {
+        self.endpoint_mut(key, |e| e.recorded = Some(Vec::new())).is_some() && self.start_stream(key)
+    }
+
+    /// Everything the recording program has received so far, interleaved.
+    pub fn recorded(&self, key: &str) -> Vec<f32> {
+        self.endpoint_mut(key, |e| e.recorded.clone().unwrap_or_default()).unwrap_or_default()
+    }
+
+    /// The driver's counters for an endpoint (chapter 70 §1.7).
+    pub fn counters(&self, key: &str) -> Option<cachyq_vad_contract::Counters> {
+        let b = self.block_of(key)?;
+        let c = b.control();
+        Some(cachyq_vad_contract::Counters {
+            free_runs: c.free_runs.load(Ordering::Acquire),
+            missed_periods: c.missed_periods.load(Ordering::Acquire),
+            streams_opened: c.streams_opened.load(Ordering::Acquire),
+        })
+    }
+
+    /// The engine's published progress on an endpoint: frames, and when.
+    pub fn engine_progress(&self, key: &str) -> Option<(u64, i64)> {
+        let b = self.block_of(key)?;
+        let c = b.control();
+        Some((c.engine_frames.load(Ordering::Acquire), c.engine_updated_qpc.load(Ordering::Acquire)))
+    }
+
+    /// From now on the driver runs in copying mode (set before Hello).
+    pub fn set_copying(&self, on: bool) {
+        self.w().copying = on;
+    }
+
+    /// Ring slot `i` of an endpoint, in copying mode.
+    pub fn read_ring_slot(&self, key: &str, i: usize) -> Option<Vec<f32>> {
+        let b = self.block_of(key)?;
+        let at = BlockLayout::new(true).ring_slot(i)?;
+        if b.control().copying.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        let mut out = vec![0f32; PERIOD_SAMPLES];
+        // SAFETY: a copying block holds the whole ring.
+        unsafe { std::ptr::copy_nonoverlapping(b.ptr.as_ptr().add(at) as *const f32, out.as_mut_ptr(), out.len()) };
+        Some(out)
+    }
+
+    /// Opens a stream whose packets have a shape of the test's choosing.
+    pub fn start_stream_shaped(&self, key: &str, count: u32, frames: u32) -> bool {
+        if !self.start_stream(key) {
+            return false;
+        }
+        let Some(b) = self.block_of(key) else { return false };
+        b.control().packet_count.store(count, Ordering::Release);
+        b.control().packet_frames.store(frames, Ordering::Release);
+        true
+    }
+
+    // ---- hardware streams ----------------------------------------------------------------
+
+    /// Adds a hardware endpoint whose streams the fake serves.
+    pub fn add_device(&self, id: &str, name: &str, flow: Flow, spec: FakeDeviceSpec) {
+        let device = FakeDevice {
+            flow,
+            spec,
+            tone: None,
+            played: Vec::new(),
+            lost: false,
+            stalled: false,
+            refuses: false,
+            opens: 0,
+            events: 0,
+        };
+        self.w().devices.insert(id.to_owned(), Arc::new(Mutex::new(device)));
+        self.add_hardware(id, name, flow);
+    }
+
+    fn device<R>(&self, id: &str, f: impl FnOnce(&mut FakeDevice) -> R) -> Option<R> {
+        let d = self.w().devices.get(id).cloned()?;
+        let mut d = d.lock().unwrap_or_else(|e| e.into_inner());
+        Some(f(&mut d))
+    }
+
+    /// A capture device hears a sine of `hz` at `amplitude`.
+    pub fn device_tone(&self, id: &str, hz: f64, amplitude: f32) {
+        self.device(id, |d| d.tone = Some((hz, amplitude)));
+    }
+
+    /// What a render device has been given so far (front pair, interleaved).
+    pub fn device_played(&self, id: &str) -> Vec<f32> {
+        self.device(id, |d| d.played.clone()).unwrap_or_default()
+    }
+
+    /// Events a device's streams have served, and streams opened on it.
+    pub fn device_events(&self, id: &str) -> (u64, u32) {
+        self.device(id, |d| (d.events, d.opens)).unwrap_or((0, 0))
+    }
+
+    /// The device's streams fail from now on, as when it is invalidated.
+    /// The endpoint stays listed.
+    pub fn lose_device(&self, id: &str, lost: bool) {
+        self.device(id, |d| d.lost = lost);
+    }
+
+    /// The device's events stop coming (or come again).
+    pub fn stall_device(&self, id: &str, stalled: bool) {
+        self.device(id, |d| d.stalled = stalled);
+    }
+
+    /// Opening a stream on the device fails (or works again).
+    pub fn refuse_device(&self, id: &str, refuses: bool) {
+        self.device(id, |d| d.refuses = refuses);
+    }
+
+    /// What opens hardware streams on the fake's devices.
+    pub fn stream_opener(&self) -> Arc<dyn StreamOpener> {
+        Arc::new(FakeOpener(self.clone()))
+    }
+}
+
+struct FakeOpener(FakeSystem);
+
+impl StreamOpener for FakeOpener {
+    fn open(&self, id: &str, flow: Flow) -> Result<Box<dyn DeviceStream>, String> {
+        let Some(device) = self.0.w().devices.get(id).cloned() else {
+            return Err("no such endpoint".into());
+        };
+        let spec = {
+            let mut d = device.lock().unwrap_or_else(|e| e.into_inner());
+            if d.flow != flow || d.refuses || d.lost {
+                return Err("the device refused the stream".into());
+            }
+            d.opens += 1;
+            d.spec
+        };
+        let format =
+            StreamFormat { rate: spec.rate, channels: spec.channels, sample: spec.sample, period_frames: spec.period_frames };
+        Ok(Box::new(FakeStream {
+            device,
+            // At work from the start: the thread that opened it will wait.
+            clock: FakeClock::new(&self.0.time, BUSY),
+            format,
+            period_ticks: f64::from(spec.period_frames) / (f64::from(spec.rate) * (1.0 + spec.ppm * 1e-6))
+                * FAKE_QPC_HZ as f64,
+            next_event: 0.0,
+            frames: 0,
+            bytes: vec![0u8; spec.period_frames as usize * format.frame_bytes()],
+            stereo: vec![0f32; spec.period_frames as usize * 2],
+        }))
+    }
+}
+
+/// One stream on a scripted device: its event fires once per device period
+/// on the fake counter.
+struct FakeStream {
+    device: Arc<Mutex<FakeDevice>>,
+    clock: FakeClock,
+    format: StreamFormat,
+    period_ticks: f64,
+    next_event: f64,
+    frames: u64,
+    bytes: Vec<u8>,
+    stereo: Vec<f32>,
+}
+
+impl FakeStream {
+    fn state(&self) -> (bool, bool) {
+        let d = self.device.lock().unwrap_or_else(|e| e.into_inner());
+        (d.lost, d.stalled)
+    }
+
+    fn lost() -> StreamLost {
+        StreamLost("the device was invalidated".into())
+    }
+}
+
+impl DeviceStream for FakeStream {
+    fn format(&self) -> StreamFormat {
+        self.format
+    }
+
+    fn start(&mut self) -> Result<(), StreamLost> {
+        self.next_event = self.clock.now() as f64 + self.period_ticks;
+        Ok(())
+    }
+
+    fn wait(&mut self, cancel: &AtomicBool) -> Result<bool, StreamLost> {
+        loop {
+            let (lost, stalled) = self.state();
+            if lost {
+                self.clock.cell.store(IDLE, Ordering::Release);
+                return Err(Self::lost());
+            }
+            let due = self.next_event.ceil() as i64;
+            // A stalled device is nobody the counter needs to wait for.
+            self.clock.cell.store(if stalled { IDLE } else { due }, Ordering::Release);
+            if !stalled && self.clock.now() >= due {
+                self.clock.cell.store(BUSY, Ordering::Release);
+                self.next_event += self.period_ticks;
+                return Ok(true);
+            }
+            if cancel.load(Ordering::Acquire) {
+                self.clock.cell.store(IDLE, Ordering::Release);
+                return Ok(false);
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    fn capture(&mut self, take: &mut dyn FnMut(&[u8], usize, bool)) -> Result<(), StreamLost> {
+        let tone = {
+            let mut d = self.device.lock().unwrap_or_else(|e| e.into_inner());
+            if d.lost {
+                return Err(Self::lost());
+            }
+            d.events += 1;
+            d.tone
+        };
+        let frames = self.format.period_frames as usize;
+        let Some((hz, amplitude)) = tone else {
+            self.frames += frames as u64;
+            take(&self.bytes, frames, true);
+            return Ok(());
+        };
+        // Every channel carries the tone; the front right one inverted, so
+        // a test can tell the pair apart from the rest.
+        let wide = StreamFormat { channels: 2, ..self.format };
+        let (width, frame) = (self.format.sample.bytes(), self.format.frame_bytes());
+        for i in 0..frames {
+            let t = (self.frames + i as u64) as f64 / f64::from(self.format.rate);
+            let v = amplitude * (std::f64::consts::TAU * hz * t).sin() as f32;
+            let mut pair = [0u8; 8];
+            device::encode(&wide, &[v, -v], &mut pair[..2 * width]);
+            let at = &mut self.bytes[i * frame..(i + 1) * frame];
+            for (c, chunk) in at.chunks_exact_mut(width).enumerate() {
+                let from = if c == 1 { width } else { 0 };
+                chunk.copy_from_slice(&pair[from..from + width]);
+            }
+        }
+        self.frames += frames as u64;
+        take(&self.bytes, frames, false);
+        Ok(())
+    }
+
+    fn render(&mut self, fill: &mut dyn FnMut(&mut [u8], usize)) -> Result<(), StreamLost> {
+        if self.state().0 {
+            return Err(Self::lost());
+        }
+        let frames = self.format.period_frames as usize;
+        fill(&mut self.bytes, frames);
+        device::decode(&self.format, &self.bytes, &mut self.stereo);
+        let mut d = self.device.lock().unwrap_or_else(|e| e.into_inner());
+        d.events += 1;
+        d.played.extend_from_slice(&self.stereo);
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.clock.cell.store(IDLE, Ordering::Release);
     }
 }
 
@@ -514,7 +1096,23 @@ impl DriverPort for FakeDriver {
         c.epoch_qpc.store(w.epoch, Ordering::Release);
         c.qpc_frequency.store(FAKE_QPC_HZ, Ordering::Release);
         c.copying.store(u32::from(w.copying), Ordering::Release);
-        w.endpoints.insert(number, DriverEndpoint { kind, key: key.clone(), name: name.clone(), block, mapped: false, removed: false });
+        w.endpoints.insert(
+            number,
+            DriverEndpoint {
+                kind,
+                key: key.clone(),
+                name: name.clone(),
+                block,
+                mapped: false,
+                removed: false,
+                engine_frames: 0,
+                stood_still: 0,
+                free_running: false,
+                stream_periods: 0,
+                player: None,
+                recorded: None,
+            },
+        );
         if w.hold_listing {
             w.unlisted.insert(key.clone());
         }
@@ -613,22 +1211,51 @@ impl DriverPort for FakeDriver {
 
 // ---------------------------------------------------------------------------
 
-struct FakeClock(Arc<AtomicI64>);
+/// One thread's handle on the fake counter. Its cell tells the test's
+/// stepping (`FakeSystem::run_until`) what the thread is waiting for.
+struct FakeClock {
+    time: Arc<FakeTime>,
+    cell: Arc<AtomicI64>,
+}
+
+impl FakeClock {
+    fn new(time: &Arc<FakeTime>, state: i64) -> FakeClock {
+        let cell = Arc::new(AtomicI64::new(state));
+        time.waiters.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&cell));
+        FakeClock { time: time.clone(), cell }
+    }
+}
+
+impl Drop for FakeClock {
+    fn drop(&mut self) {
+        self.cell.store(IDLE, Ordering::Release);
+    }
+}
 
 impl BlockClock for FakeClock {
     fn now(&self) -> i64 {
-        self.0.load(Ordering::Acquire)
+        self.time.now.load(Ordering::Acquire)
     }
 
     fn frequency(&self) -> i64 {
         FAKE_QPC_HZ
     }
 
-    /// Waits until the test has stepped the clock far enough.
-    fn wait_until(&mut self, due: i64) {
-        while self.0.load(Ordering::Acquire) < due {
+    /// Waits until the test has stepped the counter far enough.
+    fn wait_until(&mut self, due: i64, cancel: &AtomicBool) {
+        self.cell.store(due, Ordering::Release);
+        while self.time.now.load(Ordering::Acquire) < due {
+            if cancel.load(Ordering::Acquire) {
+                self.cell.store(IDLE, Ordering::Release);
+                return;
+            }
             std::thread::yield_now();
         }
+        self.cell.store(BUSY, Ordering::Release);
+    }
+
+    fn another(&self) -> Box<dyn BlockClock> {
+        Box::new(FakeClock::new(&self.time, IDLE))
     }
 }
 

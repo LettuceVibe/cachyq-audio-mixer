@@ -11,6 +11,7 @@ pub mod audio;
 pub mod control;
 pub mod device;
 pub mod fake;
+pub mod graph;
 pub mod policy;
 mod priority;
 pub mod resample;

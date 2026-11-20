@@ -23,7 +23,9 @@ use cachyq_protocol::{
     AppState, AvailableApp, BusId, BusState, Device, EngineCommand, EngineEvent, Levels, MeterFrame, ProgramStream,
     RackOrder, StreamKind, StripKind, StripState,
 };
-use cachyq_vad_contract::{CreateIn, EndpointKind, HelloIn, HelloOut, Name, CONTRACT_VERSION, MAX_NAME_UNITS};
+use cachyq_vad_contract::{
+    CreateIn, EndpointKind, HelloIn, HelloOut, Name, SampleFormat, CONTRACT_VERSION, MAX_NAME_UNITS,
+};
 
 use crate::app_routes::{self, AppRoutes};
 use crate::appname::{display_app, display_title};
@@ -45,6 +47,10 @@ use super::seams::{
     Role, Seams, Session, SessionSource,
 };
 use super::Inbox;
+
+/// How often the audio side is given time for its own upkeep (freeing what
+/// the audio thread retired, logging its counters, reopening streams).
+const HOUSEKEEPING: Duration = Duration::from_millis(250);
 
 /// The control thread's timings. The defaults are the spec's; tests shorten
 /// the slow ones.
@@ -277,6 +283,7 @@ struct Control {
     frames: FrameCounter,
     next_meter: Instant,
     next_slow: Instant,
+    next_housekeeping: Instant,
     next_change_poll: Instant,
     quit: bool,
 }
@@ -337,6 +344,7 @@ impl Control {
             frames: FrameCounter::default(),
             next_meter: now + timing.meter,
             next_slow: now + timing.slow,
+            next_housekeeping: now + HOUSEKEEPING,
             next_change_poll: now + timing.change_poll,
             quit: false,
         }
@@ -400,6 +408,10 @@ impl Control {
                 self.next_meter = now + self.timing.meter;
             }
             self.meter_tick();
+        }
+        if now >= self.next_housekeeping {
+            self.next_housekeeping = now + HOUSEKEEPING;
+            self.audio.housekeeping();
         }
         if now >= self.next_slow {
             self.next_slow = now + self.timing.slow;
@@ -495,6 +507,8 @@ impl Control {
                     if out.copying != 0 { "; copying mode" } else { "" }
                 );
                 self.hello = Some(out);
+                let format = SampleFormat::from_u32(out.format).unwrap_or(SampleFormat::Float32);
+                self.audio.send(AudioChange::Start { epoch_qpc: epoch, format });
                 true
             }
             Ok(out) => {

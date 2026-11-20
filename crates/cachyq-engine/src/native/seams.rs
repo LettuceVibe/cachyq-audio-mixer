@@ -10,10 +10,11 @@
 
 use std::fmt;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use cachyq_protocol::{BusState, Levels, StripState};
-use cachyq_vad_contract::{CreateIn, CreateOut, EndpointKind, HelloIn, HelloOut, StatusOut};
+use cachyq_vad_contract::{CreateIn, CreateOut, EndpointKind, HelloIn, HelloOut, SampleFormat, StatusOut};
 
 // ---------------------------------------------------------------------------
 // The driver (chapter 70 §1.5)
@@ -84,14 +85,19 @@ pub trait DriverPort: Send {
 // ---------------------------------------------------------------------------
 
 /// The performance counter, and waiting for a block's due time. The control
-/// thread only reads it, for Hello's epoch; the audio thread (W3) waits on it.
+/// thread only reads it, for Hello's epoch; the audio thread waits on it,
+/// and each device I/O thread reads it to stamp what it moved.
 pub trait BlockClock: Send {
     /// The counter now.
     fn now(&self) -> i64;
     /// Counts per second.
     fn frequency(&self) -> i64;
-    /// Blocks until the counter reaches `due`.
-    fn wait_until(&mut self, due: i64);
+    /// Blocks until the counter reaches `due`. It may come back early once
+    /// `cancel` is set; the real clock never waits longer than its caller
+    /// asked, so it need not look.
+    fn wait_until(&mut self, due: i64, cancel: &AtomicBool);
+    /// Another handle on the same counter, for another thread.
+    fn another(&self) -> Box<dyn BlockClock>;
 }
 
 // ---------------------------------------------------------------------------
@@ -249,6 +255,9 @@ pub trait PolicyPort: Send {
 /// owns the audio thread's own message set and may refine this.
 #[derive(Debug, Clone)]
 pub enum AudioChange {
+    /// Hello was answered: block 0 is due at `epoch_qpc`, and the driver's
+    /// endpoints carry samples in `format`. Sent once, before anything else.
+    Start { epoch_qpc: i64, format: SampleFormat },
     /// The whole mixer as it now is: routes, gains, mutes, solo, parameters,
     /// devices and online flags.
     Mixer { strips: Vec<StripState>, buses: Vec<BusState> },
@@ -266,6 +275,10 @@ pub trait AudioLink: Send {
     /// The meters accumulated since the last call, per strip and per bus
     /// in the order of the last `Mixer` change.
     fn drain_meters(&mut self) -> (Vec<Levels>, Vec<Levels>);
+    /// Called a few times a second whether meters are on or not: the audio
+    /// side frees what the audio thread retired, logs what it counted and
+    /// reopens hardware streams that ended.
+    fn housekeeping(&mut self) {}
 }
 
 // ---------------------------------------------------------------------------
