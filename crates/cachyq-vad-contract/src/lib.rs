@@ -20,9 +20,8 @@
 //!   an interface of the root device.
 //!
 //! The draft's packet items (`ControlBlock`, `BlockLayout`, `PACKET_COUNT`,
-//! `RENDER_RING_LAG`, the ring) stay below, marked **superseded**, only so
-//! that the engine builds until its audio thread adopts the frozen layout.
-//! The driver implements none of them.
+//! `RENDER_RING_LAG`, the ring) are gone: the engine's audio thread works
+//! on the frozen layout.
 
 #![no_std]
 
@@ -72,12 +71,8 @@ pub const SAMPLE_RATE: u32 = 48_000;
 pub const CHANNELS: u32 = 2;
 /// One period: 480 frames, 10 ms.
 pub const PERIOD_FRAMES: u32 = 480;
-/// A running stream has two packets of one period each.
-pub const PACKET_COUNT: u32 = 2;
 /// Bytes per frame in either offered format: two 32-bit samples.
 pub const FRAME_BYTES: u32 = 8;
-/// The ring of copying mode, in periods.
-pub const RING_PERIODS: u32 = 8;
 /// The driver accepts at least this many endpoints per handle.
 pub const MIN_ENDPOINTS: u32 = 32;
 /// The longest key or friendly name, in UTF-16 code units.
@@ -321,106 +316,6 @@ pub struct StatusOut {
 }
 
 // ---------------------------------------------------------------------------
-// Endpoint memory (chapter 70 §1.6)
-// ---------------------------------------------------------------------------
-
-/// The first page of an endpoint's block. Both sides read and write it
-/// concurrently, so every field that changes is atomic; the atomics have the
-/// layout of the plain integers the C header declares.
-#[repr(C)]
-#[derive(Debug)]
-pub struct ControlBlock {
-    /// Copied from Hello: the counter value at which block 0 is due.
-    pub epoch_qpc: AtomicI64,
-    /// The performance counter's frequency, in counts per second.
-    pub qpc_frequency: AtomicI64,
-    /// Frames the engine has finished, written after each block.
-    pub engine_frames: AtomicU64,
-    /// The counter value when the engine last wrote `engine_frames`.
-    pub engine_updated_qpc: AtomicI64,
-    /// Frames the driver has completed.
-    pub driver_frames: AtomicU64,
-    /// 1 while the Windows audio engine runs a stream on the endpoint.
-    pub running: AtomicU32,
-    /// The running stream's packet count and length in frames, written by
-    /// the driver when the stream opens; read when `running` turns on.
-    pub packet_count: AtomicU32,
-    pub packet_frames: AtomicU32,
-    /// 1 in copying mode.
-    pub copying: AtomicU32,
-    pub free_runs: AtomicU64,
-    pub missed_periods: AtomicU64,
-    pub streams_opened: AtomicU64,
-    /// Which packet is the engine's in which period. During period `n`
-    /// (from boundary `n` to boundary `n + 1`) the engine's packet is number
-    /// `(n - packet0_period) mod packet_count`: on a render endpoint the one
-    /// it reads, on a capture endpoint the one it writes. The driver writes
-    /// this before it turns `running` on. (Draft addition by the audio
-    /// thread's author, W3: the engine cannot know which of a stream's
-    /// packets came first.)
-    pub packet0_period: AtomicU64,
-}
-
-/// The period, in copying mode, whose ring slot the engine reads from a
-/// render endpoint during period `n`: slot `(n - RENDER_RING_LAG) mod
-/// RING_PERIODS`. The driver copied it in at boundary `n - 1`. A capture
-/// endpoint's engine writes slot `n mod RING_PERIODS` during period `n`.
-/// (Draft, W3.)
-pub const RENDER_RING_LAG: u64 = 2;
-
-/// Where the parts of an endpoint's block sit.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BlockLayout {
-    pub control: usize,
-    pub packets: usize,
-    pub packet_bytes: usize,
-    /// Present in copying mode only.
-    pub ring: Option<usize>,
-    pub ring_bytes: usize,
-    /// The whole block, a whole number of pages.
-    pub len: usize,
-}
-
-const fn round_to_page(n: usize) -> usize {
-    n.div_ceil(PAGE) * PAGE
-}
-
-impl BlockLayout {
-    /// The layout for a block with the default packets, in either mode.
-    pub const fn new(copying: bool) -> BlockLayout {
-        let packet_bytes = (PERIOD_FRAMES * FRAME_BYTES) as usize;
-        let packets = PAGE;
-        let after_packets = packets + round_to_page(packet_bytes * PACKET_COUNT as usize);
-        let ring_bytes = (RING_PERIODS * PERIOD_FRAMES * FRAME_BYTES) as usize;
-        if copying {
-            BlockLayout {
-                control: 0,
-                packets,
-                packet_bytes,
-                ring: Some(after_packets),
-                ring_bytes,
-                len: after_packets + round_to_page(ring_bytes),
-            }
-        } else {
-            BlockLayout { control: 0, packets, packet_bytes, ring: None, ring_bytes: 0, len: after_packets }
-        }
-    }
-
-    /// The offset of packet `i` (0 or 1).
-    pub const fn packet(&self, i: usize) -> usize {
-        self.packets + i * self.packet_bytes
-    }
-
-    /// The offset of ring slot `i` (0 … 7), in copying mode.
-    pub const fn ring_slot(&self, i: usize) -> Option<usize> {
-        match self.ring {
-            Some(at) => Some(at + i * self.packet_bytes),
-            None => None,
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Endpoint memory, frozen (contract version 1)
 // ---------------------------------------------------------------------------
 
@@ -560,10 +455,7 @@ const _: () = {
     assert!(size_of::<RemoveAllOut>() == 4);
     assert!(size_of::<Counters>() == 24);
     assert!(size_of::<StatusOut>() == 32);
-    assert!(size_of::<ControlBlock>() == 88);
-    assert!(size_of::<ControlBlock>() <= PAGE);
-    assert!(offset_of!(ControlBlock, running) == 40);
-    assert!(offset_of!(ControlBlock, free_runs) == 56);
+    assert!(size_of::<EndpointControl>() <= PAGE);
     assert!(size_of::<EndpointControl>() == 88);
     assert!(offset_of!(EndpointControl, stream_run_qpc) == 40);
     assert!(offset_of!(EndpointControl, running) == 48);
@@ -648,23 +540,5 @@ mod tests {
         assert_eq!(render_read_start(1000), Some(520));
         assert_eq!(capture_write_start(0), 480);
         assert_eq!(capture_write_start(1000), 1480);
-    }
-
-    #[test]
-    fn the_block_is_whole_pages_with_page_aligned_parts() {
-        for copying in [false, true] {
-            let l = BlockLayout::new(copying);
-            assert_eq!(l.len % PAGE, 0);
-            assert_eq!(l.packets % PAGE, 0);
-            assert_eq!(l.packet(1) - l.packet(0), 3840);
-            assert!(l.packet(1) + l.packet_bytes <= l.ring.unwrap_or(l.len));
-            if let Some(r) = l.ring {
-                assert_eq!(r % PAGE, 0);
-                assert_eq!(l.ring_bytes, 3840 * 8);
-                assert!(r + l.ring_bytes <= l.len);
-            }
-        }
-        assert_eq!(BlockLayout::new(false).len, 3 * PAGE);
-        assert_eq!(BlockLayout::new(true).len, 11 * PAGE);
     }
 }
