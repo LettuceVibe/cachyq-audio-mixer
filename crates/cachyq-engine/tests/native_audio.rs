@@ -21,14 +21,14 @@ use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use cachyq_engine::native::device::SampleType;
-use cachyq_engine::native::fake::{FakeDeviceSpec, FakeSystem, Player, FAKE_PERIOD};
+use cachyq_engine::native::fake::{FakeDeviceSpec, FakeSystem, Player, FAKE_PERIOD, FAKE_QPC_HZ};
 use cachyq_engine::native::graph::{Engine, Probe, Stage, StageSlot};
 use cachyq_engine::native::resample::MAX_ADJUST;
 use cachyq_engine::native::rt;
 use cachyq_engine::native::seams::{AudioChange, AudioLink, DriverPort, Flow, Role};
 use cachyq_engine::native::spawn_with;
 use cachyq_protocol::{BusId, BusState, EngineCommand, EngineEvent, Levels, StripKind, StripState, Target};
-use cachyq_vad_contract::{CreateIn, EndpointKind, HelloIn, Name, SampleFormat, CONTRACT_VERSION};
+use cachyq_vad_contract::{CreateIn, EndpointKind, HelloIn, Name, SampleFormat, CONTRACT_VERSION, ENDPOINT_FORMAT};
 use fixtures::{assert_close, bus, hardware_strip, routes, scratch, virtual_strip};
 
 // ---------------------------------------------------------------------------
@@ -87,25 +87,30 @@ struct Rig {
     probe: Probe,
     driver: Box<dyn DriverPort>,
     numbers: Vec<(String, u32)>,
+    /// Where each endpoint's block is mapped.
+    blocks: Vec<(String, usize)>,
 }
 
 impl Rig {
     fn new() -> Rig {
-        Rig::with(false, SampleFormat::Float32)
+        Rig::with(ENDPOINT_FORMAT)
     }
 
-    fn with(copying: bool, format: SampleFormat) -> Rig {
+    /// A rig whose driver offers `format` (the real one offers the
+    /// contract's 32-bit integers).
+    fn with(format: SampleFormat) -> Rig {
         let sys = FakeSystem::new();
-        sys.set_copying(copying);
+        sys.set_format(format);
         let mut driver = sys.seams("/nonexistent").driver;
         driver.open().unwrap();
         let epoch = sys.clock_now() + FAKE_PERIOD;
-        driver.hello(&HelloIn { contract_version: CONTRACT_VERSION, reserved: 0, epoch_qpc: epoch }).unwrap();
+        let hello = driver.hello(&HelloIn { contract_version: CONTRACT_VERSION, reserved: 0, epoch_qpc: epoch }).unwrap();
+        assert_eq!(hello.format, format as u32);
         let mut engine = Engine::new(sys.block_clock(), Some(sys.stream_opener()));
         let probe = engine.probe();
         engine.send(AudioChange::Start { epoch_qpc: epoch, format });
         sys.await_waiters(1);
-        Rig { sys, engine, probe, driver, numbers: Vec::new() }
+        Rig { sys, engine, probe, driver, numbers: Vec::new(), blocks: Vec::new() }
     }
 
     /// Creates and maps a driver endpoint and hands it to the audio side.
@@ -114,7 +119,13 @@ impl Rig {
         let number = self.driver.create(&req).unwrap().endpoint;
         let mapping = self.driver.map(number).unwrap();
         self.numbers.push((key.to_owned(), number));
+        self.blocks.push((key.to_owned(), mapping.base.as_ptr() as usize));
         self.engine.send(AudioChange::EndpointUp { key: key.to_owned(), kind, mapping });
+    }
+
+    /// The address of a live endpoint's block.
+    fn driver_block(&self, key: &str) -> *const u8 {
+        self.blocks.iter().rev().find(|(k, _)| k == key).expect("a mapped endpoint").1 as *const u8
     }
 
     /// Takes an endpoint away in the control thread's order: the audio side
@@ -231,7 +242,7 @@ fn impulse(period: u64, frame: usize) -> Player {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn win09_the_reference_chain_keeps_levels_and_adds_one_period() {
+fn win09_the_reference_chain_keeps_levels_and_adds_two_periods() {
     let mut rig = Rig::new();
     rig.reference_chain();
     assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
@@ -273,8 +284,9 @@ fn win09_the_reference_chain_keeps_levels_and_adds_one_period() {
     let written_at = (playing_from + 3) * BLOCK + 100;
     let arrived_at = recording_from * BLOCK + hits[0] as u64;
     let latency = arrived_at - written_at;
+    // One period behind the render position, one ahead of the capture one.
     println!("WIN-09 latency inside the engine: {latency} frames (limit 960)");
-    assert_eq!(latency, 480);
+    assert_eq!(latency, 960);
     assert_eq!(heard[hits[0]], 1.0, "and at full level");
     assert_eq!(rig.sys.counters(STRIP1).unwrap().missed_periods, 0);
     assert_eq!(rig.sys.counters(B1).unwrap().free_runs, 0);
@@ -282,52 +294,52 @@ fn win09_the_reference_chain_keeps_levels_and_adds_one_period() {
 }
 
 #[test]
-fn win09_copying_mode_adds_one_more_period() {
-    let mut rig = Rig::with(true, SampleFormat::Float32);
-    rig.reference_chain();
-    rig.sys.run_periods(4);
-    let playing_from = rig.sys.next_boundary();
-    assert!(rig.sys.play(STRIP1, impulse(3, 100)));
-    let recording_from = rig.sys.next_boundary();
-    assert!(rig.sys.record(B1));
-    let written_at = (playing_from + 3) * BLOCK + 100;
-    // The engine writes period n into ring slot n mod 8: look there.
-    let mut in_ring = None;
-    for _ in 0..12 {
-        rig.sys.run_periods(1);
-        let period = rig.sys.next_boundary() - 1;
-        let slot = left(&rig.sys.read_ring_slot(B1, (period % 8) as usize).unwrap());
-        if let Some(frame) = slot.iter().position(|s| *s > 0.5) {
-            in_ring.get_or_insert(period * BLOCK + frame as u64);
-        }
+fn a_stream_may_start_at_any_moment_and_the_latency_is_the_same() {
+    // Quarter periods on the fake counter: 120 frames each.
+    let quarter = FAKE_PERIOD / 4;
+    for (play_shift, record_shift, lead) in [(0, 0, 480), (1, 0, 480), (0, 3, 480), (2, 1, 480), (3, 3, 46), (1, 2, 0)] {
+        let mut rig = Rig::new();
+        rig.reference_chain();
+        rig.sys.set_write_lead(STRIP1, lead);
+        rig.sys.run_periods(2);
+        rig.sys.run_until(rig.sys.clock_now() + record_shift * quarter);
+        let recording_from = rig.sys.clock_now();
+        assert!(rig.sys.record(B1));
+        rig.sys.run_periods(2);
+        rig.sys.run_until(rig.sys.clock_now() + play_shift * quarter);
+        let playing_from = rig.sys.clock_now();
+        assert!(rig.sys.play(STRIP1, impulse(2, 7)));
+        rig.sys.run_periods(10);
+        let heard = left(&rig.sys.recorded(B1));
+        let hits: Vec<usize> = heard.iter().enumerate().filter(|(_, s)| **s > 0.5).map(|(i, _)| i).collect();
+        assert_eq!(hits.len(), 1, "the impulse arrives once (shifts {play_shift}/{record_shift})");
+        // Both streams count frames from their own start.
+        let frames_between = (recording_from - playing_from) * 48_000 / FAKE_QPC_HZ;
+        let latency = frames_between + hits[0] as i64 - (2 * 480 + 7);
+        assert_eq!(latency, 960, "shifts {play_shift}/{record_shift}, written {lead} frames ahead");
+        assert_eq!(rig.sys.counters(B1).unwrap().missed_periods, 0);
     }
-    let latency = in_ring.expect("the impulse reaches B1's ring") - written_at;
-    println!("WIN-09 latency inside the engine, copying mode: {latency} frames (limit 1440)");
-    assert_eq!(latency, 960);
-    // The recorder hears it a period after that: the driver's own copy.
-    let heard = left(&rig.sys.recorded(B1));
-    let at = heard.iter().position(|s| *s > 0.5).expect("the recorder hears it") as u64;
-    assert_eq!(recording_from * BLOCK + at - written_at, 1440);
-    assert_eq!(rig.sys.counters(B1).unwrap().missed_periods, 0);
 }
 
 #[test]
-fn a_streams_first_packet_may_fall_on_any_period() {
-    for (play_shift, record_shift) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-        let mut rig = Rig::new();
-        rig.reference_chain();
-        rig.sys.run_periods(2 + record_shift);
-        let recording_from = rig.sys.next_boundary();
-        assert!(rig.sys.record(B1));
-        rig.sys.run_periods(2 + play_shift);
-        let playing_from = rig.sys.next_boundary();
-        assert!(rig.sys.play(STRIP1, impulse(2, 7)));
-        rig.sys.run_periods(8);
-        let heard = left(&rig.sys.recorded(B1));
-        let at = heard.iter().position(|s| *s > 0.5).expect("the impulse arrives") as u64;
-        let latency = recording_from * BLOCK + at - ((playing_from + 2) * BLOCK + 7);
-        assert_eq!(latency, 480, "shifts {play_shift}/{record_shift}");
-    }
+fn a_period_that_wraps_round_the_buffers_end_is_whole() {
+    let mut rig = Rig::new();
+    rig.reference_chain();
+    rig.sys.run_periods(2);
+    // Started 100 frames off the grid, so every sixth period or so wraps.
+    rig.sys.run_until(rig.sys.clock_now() + FAKE_PERIOD * 100 / 480);
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    rig.sys.run_until(rig.sys.clock_now() + FAKE_PERIOD * 77 / 480);
+    assert!(rig.sys.record(B1));
+    rig.sys.run_periods(60);
+    let tape = left(&rig.sys.recorded(B1));
+    // After the first periods the tone is whole across every wrap.
+    let tone = &tape[4 * 480..];
+    assert!(tone.len() >= 50 * 480);
+    assert_close(peak_db(tone), -6.021, 0.02, "peak");
+    assert_close(rms_db(tone), -9.031, 0.05, "RMS");
+    assert!(largest_step(tone) <= 0.066, "a step of {}", largest_step(tone));
+    assert!(longest_silence(tone) < 48);
 }
 
 // ---------------------------------------------------------------------------
@@ -352,7 +364,10 @@ fn win07_a_stalled_audio_thread_costs_silence_and_recovers() {
     let strip = rig.sys.counters(STRIP1).unwrap();
     assert_eq!(strip.free_runs, 1, "the driver free-ran once on strip 1's endpoint");
     assert_eq!(rig.sys.counters(B1).unwrap().free_runs, 1);
-    assert!(strip.missed_periods >= 18, "missed {}", strip.missed_periods);
+    // The driver counts a missed period until it free-runs, three periods
+    // in, and one more for the late block when the thread comes back.
+    println!("WIN-07 missed periods: strip 1 {}, B1 {}", strip.missed_periods, rig.sys.counters(B1).unwrap().missed_periods);
+    assert!((1..=4).contains(&strip.missed_periods), "missed {}", strip.missed_periods);
     assert_eq!(rig.probe.late_blocks(), 1);
     assert_eq!(rig.probe.skipped_blocks(), 19, "two blocks back to back, the rest skipped");
 
@@ -429,6 +444,38 @@ fn blocks_are_due_at_absolute_times_and_a_late_thread_runs_at_most_two() {
     assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (2, 4));
 }
 
+#[test]
+fn a_block_one_period_late_still_reads_its_own_period() {
+    let mut rig = Rig::new();
+    rig.reference_chain();
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    assert!(rig.sys.record(B1));
+    rig.sys.run_periods(10);
+
+    // Woken a period and a half late: two blocks back to back. The render
+    // buffer still holds the late block's period, so the strip hears no
+    // gap; the recorder loses the one period nobody wrote in time.
+    rig.probe.stall(3 * FAKE_PERIOD / 2);
+    let (strips, _) = rig.levels_over(4);
+    assert_levels(strips[0], -6.021, -9.031, 0.02, "strip 1 across the late wake-up");
+    assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (1, 0));
+    rig.sys.run_periods(6);
+
+    let tape = left(&rig.sys.recorded(B1));
+    let silent: Vec<usize> = (10 * 480..tape.len()).filter(|i| tape[*i] == 0.0 && tape[*i - 1] == 0.0).collect();
+    let (first, last) = (silent[0] - 1, silent[silent.len() - 1]);
+    assert_eq!(last - first + 1, silent.len() + 1, "one gap");
+    assert!((479..=482).contains(&(last - first + 1)), "a gap of {} frames", last - first + 1);
+    // Either side of the gap the tone is the one played, two periods on:
+    // nothing was read twice or from the wrong place.
+    for i in (4 * 480..first).chain(last + 1..tape.len()) {
+        let played = 0.5 * (std::f64::consts::TAU * 1000.0 * (i - 960) as f64 / 48_000.0).sin();
+        assert!((f64::from(tape[i]) - played).abs() < 1e-6, "frame {i}: {} for {played}", tape[i]);
+    }
+    assert_eq!(rig.sys.counters(B1).unwrap().missed_periods, 1);
+    assert_eq!(rig.sys.counters(B1).unwrap().free_runs, 0);
+}
+
 // ---------------------------------------------------------------------------
 // The block: volume, mute, solo, routes, summing, meters
 // ---------------------------------------------------------------------------
@@ -503,7 +550,8 @@ fn strips_sum_into_buses_linearly_after_volume_and_effective_mute() {
     assert_close(peak_db(&left(&rig.sys.recorded(B1)[skip..])), -0.021, 0.02, "the recorder hears the bus volume");
     buses[0].mute = true;
     rig.mixer(&strips, &buses);
-    rig.sys.run_periods(2);
+    // The ramp's block, and the period the engine writes ahead.
+    rig.sys.run_periods(3);
     let skip = rig.sys.recorded(B1).len();
     let (s, b) = rig.levels_over(10);
     assert_levels(s[0], -6.021, -9.031, 0.02, "a bus mute does not reach the strip");
@@ -838,11 +886,19 @@ fn every_endpoint_is_told_the_engines_progress_until_it_is_taken_away() {
     rig.sys.run_periods(3);
     assert_levels(rig.levels_over(10).0[0], -6.021, -9.031, 0.02, "strip 1, created again");
 
-    // A capture endpoint is written whether or not a program records.
+    // A capture endpoint is written only while a stream runs on it: a
+    // stream starts on silence, and what the engine wrote for one stream
+    // is not left for the next.
     rig.sys.stop_stream(B1);
     rig.sys.run_periods(4);
-    let written = (0..2).map(|i| rig.sys.read_packet(B1, i).unwrap()).all(|p| peak_db(&p) > -7.0);
-    assert!(written, "B1's packets carry the tone with no recorder");
+    assert!(rig.sys.record(B1));
+    let fresh = rig.sys.read_frames(B1, 0, 2560).unwrap();
+    assert!(fresh.iter().all(|s| *s == 0.0), "a new stream's buffer is silent");
+    rig.sys.run_periods(4);
+    let tape = left(&rig.sys.recorded(B1));
+    assert_eq!(tape.len(), 4 * 480);
+    assert!(tape[..480].iter().all(|s| *s == 0.0), "nothing was written before the stream ran");
+    assert_close(peak_db(&tape[2 * 480..]), -6.021, 0.02, "the tone, two periods on");
     rig.remove_endpoint(B1);
     rig.remove_endpoint(HOLD);
     rig.sys.run_periods(5);
@@ -850,17 +906,28 @@ fn every_endpoint_is_told_the_engines_progress_until_it_is_taken_away() {
 }
 
 #[test]
-fn a_stream_with_packets_the_contract_does_not_allow_is_silent() {
+fn a_stream_with_a_buffer_the_engine_cannot_use_is_silent() {
     let mut rig = Rig::new();
     rig.reference_chain();
-    for (count, frames) in [(3, 480), (2, 441), (0, 480)] {
-        assert!(rig.sys.start_stream_shaped(STRIP1, count, frames));
+    // Too short to work on, none at all, and longer than the block.
+    for frames in [1440, 0, 2561, u32::MAX] {
+        assert!(rig.sys.start_stream_shaped(STRIP1, frames));
         assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+        assert!(rig.sys.start_stream_shaped(B1, frames));
         rig.sys.run_periods(3);
-        assert_eq!(rig.levels_over(5).0[0], SILENT, "{count} packets of {frames} frames");
+        assert_eq!(rig.levels_over(5).0[0], SILENT, "a buffer of {frames} frames");
+        assert!(rig.sys.read_frames(B1, 0, 2560).unwrap().iter().all(|s| *s == 0.0), "{frames}: nothing written");
         rig.sys.stop_stream(STRIP1);
+        rig.sys.stop_stream(B1);
         rig.sys.run_periods(2);
     }
+    // A shorter buffer that still has room is used.
+    assert!(rig.sys.start_stream_shaped(STRIP1, 1920));
+    assert!(rig.sys.play(STRIP1, Box::new(|_, out| out.fill(0.5))));
+    rig.sys.run_periods(3);
+    assert_close(f64::from(rig.levels_over(5).0[0][0]), -6.021, 0.02, "a buffer of four periods");
+    rig.sys.stop_stream(STRIP1);
+    rig.sys.run_periods(2);
     // The next ordinary stream plays.
     assert!(rig.sys.play(STRIP1, Box::new(|_, out| out.fill(0.5))));
     rig.sys.run_periods(3);
@@ -868,27 +935,46 @@ fn a_stream_with_packets_the_contract_does_not_allow_is_silent() {
 }
 
 #[test]
-fn integer_endpoints_are_converted_at_the_endpoint() {
-    let mut rig = Rig::with(false, SampleFormat::Int32);
+fn the_endpoints_integers_are_converted_at_the_endpoint() {
+    let mut rig = Rig::new();
     rig.reference_chain();
-    let half = f32::from_bits((1i32 << 30) as u32);
     assert!(rig.sys.play(
         STRIP1,
         Box::new(move |_, out| {
             for pair in out.chunks_exact_mut(2) {
-                pair[0] = half;
-                pair[1] = f32::from_bits((-(1i32 << 30)) as u32);
+                pair[0] = 0.5;
+                pair[1] = -0.5;
             }
         })
     ));
     assert!(rig.sys.record(B1));
     rig.sys.run_periods(5);
+    // In the buffers themselves: half of full scale, either sign.
+    let (render, capture) = (rig.driver_block(STRIP1), rig.driver_block(B1));
+    let at = cachyq_vad_contract::EndpointLayout::frame(700, 2560);
+    // SAFETY: both mappings hold the contract's whole block.
+    let seen = |base: *const u8| unsafe { [*(base.add(at) as *const i32), *(base.add(at + 4) as *const i32)] };
+    assert_eq!(seen(render), [1 << 30, -(1 << 30)]);
+    assert_eq!(seen(capture), [1 << 30, -(1 << 30)]);
     let (s, _) = rig.levels_over(5);
     assert_close(f64::from(s[0][0]), -6.021, 0.001, "an integer half reads as 0.5");
     assert_close(f64::from(s[0][1]), -6.021, 0.001, "on both channels");
     let tape = rig.sys.recorded(B1);
-    let last = &tape[tape.len() - 2..];
-    assert_eq!((last[0].to_bits() as i32, last[1].to_bits() as i32), (1 << 30, -(1 << 30)));
+    assert_eq!(tape[tape.len() - 2..], [0.5, -0.5]);
+}
+
+#[test]
+fn a_driver_that_offers_float_is_served_too() {
+    let mut rig = Rig::with(SampleFormat::Float32);
+    rig.reference_chain();
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    assert!(rig.sys.record(B1));
+    rig.sys.run_periods(5);
+    let (s, b) = rig.levels_over(10);
+    assert_levels(s[0], -6.021, -9.031, 0.02, "strip 1");
+    assert_levels(b[0], -6.021, -9.031, 0.02, "B1");
+    let tape = left(&rig.sys.recorded(B1));
+    assert_close(peak_db(&tape[tape.len() - 4800..]), -6.021, 0.02, "the recorder");
 }
 
 // ---------------------------------------------------------------------------

@@ -112,9 +112,10 @@ impl Rig {
         let mut driver = sys.seams("/nonexistent").driver;
         driver.open().unwrap();
         let epoch = sys.clock_now() + FAKE_PERIOD;
-        driver.hello(&HelloIn { contract_version: CONTRACT_VERSION, reserved: 0, epoch_qpc: epoch }).unwrap();
+        let hello = driver.hello(&HelloIn { contract_version: CONTRACT_VERSION, reserved: 0, epoch_qpc: epoch }).unwrap();
+        let format = SampleFormat::from_u32(hello.format).expect("a format the contract knows");
         let mut link = make(Engine::new(sys.block_clock(), Some(sys.stream_opener())));
-        link.send(AudioChange::Start { epoch_qpc: epoch, format: SampleFormat::Float32 });
+        link.send(AudioChange::Start { epoch_qpc: epoch, format });
         sys.await_waiters(1);
         Rig { sys, link, driver }
     }

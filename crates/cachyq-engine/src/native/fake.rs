@@ -8,8 +8,9 @@
 //!
 //! The fake driver keeps the contract: endpoints get real memory with the
 //! contract crate's layout, and the fake also plays the Windows audio
-//! engine's side of an endpoint (opening a stream, filling render packets,
-//! reading capture packets). Nothing advances by itself.
+//! engine's side of an endpoint (starting a stream, writing a render
+//! endpoint's cyclic buffer ahead of the position, reading a capture
+//! endpoint's behind it). Nothing advances by itself.
 
 use std::alloc::{self, Layout};
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,8 +21,9 @@ use std::time::{Duration, Instant};
 
 use cachyq_protocol::Levels;
 use cachyq_vad_contract::{
-    BlockLayout, ControlBlock, CreateIn, CreateOut, EndpointKind, HelloIn, HelloOut, SampleFormat, StatusOut,
-    CONTRACT_VERSION, MIN_ENDPOINTS, PACKET_COUNT, PAGE, PERIOD_FRAMES, RING_PERIODS,
+    stream_position, CreateIn, CreateOut, EndpointControl, EndpointKind, EndpointLayout, HelloIn, HelloOut,
+    SampleFormat, StatusOut, BUFFER_FRAMES, CONTRACT_VERSION, ENDPOINT_FORMAT, FREE_RUN_PERIODS, MIN_ENDPOINTS, PAGE,
+    PERIOD_FRAMES,
 };
 
 use super::device::{self, DeviceStream, SampleType, StreamFormat, StreamLost, StreamOpener};
@@ -95,10 +97,10 @@ impl Block {
         Block { ptr, layout }
     }
 
-    fn control(&self) -> &ControlBlock {
-        // SAFETY: the block starts with a zeroed control block, page-aligned,
+    fn control(&self) -> &EndpointControl {
+        // SAFETY: the block starts with a zeroed control page, page-aligned,
         // and lives as long as `self`; its fields are atomics.
-        unsafe { &*(self.ptr.as_ptr() as *const ControlBlock) }
+        unsafe { &*(self.ptr.as_ptr() as *const EndpointControl) }
     }
 }
 
@@ -118,118 +120,137 @@ struct DriverEndpoint {
     key: String,
     name: String,
     block: Arc<Block>,
+    /// The sample format the driver said in Hello.
+    format: SampleFormat,
     mapped: bool,
     removed: bool,
-    // ---- the driver's timer and the Windows audio engine, played by the fake
+    // ---- the driver's timer
     /// The engine's frame counter at the last boundary, and for how many
     /// boundaries it has stood still.
     engine_frames: u64,
-    stood_still: u32,
+    stood_still: u64,
     free_running: bool,
-    /// Periods the running stream has had.
-    stream_periods: u64,
+    // ---- the Windows audio engine, played by the fake
+    /// How far ahead of the position a render buffer is written, in frames.
+    write_lead: u64,
+    /// Whole periods of the running stream written into a render buffer.
+    written_periods: u64,
+    /// Frames of the running stream a recorder has been given.
+    read_frames: u64,
     player: Option<Player>,
     /// What a recording program has received, while one records.
     recorded: Option<Vec<f32>>,
 }
 
 impl DriverEndpoint {
-    fn packet_ptr(&self, layout: &BlockLayout, period: u64) -> *mut f32 {
-        let c = self.block.control();
-        let count = u64::from(c.packet_count.load(Ordering::Acquire)).max(1);
-        let index = period.wrapping_sub(c.packet0_period.load(Ordering::Acquire)) % count;
-        // SAFETY: the layout keeps every packet inside the block.
-        unsafe { self.block.ptr.as_ptr().add(layout.packet(index as usize % PACKET_COUNT as usize)) as *mut f32 }
+    /// Where stream frame `frame` sits, if the stream's buffer is one the
+    /// block has room for.
+    fn frame_ptr(&self, frame: u64, buffer_frames: u32) -> Option<*mut u32> {
+        if buffer_frames == 0 || buffer_frames > BUFFER_FRAMES {
+            return None;
+        }
+        // SAFETY: the contract's layout keeps every frame of a buffer no
+        // longer than `BUFFER_FRAMES` inside the block.
+        Some(unsafe { self.block.ptr.as_ptr().add(EndpointLayout::frame(frame, buffer_frames)) as *mut u32 })
     }
 
-    fn slot_ptr(&self, layout: &BlockLayout, period: u64) -> Option<*mut f32> {
-        let at = layout.ring_slot((period % u64::from(RING_PERIODS)) as usize)?;
-        // SAFETY: as above, for the ring.
-        Some(unsafe { self.block.ptr.as_ptr().add(at) as *mut f32 })
+    fn put(&self, frame: u64, buffer_frames: u32, pair: [f32; 2]) {
+        let Some(at) = self.frame_ptr(frame, buffer_frames) else { return };
+        for (c, v) in pair.into_iter().enumerate() {
+            let bits = match self.format {
+                SampleFormat::Float32 => v.to_bits(),
+                SampleFormat::Int32 => (f64::from(v) * 2_147_483_648.0).clamp(-2_147_483_648.0, 2_147_483_647.0) as i32 as u32,
+            };
+            // SAFETY: one frame is two samples; the engine may be reading.
+            unsafe { at.add(c).write_volatile(bits) };
+        }
     }
 
-    /// The driver's work at period boundary `n` (chapter 70 §1.6), and the
-    /// Windows audio engine's: the program's next period goes into the
-    /// render packet, the completed capture packet goes to the recorder.
-    fn boundary(&mut self, n: u64) {
+    fn get(&self, frame: u64, buffer_frames: u32) -> [f32; 2] {
+        let Some(at) = self.frame_ptr(frame, buffer_frames) else { return [0.0; 2] };
+        [0, 1].map(|c| {
+            // SAFETY: as in `put`.
+            let bits = unsafe { at.add(c).read_volatile() };
+            match self.format {
+                SampleFormat::Float32 => f32::from_bits(bits),
+                SampleFormat::Int32 => (f64::from(bits as i32) / 2_147_483_648.0) as f32,
+            }
+        })
+    }
+
+    /// What happens just before period boundary `n`, which falls at counter
+    /// value `at`: first the Windows audio engine's side of a running
+    /// stream, then the driver's boundary timer (chapter 70 §1.6).
+    ///
+    /// Windows works on the cyclic buffer by itself. A render buffer is
+    /// written `write_lead` frames ahead of the position, in whole periods
+    /// of the stream; a recorder is given everything behind the position.
+    fn boundary(&mut self, n: u64, at: i64) {
         let c = self.block.control();
-        let copying = c.copying.load(Ordering::Acquire) != 0;
-        let layout = BlockLayout::new(copying);
-        let running = c.running.load(Ordering::Acquire) != 0;
-        let frames = c.engine_frames.load(Ordering::Acquire);
-        if frames == self.engine_frames {
-            self.stood_still = self.stood_still.saturating_add(1);
-        } else {
+        let period = u64::from(PERIOD_FRAMES);
+        c.driver_frames.store(n * period, Ordering::Release);
+        let engine = c.engine_frames.load(Ordering::Acquire);
+        if c.running.load(Ordering::Acquire) == 0 {
             self.stood_still = 0;
             self.free_running = false;
-        }
-        self.engine_frames = frames;
-        // The engine has finished block n - 1 when its counter says so.
-        let kept_up = frames >= n * u64::from(PERIOD_FRAMES);
-        if running && self.stream_periods > 0 {
-            if !kept_up {
-                c.missed_periods.fetch_add(1, Ordering::AcqRel);
-            }
-            if self.stood_still >= 3 && !self.free_running {
-                self.free_running = true;
-                c.free_runs.fetch_add(1, Ordering::AcqRel);
-            }
-        }
-        c.driver_frames.fetch_add(u64::from(PERIOD_FRAMES), Ordering::AcqRel);
-        if !running {
+            self.engine_frames = engine;
             return;
         }
-        let silence = !kept_up || self.free_running;
+        let buffer_frames = c.buffer_frames.load(Ordering::Acquire);
+        let position = stream_position(at - c.stream_run_qpc.load(Ordering::Acquire), FAKE_QPC_HZ);
+
         match self.kind {
-            // The engine wrote period n - 1; it goes out now.
-            EndpointKind::Capture => {
-                if let Some(last) = n.checked_sub(1) {
-                    let done = self.packet_ptr(&layout, last);
-                    // SAFETY: both ranges are one period inside the block.
-                    unsafe {
-                        if copying {
-                            // Copying mode: a period more. What the engine
-                            // wrote goes into the next packet; the one
-                            // before it is the one that completes.
-                            let next = self.packet_ptr(&layout, n);
-                            match self.slot_ptr(&layout, last) {
-                                Some(slot) if !silence => std::ptr::copy_nonoverlapping(slot, next, PERIOD_SAMPLES),
-                                _ => std::ptr::write_bytes(next, 0, PERIOD_SAMPLES),
-                            }
-                        } else if silence {
-                            std::ptr::write_bytes(done, 0, PERIOD_SAMPLES);
-                        }
-                        // A recorder gets the periods its stream was open for.
-                        if let (Some(tape), true) = (&mut self.recorded, self.stream_periods > 0) {
-                            tape.extend_from_slice(std::slice::from_raw_parts(done, PERIOD_SAMPLES));
-                        }
+            EndpointKind::Render => {
+                let mut samples = [0f32; PERIOD_SAMPLES];
+                while self.written_periods * period < position + self.write_lead {
+                    match &mut self.player {
+                        Some(play) => play(self.written_periods, &mut samples),
+                        None => samples.fill(0.0),
                     }
+                    for (i, pair) in samples.chunks_exact(2).enumerate() {
+                        self.put(self.written_periods * period + i as u64, buffer_frames, [pair[0], pair[1]]);
+                    }
+                    self.written_periods += 1;
                 }
             }
-            EndpointKind::Render => {
-                // SAFETY: as above.
-                unsafe {
-                    if copying {
-                        // The packet the program filled during period n - 1
-                        // is copied into the ring.
-                        if let (Some(last), false) = (n.checked_sub(1), self.stream_periods == 0) {
-                            let filled = self.packet_ptr(&layout, last + 1);
-                            if let Some(slot) = self.slot_ptr(&layout, last) {
-                                std::ptr::copy_nonoverlapping(filled, slot, PERIOD_SAMPLES);
-                            }
-                        }
-                    }
-                    // The program fills, during period n, the packet the
-                    // engine reads in period n + 1.
-                    let filling = std::slice::from_raw_parts_mut(self.packet_ptr(&layout, n + 1), PERIOD_SAMPLES);
-                    match &mut self.player {
-                        Some(play) => play(self.stream_periods, filling),
-                        None => filling.fill(0.0),
+            EndpointKind::Capture => {
+                for frame in self.read_frames..position {
+                    let pair = self.get(frame, buffer_frames);
+                    if let Some(tape) = &mut self.recorded {
+                        tape.extend_from_slice(&pair);
                     }
                 }
+                self.read_frames = position;
             }
         }
-        self.stream_periods += 1;
+
+        // The timer: it only watches the engine.
+        if engine != self.engine_frames {
+            self.engine_frames = engine;
+            self.stood_still = 0;
+            self.free_running = false;
+        } else {
+            self.stood_still = self.stood_still.saturating_add(1);
+        }
+        let silent = if self.free_running {
+            true
+        } else if self.stood_still >= FREE_RUN_PERIODS {
+            self.free_running = true;
+            c.free_runs.fetch_add(1, Ordering::AcqRel);
+            true
+        } else if engine < n * period {
+            // Block n - 1 is not finished: more than a period late.
+            c.missed_periods.fetch_add(1, Ordering::AcqRel);
+            true
+        } else {
+            false
+        };
+        if silent && self.kind == EndpointKind::Capture && buffer_frames == BUFFER_FRAMES {
+            // What Windows reads next is what the engine failed to write.
+            for frame in position..position + 2 * period {
+                self.put(frame, buffer_frames, [0.0; 2]);
+            }
+        }
     }
 }
 
@@ -279,7 +300,7 @@ struct World {
     in_use_until: Option<Instant>,
     hello_version: Option<u32>,
     max_endpoints: Option<u32>,
-    copying: bool,
+    format: Option<SampleFormat>,
     refuse_keys: BTreeSet<String>,
     handle_open: bool,
     hello_done: bool,
@@ -455,32 +476,32 @@ impl FakeSystem {
         self.w().endpoints.values().find(|e| e.key == key && !e.removed).map(|e| e.block.clone())
     }
 
-    /// A program opens a stream on the endpoint: the running flag turns on
-    /// with two packets of one period.
+    /// A program starts a stream on the endpoint, now: one cyclic buffer of
+    /// the length Windows asks for, silent, with its position at 0.
     pub fn start_stream(&self, key: &str) -> bool {
+        self.start_stream_shaped(key, BUFFER_FRAMES)
+    }
+
+    /// Starts a stream whose buffer has a length of the test's choosing.
+    /// (The real driver refuses every length but the contract's.)
+    pub fn start_stream_shaped(&self, key: &str, buffer_frames: u32) -> bool {
         let Some(b) = self.block_of(key) else { return false };
         let c = b.control();
         if c.running.load(Ordering::Acquire) != 0 {
             return true;
         }
-        let (next, kind) = {
-            let mut w = self.w();
-            let next = w.next_boundary;
-            let kind = w.endpoints.values_mut().find(|e| e.key == key && !e.removed).map(|e| {
-                e.stream_periods = 0;
-                e.kind
-            });
-            (next, kind)
-        };
-        // The stream's first packet: a program fills it during the period
-        // that starts at the next boundary, so the engine reads it one
-        // period later; a capture stream's first packet is the engine's to
-        // write in that very period.
-        let first = if kind == Some(EndpointKind::Render) { next + 1 } else { next };
-        c.packet_count.store(2, Ordering::Release);
-        c.packet_frames.store(PERIOD_FRAMES, Ordering::Release);
-        c.packet0_period.store(first, Ordering::Release);
+        let now = self.clock_now();
+        self.endpoint_mut(key, |e| {
+            e.written_periods = 0;
+            e.read_frames = 0;
+        });
+        // SAFETY: the buffer is the block's last five pages.
+        unsafe { std::ptr::write_bytes(b.ptr.as_ptr().add(EndpointLayout::BUFFER), 0, EndpointLayout::BUFFER_BYTES) };
         c.streams_opened.fetch_add(1, Ordering::AcqRel);
+        // As the driver does: everything about the run, then the flag.
+        c.stream_run_qpc.store(now, Ordering::Release);
+        c.buffer_frames.store(buffer_frames, Ordering::Release);
+        c.run_generation.fetch_add(1, Ordering::AcqRel);
         c.running.store(1, Ordering::Release);
         true
     }
@@ -495,32 +516,49 @@ impl FakeSystem {
         });
     }
 
-    /// Writes interleaved samples into render packet `i`, as a program
-    /// playing into the endpoint does.
-    pub fn fill_packet(&self, key: &str, i: usize, samples: &[f32]) -> bool {
-        let Some(b) = self.block_of(key) else { return false };
-        let l = BlockLayout::new(b.control().copying.load(Ordering::Acquire) != 0);
-        let n = samples.len().min(l.packet_bytes / 4);
-        // SAFETY: packet `i` lies inside the block (layout), and f32 has no
-        // invalid bit patterns.
-        unsafe {
-            let dst = b.ptr.as_ptr().add(l.packet(i)) as *mut f32;
-            std::ptr::copy_nonoverlapping(samples.as_ptr(), dst, n);
-        }
-        true
+    /// Writes interleaved samples into an endpoint's buffer from stream
+    /// frame `first` on, as the Windows audio engine does for a program
+    /// that plays.
+    pub fn write_frames(&self, key: &str, first: u64, samples: &[f32]) -> bool {
+        self.endpoint_mut(key, |e| {
+            let frames = e.block.control().buffer_frames.load(Ordering::Acquire);
+            for (i, pair) in samples.chunks_exact(2).enumerate() {
+                e.put(first + i as u64, frames, [pair[0], pair[1]]);
+            }
+        })
+        .is_some()
     }
 
-    /// Reads capture packet `i`, as a program recording from the endpoint.
-    pub fn read_packet(&self, key: &str, i: usize) -> Option<Vec<f32>> {
+    /// Reads `count` frames of an endpoint's buffer from stream frame
+    /// `first` on, interleaved.
+    pub fn read_frames(&self, key: &str, first: u64, count: u64) -> Option<Vec<f32>> {
+        self.endpoint_mut(key, |e| {
+            let frames = e.block.control().buffer_frames.load(Ordering::Acquire);
+            (first..first + count).flat_map(|f| e.get(f, frames)).collect()
+        })
+    }
+
+    /// The running stream's position now, in frames; `None` when no stream
+    /// runs on the endpoint.
+    pub fn stream_position(&self, key: &str) -> Option<u64> {
         let b = self.block_of(key)?;
-        let l = BlockLayout::new(b.control().copying.load(Ordering::Acquire) != 0);
-        let mut out = vec![0f32; l.packet_bytes / 4];
-        // SAFETY: as in `fill_packet`.
-        unsafe {
-            let src = b.ptr.as_ptr().add(l.packet(i)) as *const f32;
-            std::ptr::copy_nonoverlapping(src, out.as_mut_ptr(), out.len());
+        let c = b.control();
+        if c.running.load(Ordering::Acquire) == 0 {
+            return None;
         }
-        Some(out)
+        Some(stream_position(self.clock_now() - c.stream_run_qpc.load(Ordering::Acquire), FAKE_QPC_HZ))
+    }
+
+    /// How far ahead of the position the Windows audio engine writes a
+    /// render endpoint's buffer, in frames (one period unless set).
+    pub fn set_write_lead(&self, key: &str, frames: u64) {
+        self.endpoint_mut(key, |e| e.write_lead = frames);
+    }
+
+    /// The sample format the driver answers in Hello and keeps in its
+    /// endpoints from then on (the contract's unless set).
+    pub fn set_format(&self, format: SampleFormat) {
+        self.w().format = Some(format);
     }
 
     /// The control block's epoch and frequency as the engine will read them.
@@ -716,7 +754,7 @@ impl FakeSystem {
             {
                 let mut w = self.w();
                 for e in w.endpoints.values_mut().filter(|e| !e.removed) {
-                    e.boundary(n);
+                    e.boundary(n, at);
                 }
                 w.next_boundary = n + 1;
             }
@@ -782,35 +820,6 @@ impl FakeSystem {
         let b = self.block_of(key)?;
         let c = b.control();
         Some((c.engine_frames.load(Ordering::Acquire), c.engine_updated_qpc.load(Ordering::Acquire)))
-    }
-
-    /// From now on the driver runs in copying mode (set before Hello).
-    pub fn set_copying(&self, on: bool) {
-        self.w().copying = on;
-    }
-
-    /// Ring slot `i` of an endpoint, in copying mode.
-    pub fn read_ring_slot(&self, key: &str, i: usize) -> Option<Vec<f32>> {
-        let b = self.block_of(key)?;
-        let at = BlockLayout::new(true).ring_slot(i)?;
-        if b.control().copying.load(Ordering::Acquire) == 0 {
-            return None;
-        }
-        let mut out = vec![0f32; PERIOD_SAMPLES];
-        // SAFETY: a copying block holds the whole ring.
-        unsafe { std::ptr::copy_nonoverlapping(b.ptr.as_ptr().add(at) as *const f32, out.as_mut_ptr(), out.len()) };
-        Some(out)
-    }
-
-    /// Opens a stream whose packets have a shape of the test's choosing.
-    pub fn start_stream_shaped(&self, key: &str, count: u32, frames: u32) -> bool {
-        if !self.start_stream(key) {
-            return false;
-        }
-        let Some(b) = self.block_of(key) else { return false };
-        b.control().packet_count.store(count, Ordering::Release);
-        b.control().packet_frames.store(frames, Ordering::Release);
-        true
     }
 
     // ---- hardware streams ----------------------------------------------------------------
@@ -1072,9 +1081,9 @@ impl DriverPort for FakeDriver {
         Ok(HelloOut {
             contract_version: w.hello_version.unwrap_or(CONTRACT_VERSION),
             max_endpoints: w.max_endpoints.unwrap_or(MIN_ENDPOINTS),
-            format: SampleFormat::Float32 as u32,
+            format: w.format.unwrap_or(ENDPOINT_FORMAT) as u32,
             packet_frames: PERIOD_FRAMES,
-            copying: u32::from(w.copying),
+            copying: 0,
             reserved: 0,
         })
     }
@@ -1102,12 +1111,11 @@ impl DriverPort for FakeDriver {
         }
         w.next_number += 1;
         let number = w.next_number;
-        let layout = BlockLayout::new(w.copying);
-        let block = Arc::new(Block::new(layout.len));
+        let block = Arc::new(Block::new(EndpointLayout::LEN));
         let c = block.control();
         c.epoch_qpc.store(w.epoch, Ordering::Release);
         c.qpc_frequency.store(FAKE_QPC_HZ, Ordering::Release);
-        c.copying.store(u32::from(w.copying), Ordering::Release);
+        let format = w.format.unwrap_or(ENDPOINT_FORMAT);
         w.endpoints.insert(
             number,
             DriverEndpoint {
@@ -1115,12 +1123,15 @@ impl DriverPort for FakeDriver {
                 key: key.clone(),
                 name: name.clone(),
                 block,
+                format,
                 mapped: false,
                 removed: false,
                 engine_frames: 0,
                 stood_still: 0,
                 free_running: false,
-                stream_periods: 0,
+                write_lead: u64::from(PERIOD_FRAMES),
+                written_periods: 0,
+                read_frames: 0,
                 player: None,
                 recorded: None,
             },
@@ -1444,26 +1455,32 @@ mod tests {
     }
 
     #[test]
-    fn the_stand_in_audio_engine_reads_and_writes_packets() {
+    fn the_stand_in_audio_engine_reads_and_writes_the_cyclic_buffer() {
         let sys = FakeSystem::new();
         let mut seams = sys.seams("/nonexistent");
         seams.driver.open().unwrap();
-        seams.driver.hello(&hello()).unwrap();
+        assert_eq!(seams.driver.hello(&hello()).unwrap().format, ENDPOINT_FORMAT as u32);
         let n = seams.driver.create(&create_in(EndpointKind::Render, "cachyq.strip.1", "CachyQ Music")).unwrap().endpoint;
         let m = seams.driver.map(n).unwrap();
-        assert_eq!(m.len % PAGE, 0);
+        assert_eq!(m.len, EndpointLayout::LEN);
         assert_eq!(sys.block_epoch("cachyq.strip.1"), Some((5, FAKE_QPC_HZ)));
+        assert_eq!(sys.stream_position("cachyq.strip.1"), None);
         assert!(sys.start_stream("cachyq.strip.1"));
         assert_eq!(seams.driver.status(n).unwrap().running, 1);
         assert_eq!(seams.driver.status(n).unwrap().counters.streams_opened, 1);
-        let tone: Vec<f32> = (0..960).map(|i| i as f32 / 960.0).collect();
-        assert!(sys.fill_packet("cachyq.strip.1", 1, &tone));
-        assert_eq!(sys.read_packet("cachyq.strip.1", 1).unwrap(), tone);
-        assert_eq!(sys.read_packet("cachyq.strip.1", 0).unwrap(), vec![0.0; 960]);
-        // The engine sees the same memory through its mapping.
-        let l = BlockLayout::new(false);
-        let seen = unsafe { *(m.base.as_ptr().add(l.packet(1)) as *const f32).add(480) };
-        assert_eq!(seen, 0.5);
+        assert_eq!(sys.stream_position("cachyq.strip.1"), Some(0));
+        sys.advance_clock(FAKE_PERIOD + FAKE_PERIOD / 2);
+        assert_eq!(sys.stream_position("cachyq.strip.1"), Some(720));
+        // Two periods that wrap round the buffer's end.
+        let tone: Vec<f32> = (0..1920).map(|i| (i / 2) as f32 / 1024.0 - 0.25).collect();
+        assert!(sys.write_frames("cachyq.strip.1", 2000, &tone));
+        assert_eq!(sys.read_frames("cachyq.strip.1", 2000, 960).unwrap(), tone);
+        assert_eq!(sys.read_frames("cachyq.strip.1", 2560 + 396, 4).unwrap(), tone[1920 - 8..]);
+        assert_eq!(sys.read_frames("cachyq.strip.1", 1000, 480).unwrap(), vec![0.0; 960]);
+        // The engine sees the same memory through its mapping: 32-bit
+        // integers, and frame 2 768 holds half of full scale.
+        let seen = unsafe { *(m.base.as_ptr().add(EndpointLayout::frame(2768, BUFFER_FRAMES)) as *const i32) };
+        assert_eq!(seen, 1 << 30);
     }
 
     #[test]

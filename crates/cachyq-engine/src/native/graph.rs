@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 
 use cachyq_protocol::{BusId, BusState, Levels, StripKind, StripState, Target};
 use cachyq_vad_contract::{
-    BlockLayout, ControlBlock, EndpointKind, SampleFormat, PACKET_COUNT, PERIOD_FRAMES, RENDER_RING_LAG, RING_PERIODS,
-    SAMPLE_RATE,
+    boundary_qpc, capture_write_start, render_read_start, stream_position, EndpointControl, EndpointKind,
+    EndpointLayout, SampleFormat, FRAME_BYTES, PERIOD_FRAMES, SAMPLE_RATE,
 };
 
 use crate::meter::{to_dbfs, FLOOR_DB};
@@ -58,9 +58,6 @@ const OPEN_PATIENCE: Duration = Duration::from_secs(2);
 /// The least time between two log lines about the same thing, and between
 /// two tries to reopen a stream.
 const QUIET: Duration = Duration::from_secs(1);
-/// In copying mode a render period stays in the driver's ring for a while;
-/// a block this many periods late still finds it.
-const RING_GRACE: u64 = 4;
 
 // ---------------------------------------------------------------------------
 // Processing stages
@@ -226,114 +223,139 @@ impl MeterRecord {
 }
 
 // ---------------------------------------------------------------------------
-// A driver endpoint's memory (chapter 70 §1.6)
+// A driver endpoint's memory (chapter 70 §1.6; contract version 1)
 // ---------------------------------------------------------------------------
 
+/// The shortest cyclic buffer the engine works on: the period it reads or
+/// writes, the one Windows is in, and one of slack on either side.
+const LEAST_BUFFER_FRAMES: u32 = 4 * PERIOD_FRAMES;
+
+/// One endpoint's block as the audio thread sees it: a control page and a
+/// cyclic buffer that the Windows audio engine fills (render) or empties
+/// (capture) by itself. Nothing is handed over per period. A running
+/// stream's position is the performance counter since it started, so the
+/// engine knows from a block's own boundary which frames are its to read
+/// or write.
 struct EndpointPort {
     kind: EndpointKind,
     mapping: Mapping,
     format: SampleFormat,
-    layout: BlockLayout,
-    /// The mapping is too small for the layout: never touched.
+    /// The mapping holds the contract's whole block; else never touched.
     usable: bool,
     /// Set by the control thread before the endpoint's removal: from the
     /// next block on the audio thread leaves the memory alone.
     revoked: AtomicBool,
-    /// Streams whose packets the engine cannot use (a count or length the
-    /// contract does not allow).
+    /// Streams whose buffer the engine cannot use (a length the block has
+    /// no room for, or too short to work on).
     odd_streams: AtomicU64,
     rt: RtCell<PortRt>,
 }
 
 #[derive(Default)]
 struct PortRt {
-    running: bool,
-    packet_count: u64,
-    packet0: u64,
-    /// The running stream's packets are of a shape the engine can use.
-    good: bool,
+    /// The last run of a stream that was counted as unusable.
+    odd_generation: Option<u32>,
+}
+
+/// A running stream: when it started and how long its buffer is.
+#[derive(Clone, Copy)]
+struct Running {
+    run_qpc: i64,
+    buffer_frames: u32,
 }
 
 impl EndpointPort {
     fn new(kind: EndpointKind, mapping: Mapping, format: SampleFormat) -> EndpointPort {
-        let big_enough = mapping.len >= BlockLayout::new(false).len;
-        let copying = big_enough && {
-            // SAFETY: the mapping holds at least the control page, and the
-            // control block is all atomics.
-            let c = unsafe { &*(mapping.base.as_ptr() as *const ControlBlock) };
-            c.copying.load(Ordering::Acquire) != 0
-        };
-        let layout = BlockLayout::new(copying);
         EndpointPort {
             kind,
             mapping,
             format,
-            layout,
-            usable: mapping.len >= layout.len,
+            usable: mapping.len >= EndpointLayout::LEN,
             revoked: AtomicBool::new(false),
             odd_streams: AtomicU64::new(0),
             rt: RtCell::new(PortRt::default()),
         }
     }
 
-    /// The control block, unless the endpoint must not be touched.
-    fn control(&self) -> Option<&ControlBlock> {
+    /// The control page, unless the endpoint must not be touched.
+    fn control(&self) -> Option<&EndpointControl> {
         if !self.usable || self.revoked.load(Ordering::SeqCst) {
             return None;
         }
-        // SAFETY: `usable` says the mapping covers the layout; it stays
+        // SAFETY: `usable` says the mapping covers the block; it stays
         // mapped until after `revoked` is set and the block under way has
-        // ended; the control block is all atomics.
-        Some(unsafe { &*(self.mapping.base.as_ptr() as *const ControlBlock) })
+        // ended; the control page is all atomics.
+        Some(unsafe { &*(self.mapping.base.as_ptr() as *const EndpointControl) })
     }
 
-    /// Follows the running flag; when it turns on, reads the stream's
-    /// packet shape. Audio thread only.
-    fn follow(&self, c: &ControlBlock) -> &PortRt {
-        // SAFETY: called on the audio thread, one port at a time.
-        let rt = unsafe { self.rt.get() };
-        let running = c.running.load(Ordering::Acquire) != 0;
-        if running && !rt.running {
-            rt.packet_count = u64::from(c.packet_count.load(Ordering::Acquire));
-            rt.packet0 = c.packet0_period.load(Ordering::Acquire);
-            rt.good = (1..=u64::from(PACKET_COUNT)).contains(&rt.packet_count)
-                && c.packet_frames.load(Ordering::Acquire) == PERIOD_FRAMES;
-            if !rt.good {
-                self.odd_streams.fetch_add(1, Ordering::Relaxed);
+    /// The stream running on the endpoint, if one runs and the engine can
+    /// use its buffer. The driver adds one to the generation and writes the
+    /// start time and the buffer's length before it turns `running` on, so
+    /// the two belong to one run when the generation reads the same before
+    /// and after them. Audio thread only.
+    fn running(&self, c: &EndpointControl) -> Option<Running> {
+        // Twice at most: a stream that starts under the first look is
+        // whole at the second, or it waits for the next block.
+        for _ in 0..2 {
+            let generation = c.run_generation.load(Ordering::Acquire);
+            if c.running.load(Ordering::Acquire) == 0 {
+                return None;
             }
+            let run_qpc = c.stream_run_qpc.load(Ordering::Acquire);
+            let buffer_frames = c.buffer_frames.load(Ordering::Acquire);
+            if c.run_generation.load(Ordering::Acquire) != generation {
+                continue;
+            }
+            let room = (self.mapping.len - EndpointLayout::BUFFER) / FRAME_BYTES as usize;
+            if buffer_frames < LEAST_BUFFER_FRAMES || buffer_frames as usize > room {
+                // SAFETY: called on the audio thread, one port at a time.
+                let rt = unsafe { self.rt.get() };
+                if rt.odd_generation != Some(generation) {
+                    rt.odd_generation = Some(generation);
+                    self.odd_streams.fetch_add(1, Ordering::Relaxed);
+                }
+                return None;
+            }
+            return Some(Running { run_qpc, buffer_frames });
         }
-        rt.running = running;
-        rt
+        None
     }
 
-    fn packet_at(&self, rt: &PortRt, period: u64) -> usize {
-        self.layout.packet((period.wrapping_sub(rt.packet0) % rt.packet_count.max(1)) as usize)
+    /// Where one period that starts at stream frame `first` lies in the
+    /// block: the offset of its first frame, and how many of its frames
+    /// come before the buffer's end. The rest start at the buffer's start.
+    fn span(first: u64, buffer_frames: u32) -> (usize, usize) {
+        let at = (first % u64::from(buffer_frames)) as usize;
+        (EndpointLayout::frame(first, buffer_frames), BLOCK.min(buffer_frames as usize - at))
     }
 
-    /// A render endpoint's audio for period `n`: what a program played, or
-    /// silence. `late` is how many periods behind its time the block runs.
-    fn read(&self, n: u64, late: u64, scratch: &mut [f32], left: &mut [f32], right: &mut [f32]) {
+    /// A render endpoint's audio for block `n`, whose boundary is at
+    /// counter value `boundary`: the period a program played just before
+    /// it, or silence. Everything behind a stream's position is complete,
+    /// as on hardware, and stays in the buffer for some periods more, so a
+    /// block that runs `late` periods after its own still finds its frames.
+    fn read(&self, boundary: i64, hz: i64, late: u64, scratch: &mut [f32], left: &mut [f32], right: &mut [f32]) {
         left.fill(0.0);
         right.fill(0.0);
         let Some(c) = self.control() else { return };
-        let rt = self.follow(c);
-        if !rt.running {
+        let Some(run) = self.running(c) else { return };
+        // Windows writes ahead of the position and so comes round to the
+        // block's frames again: a period for where the position is now, one
+        // that it may be ahead, and one of slack.
+        if (late + 4) * u64::from(PERIOD_FRAMES) > u64::from(run.buffer_frames) {
             return;
         }
-        let offset = match self.layout.ring {
-            Some(_) if late > RING_GRACE || n < RENDER_RING_LAG => return,
-            Some(_) => self.layout.ring_slot(((n - RENDER_RING_LAG) % u64::from(RING_PERIODS)) as usize),
-            // A late block's packet is being written again already.
-            None if late > 0 || !rt.good => return,
-            None => Some(self.packet_at(rt, n)),
-        };
-        let Some(offset) = offset else { return };
-        // SAFETY: the layout puts a whole period at `offset` inside the
-        // mapping. The other side may be writing it; any bit pattern is a
-        // valid sample.
+        let position = stream_position(boundary - run.run_qpc, hz);
+        let Some(first) = render_read_start(position) else { return };
+        let (offset, head) = Self::span(first, run.buffer_frames);
+        // SAFETY: `running` checked that the mapping holds the whole
+        // buffer; `span` keeps both pieces inside it. The other side may be
+        // writing; any bit pattern is a valid sample.
         unsafe {
-            let src = self.mapping.base.as_ptr().add(offset);
-            std::ptr::copy_nonoverlapping(src, scratch.as_mut_ptr() as *mut u8, BLOCK * 8);
+            let base = self.mapping.base.as_ptr();
+            let dst = scratch.as_mut_ptr() as *mut u8;
+            std::ptr::copy_nonoverlapping(base.add(offset), dst, head * 8);
+            std::ptr::copy_nonoverlapping(base.add(EndpointLayout::BUFFER), dst.add(head * 8), (BLOCK - head) * 8);
         }
         for (i, pair) in scratch[..BLOCK * 2].chunks_exact(2).enumerate() {
             match self.format {
@@ -349,22 +371,19 @@ impl EndpointPort {
         }
     }
 
-    /// A capture endpoint's audio for period `n`: what programs will
-    /// record. Written whether or not anyone records.
-    fn write(&self, n: u64, late: u64, scratch: &mut [f32], left: &[f32], right: &[f32]) {
+    /// A capture endpoint's audio from block `n`: what programs will
+    /// record. Windows may read everything behind the position, so the
+    /// block writes ahead of it (`capture_write_start`). Nothing is written
+    /// while no stream runs: a stream starts on a buffer of silence.
+    fn write(&self, boundary: i64, hz: i64, late: u64, scratch: &mut [f32], left: &[f32], right: &[f32]) {
         let Some(c) = self.control() else { return };
-        let rt = self.follow(c);
-        // A late block's packet has gone out already.
+        let Some(run) = self.running(c) else { return };
+        // The position has reached a late block's frames already, and the
+        // driver has made them silence.
         if late > 0 {
             return;
         }
-        let offset = match self.layout.ring {
-            Some(_) => self.layout.ring_slot((n % u64::from(RING_PERIODS)) as usize),
-            None if rt.running && !rt.good => return,
-            None if rt.running => Some(self.packet_at(rt, n)),
-            None => Some(self.layout.packet((n % u64::from(PACKET_COUNT)) as usize)),
-        };
-        let Some(offset) = offset else { return };
+        let first = capture_write_start(stream_position(boundary - run.run_qpc, hz));
         let int = |v: f32| {
             let scaled = (f64::from(v) * 2_147_483_648.0).clamp(-2_147_483_648.0, 2_147_483_647.0);
             f32::from_bits(if v.is_nan() { 0 } else { scaled as i32 as u32 })
@@ -381,10 +400,13 @@ impl EndpointPort {
                 }
             }
         }
+        let (offset, head) = Self::span(first, run.buffer_frames);
         // SAFETY: as in `read`.
         unsafe {
-            let dst = self.mapping.base.as_ptr().add(offset);
-            std::ptr::copy_nonoverlapping(scratch.as_ptr() as *const u8, dst, BLOCK * 8);
+            let base = self.mapping.base.as_ptr();
+            let src = scratch.as_ptr() as *const u8;
+            std::ptr::copy_nonoverlapping(src, base.add(offset), head * 8);
+            std::ptr::copy_nonoverlapping(src.add(head * 8), base.add(EndpointLayout::BUFFER), (BLOCK - head) * 8);
         }
     }
 
@@ -549,10 +571,10 @@ impl Drop for Leaving {
 
 impl AudioThread {
     /// The counter value at which block `n` is due: the epoch plus `n`
-    /// periods exactly, so no rounding ever adds up.
+    /// periods exactly, so no rounding ever adds up. The driver reckons
+    /// boundaries with the same arithmetic.
     fn due(&self, n: u64) -> i64 {
-        let ticks = i128::from(n) * i128::from(self.frequency) * i128::from(PERIOD_FRAMES) / i128::from(SAMPLE_RATE);
-        self.epoch.saturating_add(ticks as i64)
+        boundary_qpc(self.epoch, self.frequency, n)
     }
 
     /// The period `now` lies in.
@@ -636,6 +658,7 @@ impl AudioThread {
         self.take_changes();
         let now = self.clock.now();
         let hz = self.frequency;
+        let boundary = self.due(n);
         let Plan { strips, buses, endpoints } = &mut *self.plan;
         let scratch = &mut self.scratch[..];
 
@@ -650,7 +673,7 @@ impl AudioThread {
                     left.fill(0.0);
                     right.fill(0.0);
                 }
-                Source::Endpoint(port) => port.read(n, late, scratch, left, right),
+                Source::Endpoint(port) => port.read(boundary, hz, late, scratch, left, right),
                 // SAFETY: the audio thread; a stream belongs to one strip.
                 Source::Capture(port) => unsafe { port.feed.get() }.read(now, hz, left, right),
             }
@@ -683,7 +706,7 @@ impl AudioThread {
             rt.meter.add(left, right);
             match sink {
                 Sink::Nowhere => {}
-                Sink::Endpoint(port) => port.write(n, late, scratch, left, right),
+                Sink::Endpoint(port) => port.write(boundary, hz, late, scratch, left, right),
                 // SAFETY: the audio thread; a stream belongs to one bus.
                 Sink::Render(port) => unsafe { port.feed.get() }.write(now, hz, left, right),
             }
@@ -1147,9 +1170,8 @@ impl Engine {
             }
             if live.odd.grown(live.port.odd_streams.load(Ordering::Relaxed)).is_some() {
                 log::warn!(
-                    "endpoint {key}: a stream with {} packet(s) of {} frames cannot be used; it is silent",
-                    c.packet_count.load(Ordering::Relaxed),
-                    c.packet_frames.load(Ordering::Relaxed)
+                    "endpoint {key}: a stream with a buffer of {} frames cannot be used; it is silent",
+                    c.buffer_frames.load(Ordering::Relaxed)
                 );
             }
         }
