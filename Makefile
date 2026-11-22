@@ -1,7 +1,7 @@
 # Developer entry points. Everything runs in order, never in parallel: the
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
-.PHONY: all build ui check test test-rust test-native test-clap test-ui test-audio test-guard \
+.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap lsp-clap-windows test-ui test-audio test-guard \
         release notices check-licences flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
@@ -55,6 +55,15 @@ CLAP_BUNDLE ?= /usr/lib/clap/lsp-plugins.clap
 test-clap:
 	CACHYQ_TEST_CLAP_BUNDLE=$(CLAP_BUNDLE) cargo test -p cachyq-engine --features native --no-fail-fast \
 		--test native_lsp -- --ignored --nocapture
+
+# The LSP bundle's build for Windows (W6 step 1). The checks run anywhere;
+# the build itself runs only in an MSYS2/Git Bash shell on Windows with
+# MinGW-W64, GNU Make and PHP. Its result is build/windows/lsp/.
+test-lsp-clap:
+	packaging/windows/test-lsp-clap.sh
+
+lsp-clap-windows:
+	packaging/windows/build-lsp-clap.sh --out build/windows/lsp --work build/windows/lsp-work
 
 test-ui: node_modules
 	pnpm test

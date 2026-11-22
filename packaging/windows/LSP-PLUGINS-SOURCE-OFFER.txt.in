@@ -1,0 +1,22 @@
+LSP plug-ins: where to get the source
+=====================================
+
+The file clap\lsp-plugins.clap in this folder is the CLAP build of the Linux
+Studio Plugins collection, version @VERSION@. It is licensed under the GNU
+Lesser General Public License, version 3 or (at your option) any later
+version; the licence texts are LSP-PLUGINS-COPYING.LESSER.txt and
+LSP-PLUGINS-COPYING.txt in this folder.
+
+It was built from LSP's own source archive, with nothing changed:
+
+    @URL@
+    SHA-256: @SHA256@
+
+The programme loads this file at run time from its own path and does not
+link it into its executable, so you may replace it with a build of your own
+from the same sources. LSP-PLUGINS-BUILD.txt records the compiler and the
+command used for this build, and the programme's build script that made it
+is published with the programme's sources.
+
+If that address stops working, ask whoever distributed this programme to you
+for the exact source archive; they must give it to you on request.
