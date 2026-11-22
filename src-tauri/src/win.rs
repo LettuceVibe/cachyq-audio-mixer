@@ -17,10 +17,10 @@ use windows::Win32::System::Console::{
     STD_OUTPUT_HANDLE,
 };
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW, NIF_INFO, NIF_STATE, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NIS_HIDDEN, NOTIFYICONDATAW,
+    DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
+    NOTIFYICONDATAW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, LoadIconW, IDI_APPLICATION, SM_CXSMICON};
 
 use crate::app::Shell;
 use crate::log_file::{self, Tee, TeeWriter};
@@ -200,24 +200,28 @@ fn put(dst: &mut [u16], text: &str) {
     dst[i] = 0;
 }
 
-/// Shows one Windows notification: a balloon from a hidden notification-area
-/// icon of the main window, which Windows presents as a toast. The icon
-/// stays hidden and is removed at exit.
+/// How long the notification's icon stays in the notification area. A
+/// balloon belongs to its icon and goes with it, so the icon outlives the
+/// time Windows shows the toast.
+const TOAST_ICON_LIFE: std::time::Duration = std::time::Duration::from_secs(20);
+
+fn toast_data(hwnd: HWND) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: TOAST_ID, ..Default::default() }
+}
+
+/// Shows one Windows notification: a balloon from a short-lived
+/// notification-area icon of the main window, which Windows 10 and 11
+/// present as a toast. The icon is removed after `TOAST_ICON_LIFE` (and at
+/// exit). A balloon from a hidden icon showed nothing on Windows 11, so the
+/// icon is visible while it lasts.
 pub fn toast(window: &WebviewWindow, text: &str) {
     let Ok(hwnd) = window.hwnd() else {
         log::warn!("notification: no window to show it from: {text}");
         return;
     };
-    let mut data = NOTIFYICONDATAW {
-        cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
-        hWnd: hwnd,
-        uID: TOAST_ID,
-        uFlags: NIF_INFO | NIF_STATE,
-        dwState: NIS_HIDDEN,
-        dwStateMask: NIS_HIDDEN,
-        dwInfoFlags: NIIF_INFO,
-        ..Default::default()
-    };
+    // SAFETY: a plain query for the stock application icon.
+    let icon = unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default();
+    let mut data = NOTIFYICONDATAW { uFlags: NIF_ICON | NIF_INFO, hIcon: icon, dwInfoFlags: NIIF_INFO, ..toast_data(hwnd) };
     put(&mut data.szInfoTitle, APP_NAME);
     put(&mut data.szInfo, text);
     // SAFETY: `data` is fully initialised and outlives both calls.
@@ -228,12 +232,19 @@ pub fn toast(window: &WebviewWindow, text: &str) {
         }
     }
     log::info!("notification shown: {text}");
+    let raw = hwnd.0 as isize;
+    let _ = std::thread::Builder::new().name("cachyq-toast-icon".into()).spawn(move || {
+        std::thread::sleep(TOAST_ICON_LIFE);
+        let data = toast_data(HWND(raw as *mut _));
+        // SAFETY: `data` is fully initialised.
+        let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
+    });
 }
 
 /// Removes the notification's icon at exit.
 pub fn remove_toast_icon(app: &AppHandle) {
     let Some(Ok(hwnd)) = app.get_webview_window(MAIN_WINDOW).map(|w| w.hwnd()) else { return };
-    let data = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: TOAST_ID, ..Default::default() };
+    let data = toast_data(hwnd);
     // SAFETY: `data` is fully initialised.
     let _ = unsafe { Shell_NotifyIconW(NIM_DELETE, &data) };
 }
