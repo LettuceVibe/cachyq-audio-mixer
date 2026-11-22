@@ -107,8 +107,15 @@ Also seen:
   the timing limits: under load an endpoint took 11 to 28 s to become active
   and a removal more than 1 s. Nothing failed otherwise, and there was no bug
   check or verifier stop.
-- The audio tests have not yet been repeated with memory integrity on and a
-  user logged on.
+- **Audio with memory integrity on** (a user logged on, Driver Verifier off):
+  it passes both ways. The stand-in engine read a played tone at exactly 0.5
+  with no missed period, and the stall test (WIN-07's driver side) passed in
+  full once. Its other runs, and WIN-04's, failed on time alone in this
+  nested VM: a stream took a few tenths of a second longer to start (the
+  player delivered 184 000 frames in 5.5 s where the test wants 240 000),
+  an endpoint was still listed active more than 1 s after its removal, and
+  after the 32-endpoint test a new endpoint needed more than 10 s. The real
+  PC has to show these times with memory integrity on.
 
 ## Not shown yet
 

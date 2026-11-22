@@ -11,8 +11,19 @@ mkdir "%PKG%"
 copy /y driver\cachyqvad\out\cachyqvad.sys "%PKG%" >nul
 copy /y driver\cachyqvad\out\cachyqvad.inf "%PKG%" >nul
 powershell -NoProfile -Command "$c = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq 'CN=CachyQ Test Driver Signing' } | Select-Object -First 1; if (-not $c) { $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=CachyQ Test Driver Signing' -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddYears(5); 'made a test certificate' }; Export-Certificate -Cert $c -FilePath 'driver\cachyq-test.cer' | Out-Null"
-rem Trust it as a root and as a publisher. (certutil -addstore TrustedPublisher did nothing when run from this script.)
-powershell -NoProfile -Command "Import-Certificate -FilePath 'driver\cachyq-test.cer' -CertStoreLocation Cert:\LocalMachine\Root | Out-Null; Import-Certificate -FilePath 'driver\cachyq-test.cer' -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null"
+rem Trust it as a root and as a publisher. The publisher store often refuses
+rem (or silently ignores) the certificate for some seconds after it is made,
+rem so that step is tried until the store shows it.
+certutil -addstore Root driver\cachyq-test.cer >nul
+set TRIES=0
+:trust
+certutil -addstore TrustedPublisher driver\cachyq-test.cer >nul 2>&1
+certutil -store TrustedPublisher | findstr /c:"CachyQ Test Driver Signing" >nul && goto trusted
+set /a TRIES+=1
+if %TRIES% geq 20 (echo the test certificate is NOT a trusted publisher: the driver will not install& goto trusted)
+powershell -NoProfile -Command "Start-Sleep -Seconds 3"
+goto trust
+:trusted
 "%KIT%\Tools\10.0.26100.0\x64\infverif.exe" /v /w "%PKG%\cachyqvad.inf" >nul
 echo infverif exit=%errorlevel%
 "%KIT%\bin\10.0.26100.0\x86\Inf2Cat.exe" /driver:"%PKG%" /os:10_X64 /uselocaltime >nul
