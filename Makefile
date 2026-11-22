@@ -1,7 +1,7 @@
 # Developer entry points. Everything runs in order, never in parallel: the
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
-.PHONY: all build ui check test test-rust test-native test-ui test-audio test-guard \
+.PHONY: all build ui check test test-rust test-native test-clap test-ui test-audio test-guard \
         release notices check-licences flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
@@ -47,6 +47,14 @@ test-rust:
 # platform (chapter 70 §2.9): WIN-01, WIN-02, WIN-13 tier U, WIN-18, WIN-23.
 test-native:
 	cargo test -p cachyq-engine --features native --no-fail-fast
+
+# Chapter 40's processing vectors (A-04 to A-13) and WIN-14's read-back
+# through the native engine with LSP's own CLAP plug-ins, on the fakes.
+# Needs the bundle: CLAP_BUNDLE, by default LSP's Linux package's file.
+CLAP_BUNDLE ?= /usr/lib/clap/lsp-plugins.clap
+test-clap:
+	CACHYQ_TEST_CLAP_BUNDLE=$(CLAP_BUNDLE) cargo test -p cachyq-engine --features native --no-fail-fast \
+		--test native_lsp -- --ignored --nocapture
 
 test-ui: node_modules
 	pnpm test
