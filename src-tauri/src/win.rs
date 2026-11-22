@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use cachyq_protocol::product::{APP, APP_NAME};
 use tauri::{AppHandle, Manager, Size, WebviewWindow, Window, WindowEvent};
-use windows::Win32::Foundation::{BOOL, HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::core::BOOL;
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Console::{
     AttachConsole, GetConsoleWindow, SetConsoleCtrlHandler, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
     STD_OUTPUT_HANDLE,
@@ -70,7 +71,7 @@ pub fn init_logging() {
     match opened {
         Ok(file) => {
             builder.target(env_logger::Target::Pipe(Box::new(TeeWriter(Arc::new(Tee::new(file, console))))));
-            builder.format_colors_off();
+            builder.write_style(env_logger::WriteStyle::Never);
         }
         Err(e) => {
             // Without a file the log goes to standard error, if there is one.
@@ -98,7 +99,7 @@ pub fn setup_window(app: &tauri::App) {
     }
 }
 
-static MAXIMISE: Mutex<MaximiseWatch> = Mutex::new(MaximiseWatch { maximized: false });
+static MAXIMISE: Mutex<MaximiseWatch> = Mutex::new(MaximiseWatch::new());
 
 /// Tauri's window events: leaving maximise restores 808 × 428 logical px
 /// (chapter 70 §3.5), once per transition.

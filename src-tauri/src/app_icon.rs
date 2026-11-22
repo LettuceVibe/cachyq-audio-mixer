@@ -389,7 +389,7 @@ mod tests {
 
         // (a) Start with #4DA3FF saved.
         assert!(follower.follow(Some("#4DA3FF"), &mut f));
-        assert_eq!(sizes(&f), [16, 24, 32, 48, 64]);
+        assert_eq!(sizes(&f), TRAY_SIZES.to_vec());
         assert_eq!(f.tray[0], tray_pictures("#4DA3FF"));
         assert_eq!(f.window, pictures("#4DA3FF", &[256]));
         // (b) The same colour with another dim: nothing.
@@ -402,7 +402,8 @@ mod tests {
         // (d) Unset: the stock ones, the installed icons' pixels.
         assert!(follower.after_save(&saved(None, None), &mut f));
         assert_eq!(f.tray.last().unwrap(), &tray_pictures(MAIN_DEFAULT));
-        assert_eq!(f.tray.last().unwrap()[2], decode(include_bytes!("../icons/32x32.png")));
+        let at_32 = f.tray.last().unwrap().iter().find(|p| p.size == 32).expect("a 32 px picture");
+        assert_eq!(at_32, &decode(include_bytes!("../icons/32x32.png")));
         // (e) The stock colour written out: already in force.
         assert!(!follower.after_save(&saved(Some("#3B3D3C"), None), &mut f));
         // (f) A save that failed: nothing.

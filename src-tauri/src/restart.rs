@@ -153,7 +153,7 @@ pub fn claim_owned() -> bool {
 
     // SAFETY: the handle is closed at once; only its existence is asked for.
     unsafe {
-        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE.0, false, &HSTRING::from(claim_mutex_name())) {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(claim_mutex_name())) {
             Ok(handle) => {
                 let _ = CloseHandle(handle);
                 true
