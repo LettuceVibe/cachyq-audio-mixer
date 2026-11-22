@@ -108,13 +108,28 @@ documentation examples.
   clean-up callback and read it in the free callback: bug check 0x1E
   (access violation) in `SpikeEvtFreeRtPackets`, the only crash of the spike.
   It is not called at all for a stream that never allocated packets.
-- **Names.** Windows names the endpoints "Speakers (CachyQ Virtual Audio
-  Mixer Endpoint)" and "Microphone (3- CachyQ Virtual Audio Mixer Endpoint)":
-  the fixed pin name, then the child node's INF description, numbered by
-  Windows from the second node on. Setting
-  `DEVPKEY_DeviceInterface_FriendlyName` on the audio interface did not change
-  it. Microsoft's endpoint-builder page says the speaker name "Speakers" is
-  hard-coded. Setting a per-node friendly name was not tried yet.
+- **Names** (second round, after the owner asked for "CachyQ <strip name>").
+  Windows shows an endpoint as "NAME (DEVICE)".
+  - NAME is the bridge pin's name. The driver can answer it itself, per
+    endpoint, from a circuit request-preprocess callback on
+    `KSPROPSETID_Pin` / `KSPROPERTY_PIN_NAME`. (A property item on the pin for
+    the same property makes `AcxPinCreate` fail with invalid-parameter.)
+  - For a pin of category `KSNODETYPE_SPEAKER` or `KSNODETYPE_DESKTOP_SPEAKER`
+    Windows ignores that and shows "Speakers", as its endpoint-builder page
+    says. With `KSNODETYPE_HEADPHONES`, `KSNODETYPE_LINE_CONNECTOR` or
+    `KSNODETYPE_SPDIF_INTERFACE` the render endpoint shows the driver's name:
+    "CachyQ Music (…)". `KSNODETYPE_OUTPUT_UNDEFINED` gave a disabled
+    endpoint. A microphone pin shows the driver's name: "CachyQ B7 (…)".
+  - **NAME is stored once.** Creating an existing key again with another name
+    left the old NAME in place ("CachyQ Hh" stayed after a create as
+    "CachyQ Renamed"). So a rename by recreating does not reach NAME.
+  - DEVICE is the child node's friendly name
+    (`WdfDeviceAssignProperty` with `DEVPKEY_Device_FriendlyName` in prepare
+    hardware). It **is** read again at every creation. When two nodes have the
+    same text Windows numbers them ("2- CachyQ Virtual Audio Mixer"); with a
+    different text per node it does not.
+  - `DEVPKEY_DeviceInterface_FriendlyName` on the audio interface changed
+    nothing.
 - **The audio engine opens and closes a stream on each new endpoint by itself**
   (once per processing mode) before any program uses it, without allocating
   packets. "Streams opened" will count those.

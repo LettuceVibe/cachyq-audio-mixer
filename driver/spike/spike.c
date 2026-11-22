@@ -629,6 +629,39 @@ SpikeSetPacketConstraints(_In_ ACXCIRCUIT Circuit, _In_ ULONG Number, _In_z_ PCW
     RtlFreeUnicodeString(&audioLink);
 }
 
+// Answers the bridge pin's name with the endpoint's own name, which is what
+// Windows shows as the endpoint's name. Every other request goes on to ACX.
+static EVT_ACX_OBJECT_PREPROCESS_REQUEST SpikeEvtPinNamePreprocess;
+static VOID
+SpikeEvtPinNamePreprocess(_In_ ACXOBJECT Object, _In_ ACXCONTEXT DriverContext, _In_ WDFREQUEST Request)
+{
+    ACXCIRCUIT             circuit = (ACXCIRCUIT)Object;
+    PVAD_ENDPOINT          ep = ChildContext(AcxCircuitGetWdfDevice(circuit))->Endpoint;
+    ULONG                  bridgePin = (ep->Kind == VAD_KIND_RENDER) ? 1u : 0u;
+    ACX_REQUEST_PARAMETERS params;
+    size_t                 bytes = 0;
+    ULONG                  need;
+
+    UNREFERENCED_PARAMETER(DriverContext);
+    ACX_REQUEST_PARAMETERS_INIT(&params);
+    AcxRequestGetParameters(Request, &params);
+    if (params.Parameters.Property.Verb != AcxPropertyVerbGet || params.Parameters.Property.ItemId != bridgePin) {
+        (VOID)AcxCircuitDispatchAcxRequest(circuit, Request);
+        return;
+    }
+    (VOID)RtlStringCbLengthW(ep->Name, sizeof(ep->Name), &bytes);
+    need = (ULONG)(bytes + sizeof(WCHAR));
+    SpikeLog("ep %lu: bridge pin name asked, room %lu", ep->Number, params.Parameters.Property.ValueCb);
+    if (params.Parameters.Property.ValueCb == 0) {
+        WdfRequestCompleteWithInformation(Request, STATUS_BUFFER_OVERFLOW, need);
+    } else if (params.Parameters.Property.ValueCb < need) {
+        WdfRequestComplete(Request, STATUS_BUFFER_TOO_SMALL);
+    } else {
+        RtlCopyMemory(params.Parameters.Property.Value, ep->Name, need);
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, need);
+    }
+}
+
 static NTSTATUS
 SpikeCreateCircuit(_In_ WDFDEVICE Child)
 {
@@ -653,6 +686,10 @@ SpikeCreateCircuit(_In_ WDFDEVICE Child)
     if (NT_SUCCESS(status)) {
         AcxCircuitInitSetCircuitType(init, render ? AcxCircuitTypeRender : AcxCircuitTypeCapture);
         status = AcxCircuitInitAssignAcxCreateStreamCallback(init, SpikeEvtCreateStream);
+    }
+    if (NT_SUCCESS(status)) {
+        status = AcxCircuitInitAssignAcxRequestPreprocessCallback(init, SpikeEvtPinNamePreprocess, NULL,
+            AcxRequestTypeProperty, &KSPROPSETID_Pin, KSPROPERTY_PIN_NAME);
     }
     if (!NT_SUCCESS(status)) {
         AcxCircuitInitFree(init);
@@ -688,6 +725,19 @@ SpikeCreateCircuit(_In_ WDFDEVICE Child)
     pinConfig.Type = AcxPinTypeSource;
     pinConfig.Communication = render ? AcxPinCommunicationNone : AcxPinCommunicationSink;
     pinConfig.Category = render ? &KSNODETYPE_SPEAKER : &KSCATEGORY_AUDIO;
+    if (render) {
+        // Naming experiment: the key's last character picks the bridge pin's category.
+        size_t n = 0;
+        (VOID)RtlStringCchLengthW(ep->Key, VAD_NAME_UNITS + 1, &n);
+        switch (n ? ep->Key[n - 1] : 0) {
+        case L'h': pinConfig.Category = &KSNODETYPE_HEADPHONES; break;
+        case L'l': pinConfig.Category = &KSNODETYPE_LINE_CONNECTOR; break;
+        case L'd': pinConfig.Category = &KSNODETYPE_DESKTOP_SPEAKER; break;
+        case L'o': pinConfig.Category = &KSNODETYPE_OUTPUT_UNDEFINED; break;
+        case L's': pinConfig.Category = &KSNODETYPE_SPDIF_INTERFACE; break;
+        default: break;
+        }
+    }
     status = AcxPinCreate(circuit, &attributes, &pinConfig, &pins[1]);
     if (!NT_SUCCESS(status)) {
         SpikeLog("ep %lu: AcxPinCreate 1 failed %08lx", ep->Number, status);
@@ -721,6 +771,22 @@ SpikeEvtChildPrepareHardware(_In_ WDFDEVICE Device, _In_ WDFCMRESLIST Raw, _In_ 
     UNREFERENCED_PARAMETER(Raw);
     UNREFERENCED_PARAMETER(Translated);
     SpikeLog("ep %lu: child prepare hardware", ChildContext(Device)->Endpoint->Number);
+    {
+        static const WCHAR      product[] = L"CachyQ Virtual Audio Mixer";
+        WDF_DEVICE_PROPERTY_DATA data;
+        NTSTATUS                 s;
+        WDF_DEVICE_PROPERTY_DATA_INIT(&data, &DEVPKEY_Device_FriendlyName);
+        {
+            // Naming experiment: a bracket text that differs per endpoint.
+            WCHAR  unique[96];
+            size_t bytes = 0;
+            (VOID)RtlStringCbPrintfW(unique, sizeof(unique), L"Mixer %ws", ChildContext(Device)->Endpoint->Key);
+            (VOID)RtlStringCbLengthW(unique, sizeof(unique), &bytes);
+            s = WdfDeviceAssignProperty(Device, &data, DEVPROP_TYPE_STRING, (ULONG)(bytes + sizeof(WCHAR)), unique);
+            UNREFERENCED_PARAMETER(product);
+        }
+        SpikeLog("child friendly name %08lx", s);
+    }
     return SpikeCreateCircuit(Device);
 }
 
