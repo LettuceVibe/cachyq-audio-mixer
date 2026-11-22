@@ -47,6 +47,101 @@ struct SpikeStatusOut { ULONG Running; ULONG Removed; ULONGLONG PacketsCompleted
 #pragma pack(pop)
 
 static HANDLE g_control = INVALID_HANDLE_VALUE;
+static unsigned char* g_block = nullptr;   // the last mapped endpoint block
+static bool g_counter = false;             // play a frame counter instead of a sine
+
+#pragma pack(push, 8)
+struct SpikeControl { volatile LONG64 RunStartQpc; volatile LONG64 QpcFrequency; volatile LONG Running; volatile ULONG BufferBytes; volatile LONG64 PositionAsks; };
+#pragma pack(pop)
+const int kBufferFrames = 2560;
+const int kPage = 4096;
+
+static LONG64 Qpc() { LARGE_INTEGER q; QueryPerformanceCounter(&q); return q.QuadPart; }
+
+// Frames since the stream started, by the same clock the driver reports.
+static double FramesNow(const SpikeControl* c) { return (double)(Qpc() - c->RunStartQpc) * 48000.0 / (double)c->QpcFrequency; }
+
+static bool WaitRunning(const SpikeControl* c, int ms)
+{
+    ULONGLONG end = GetTickCount64() + ms;
+    while (!c->Running && GetTickCount64() < end) Sleep(1);
+    return c->Running != 0;
+}
+
+// Render side: watches the cyclic buffer for what the audio engine writes and
+// says how far ahead of the reported position it writes.
+static void Watch(int ms)
+{
+    if (!g_block) { printf("map an endpoint first\n"); return; }
+    auto* c = (SpikeControl*)g_block;
+    auto* ring = (volatile int*)(g_block + kPage);
+    if (!WaitRunning(c, 15000)) { printf("no stream started\n"); return; }
+    static int prev[kBufferFrames], cur[kBufferFrames];
+    for (int i = 0; i < kBufferFrames; i++) prev[i] = ring[i * 2];
+    double minAfter = 1e9, maxAfter = -1e9, minBefore = 1e9, minStart = 1e9, lastEnd = -1, lastEndAbs = 0;
+    int writes = 0, shown = 0;
+    double sumLen = 0;
+    ULONGLONG end = GetTickCount64() + ms;
+    while (GetTickCount64() < end && c->Running) {
+        double now = FramesNow(c);
+        for (int i = 0; i < kBufferFrames; i++) cur[i] = ring[i * 2];
+        int first = -1, count = 0;
+        for (int i = 0; i < kBufferFrames; i++) if (cur[i] != prev[i]) { count++; }
+        if (count > 0) {
+            for (int i = 0; i < kBufferFrames; i++) {
+                int before = (i + kBufferFrames - 1) % kBufferFrames;
+                if (cur[i] != prev[i] && cur[before] == prev[before]) { first = i; break; }
+            }
+            if (first < 0) first = 0;
+            int endSlot = (first + count) % kBufferFrames;
+            // How far the write's end and start are ahead of the position, in ring order.
+            double posSlot = fmod(now, (double)kBufferFrames);
+            double after = fmod(endSlot - posSlot + 2.0 * kBufferFrames, (double)kBufferFrames);
+            double startAhead = fmod(first - posSlot + 2.0 * kBufferFrames, (double)kBufferFrames);
+            double base = now + after;
+            if (lastEnd >= 0) { double before = lastEndAbs - now; if (before < minBefore) minBefore = before; }
+            if (after < minAfter) minAfter = after;
+            if (after > maxAfter) maxAfter = after;
+            if (startAhead < minStart) minStart = startAhead;
+            lastEnd = endSlot; lastEndAbs = base; writes++; sumLen += count;
+            if (shown < 8) { printf("  write %d: slots %d..%d (%d frames), position %.1f, ends %.1f frames ahead, sample %d\n", writes, first, endSlot, count, now, after, cur[(endSlot + kBufferFrames - 1) % kBufferFrames] >> 8); shown++; }
+            memcpy(prev, cur, sizeof(prev));
+        }
+        Sleep(0);
+    }
+    printf("render: %d writes, mean %.0f frames; end of a write is %.1f to %.1f frames ahead of the position; a write starts at least %.1f frames ahead; when the next write is seen the newest data is still %.1f frames ahead at worst; position asked %lld times\n",
+        writes, writes ? sumLen / writes : 0, minAfter, maxAfter, minStart, minBefore, c->PositionAsks);
+}
+
+// Capture side: writes a frame counter into the cyclic buffer one period at a
+// time, each period `delayUs` after its last frame is due, as an engine would.
+static void Feed(int ms, int delayUs)
+{
+    if (!g_block) { printf("map an endpoint first\n"); return; }
+    auto* c = (SpikeControl*)g_block;
+    auto* ring = (volatile int*)(g_block + kPage);
+    if (!WaitRunning(c, 15000)) { printf("no stream started\n"); return; }
+    ULONGLONG end = GetTickCount64() + ms;
+    long long period = (long long)(FramesNow(c) / 480) + 1;
+    long long written = 0;
+    double worstLate = 0;
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    while (GetTickCount64() < end && c->Running) {
+        double due = (double)(period + 1) * 480 + delayUs * 0.048;
+        while (FramesNow(c) < due) YieldProcessor();   // spin: Sleep is far too coarse here
+        double late = FramesNow(c) - due;
+        if (late > worstLate) worstLate = late;
+        for (int i = 0; i < 480; i++) {
+            long long n = period * 480 + i;
+            int v = (int)(0.25 * 2147483647.0 * sin(2.0 * 3.14159265358979 * 1000.0 * (double)(n % 48000) / 48000.0));
+            ring[(n % kBufferFrames) * 2] = v;
+            ring[(n % kBufferFrames) * 2 + 1] = v;
+        }
+        period++; written++;
+    }
+    printf("capture feed: %lld periods written, each %d us after its end; the writer was at worst %.1f frames late\n", written, delayUs, worstLate);
+}
+
 
 static std::wstring ControlPath()
 {
@@ -177,6 +272,9 @@ static void Stream(const char* nameUtf8, int ms, bool render)
     hr = client->Start();
     if (FAILED(hr)) { printf("Start failed %08lx\n", hr); return; }
     double phase = 0;
+    long long counter = 1, breaks = 0, zeros = 0, good = 0, badFrames = 0, seen = 0;
+    double x1 = 0, x2 = 0, level = 0; bool inBreak = false; int shownBreaks = 0;
+    const double k2 = 2.0 * cos(2.0 * 3.14159265358979 * 1000.0 / 48000.0);
     ULONGLONG end = GetTickCount64() + ms;
     ULONGLONG total = 0;
     double peak = 0;
@@ -193,7 +291,7 @@ static void Stream(const char* nameUtf8, int ms, bool render)
             if (FAILED(last)) break;
             float* f = (float*)data;
             for (UINT32 i = 0; i < room; i++) {
-                float s = (float)(0.5 * sin(phase));
+                float s = g_counter ? (float)(counter++ & 0x7FFFFF) / 8388608.0f : (float)(0.5 * sin(phase));
                 phase += 2.0 * 3.14159265358979 * 1000.0 / mix->nSamplesPerSec;
                 for (WORD c = 0; c < mix->nChannels; c++) f[i * mix->nChannels + c] = s;
             }
@@ -206,6 +304,22 @@ static void Stream(const char* nameUtf8, int ms, bool render)
                 if (last != S_OK) break;
                 float* f = (float*)data;
                 for (UINT32 i = 0; i < got * mix->nChannels; i++) if (fabs(f[i]) > peak) peak = fabs(f[i]);
+                // The feed is a 1 kHz sine, so x[i+1] = 2cos(w)x[i] - x[i-1] holds
+                // through any gain or filter. Where it fails, the tone's phase jumped.
+                for (UINT32 i = 0; i < got; i++) {
+                    double v = f[i * mix->nChannels];
+                    double amp = fabs(v) > fabs(x1) ? fabs(v) : fabs(x1);
+                    if (amp > level) level = amp; else level *= 0.9999;
+                    if (seen >= 48000 && level > 1e-6) {   // skip the first second: Windows' own start-up ramp
+                        double r = v - k2 * x1 + x2;
+                        bool bad = fabs(r) > 0.05 * level;
+                        if (bad && !inBreak) { breaks++; if (shownBreaks++ < 6) printf("  phase jump at recorded frame %llu\n", total + i); }
+                        if (bad) badFrames++; else good++;
+                        inBreak = bad;
+                    }
+                    if (v == 0.0) zeros++;
+                    x2 = x1; x1 = v; seen++;
+                }
                 total += got;
                 in->ReleaseBuffer(got);
             }
@@ -213,6 +327,7 @@ static void Stream(const char* nameUtf8, int ms, bool render)
         }
     }
     printf("%s %llu frames in %d ms, last result %08lx, capture peak %.4f\n", render ? "played" : "recorded", total, ms, last, peak);
+    if (!render) printf("capture check: %lld frames in phase, %lld phase jumps (%lld frames), %lld zero frames, level %.4f\n", good, breaks, badFrames, zeros, level);
     client->Stop();
     if (out) out->Release();
     if (in) in->Release();
@@ -315,10 +430,8 @@ int main(int argc, char** argv)
             SpikeEndpointIo in = { (ULONG)atoi(argv[++i]) };
             SpikeMapOut out = {};
             if (Io(IOCTL_SPIKE_MAP, &in, sizeof(in), &out, sizeof(out))) {
-                volatile unsigned char* p = (unsigned char*)(ULONG_PTR)out.Address;
-                p[0] = 0x5A;
-                p[out.Length - 1] = 0xA5;
-                printf("mapped endpoint %lu at %p, %llu bytes, wrote and read back %02x %02x\n", in.Endpoint, (void*)p, out.Length, p[0], p[out.Length - 1]);
+                g_block = (unsigned char*)(ULONG_PTR)out.Address;
+                printf("mapped endpoint %lu at %p, %llu bytes\n", in.Endpoint, (void*)g_block, out.Length);
             }
         } else if (step == "remove" && i + 1 < argc) {
             SpikeEndpointIo in = { (ULONG)atoi(argv[++i]) };
@@ -350,6 +463,16 @@ int main(int argc, char** argv)
             while (!(d = FindOrList(match, false)) && GetTickCount64() < limit) Sleep(10);
             printf("%s after %llu ms\n", d ? "active" : "NOT active", GetTickCount64() - start);
             if (d) d->Release();
+            i += 2;
+        } else if (step == "watch" && i + 1 < argc) {
+            Watch(atoi(argv[++i]));
+        } else if (step == "feed" && i + 2 < argc) {
+            Feed(atoi(argv[i + 1]), atoi(argv[i + 2]));
+            i += 2;
+        } else if (step == "playc" && i + 2 < argc) {
+            g_counter = true;
+            Stream(argv[i + 1], atoi(argv[i + 2]), true);
+            g_counter = false;
             i += 2;
         } else if (step == "wait" && i + 1 < argc) {
             Sleep(atoi(argv[++i]));

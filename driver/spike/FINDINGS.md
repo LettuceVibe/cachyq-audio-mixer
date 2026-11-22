@@ -138,6 +138,46 @@ documentation examples.
   `$(DDK_INC_PATH)acx\km\1.1` and `acxstub.lib` by hand, plus `ksguid.lib` for
   a C driver.
 
+## Round two: one cyclic buffer, position from the clock
+
+After the owner's answers of 2026-11-22 the spike was changed: a stream that
+asks for one packet of 20 480 bytes gets the endpoint's own block (a control
+page, then five pages of cyclic buffer); the reported position is only
+`(counter now - counter at Run) x 48 000 / frequency`; and the driver runs **no
+timer and never calls `AcxRtStreamNotifyPacketComplete`**. Names follow the
+owner's choice: pin name `CachyQ`, child friendly name the label, render
+endpoints as line-out.
+
+- **It streams.** A shared-mode player delivered 48 000 frames a second for
+  10 s with no error, and a recorder received 48 000 frames a second, with no
+  per-period work in the driver at all. Windows asked for the position about
+  once per 10 ms (1 003 times in 10 s).
+- **Names.** A new key appears as "CachyQ (System)", active after 984 ms the
+  first time.
+- **Render: Windows writes ahead of the position.** Its first write starts
+  about 480 frames ahead of the position it has just read (slots 536 and 545
+  in two runs, with the position near 56 and 65), then it adds 480 frames
+  every 10 ms. In steady state the end of a write is about 960 to 1 100
+  frames ahead of the position and its start about 480 to 620. Once, in 20 s,
+  a write was seen starting only 46 frames ahead (the VM's audio engine woke
+  late). So **the frames behind the position are complete**, as on hardware,
+  and the frames ahead of it are not promised. A mixer that reads the period
+  that has just passed is safe; reading ahead of the position is not.
+- **Capture: not measured.** The attempt (a writer in the test tool that
+  fills one period at a chosen delay, a recorder that looks for phase jumps
+  in a 1 kHz tone) gave no usable figure: with ordinary sleeps the writer
+  overslept by Windows' 15 ms timer, and spinning at high priority starved
+  the VM (the writer was up to 1 400 frames late). Windows also runs its own
+  processing on the capture stream (a counting signal came back changed, and
+  the level was about 0.85 of what was written), so only gain-proof signals
+  can be compared. How far behind the position Windows reads a capture
+  buffer has to be measured with the engine's real audio thread
+  (multimedia class scheduler, the W3 clock) and the test recorder, in W4.
+  Until then the safe rule is hardware's: **every frame behind the position
+  must already be written**, which means the mixer writes one period ahead.
+- `certutil -addstore TrustedPublisher` silently did nothing when it was
+  chained after another `certutil` command on one line; run it on its own.
+
 ## What the spike did not cover
 
 Driver Verifier and memory integrity; the period timer aligned to the shared

@@ -40,7 +40,18 @@ DEFINE_GUID(GUID_DEVINTERFACE_CACHYQVAD_CONTROL,
 #define VAD_FRAME_BYTES   8u
 #define VAD_PERIOD_FRAMES 480u
 #define VAD_PACKET_BYTES  (VAD_PERIOD_FRAMES * VAD_FRAME_BYTES)
-#define VAD_BLOCK_BYTES   (3u * PAGE_SIZE)   // control page + two packet pages
+#define VAD_BUFFER_FRAMES 2560u               // what the Windows audio engine asks for
+#define VAD_BUFFER_BYTES  (VAD_BUFFER_FRAMES * VAD_FRAME_BYTES)   // five pages
+#define VAD_BLOCK_BYTES   (PAGE_SIZE + VAD_BUFFER_BYTES)          // control page + cyclic buffer
+
+// The start of the control page, as round two of the spike shares it.
+typedef struct _SPIKE_CONTROL {
+    volatile LONG64 RunStartQpc;      // counter value when the stream last started
+    volatile LONG64 QpcFrequency;
+    volatile LONG   Running;
+    volatile ULONG  BufferBytes;      // the running stream's cyclic buffer
+    volatile LONG64 PositionAsks;     // how often Windows asked for the position
+} SPIKE_CONTROL;
 #define VAD_MAX_ENDPOINTS 32u
 #define VAD_NAME_UNITS    63u
 
@@ -233,26 +244,24 @@ SpikeEvtAllocateRtPackets(_In_ ACXSTREAM Stream, _In_ ULONG PacketCount, _In_ UL
         ACX_RTPACKET_INIT(&packets[i]);
     }
 
-    if (PacketCount == 2 && PacketSize == VAD_PACKET_BYTES) {
-        // The design: both packets sit back to back in the endpoint's own
-        // block, after its control page. One MDL covers the two packet
-        // pages; the second packet is an offset into the first's buffer.
+    if (PacketCount == 1 && PacketSize == VAD_BUFFER_BYTES) {
+        // Round two: the one cyclic buffer is the endpoint's own block,
+        // after its control page.
         PVOID base = (PUCHAR)ep->Block + PAGE_SIZE;
-        PMDL  mdl = IoAllocateMdl(base, 2 * PAGE_SIZE, FALSE, FALSE, NULL);
+        PMDL  mdl = IoAllocateMdl(base, VAD_BUFFER_BYTES, FALSE, FALSE, NULL);
         if (mdl == NULL) {
             ExFreePoolWithTag(packets, VAD_TAG);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
         MmBuildMdlForNonPagedPool(mdl);
-        WDF_MEMORY_DESCRIPTOR_INIT_MDL(&packets[0].RtPacketBuffer, mdl, 2 * PAGE_SIZE);
+        RtlZeroMemory(base, VAD_BUFFER_BYTES);
+        WDF_MEMORY_DESCRIPTOR_INIT_MDL(&packets[0].RtPacketBuffer, mdl, VAD_BUFFER_BYTES);
         packets[0].RtPacketOffset = 0;
         packets[0].RtPacketSize = PacketSize;
-        packets[1].RtPacketBuffer.Type = WdfMemoryDescriptorTypeInvalid;
-        packets[1].RtPacketOffset = PacketSize;
-        packets[1].RtPacketSize = PacketSize;
         ctx->PacketMdl = mdl;
         ctx->UsesEndpointPackets = TRUE;
-        SpikeLog("ep %lu: handed out the endpoint's own packets", ep->Number);
+        ((SPIKE_CONTROL *)ep->Block)->BufferBytes = PacketSize;
+        SpikeLog("ep %lu: handed out the endpoint's own cyclic buffer", ep->Number);
     } else {
         // Anything else is only observed: give the stream memory of its own
         // so the spike can still watch it run.
@@ -342,7 +351,13 @@ static EVT_ACX_STREAM_GET_CURRENT_PACKET SpikeEvtGetCurrentPacket;
 static NTSTATUS
 SpikeEvtGetCurrentPacket(_In_ ACXSTREAM Stream, _Out_ PULONG CurrentPacket)
 {
-    *CurrentPacket = (ULONG)StreamContext(Stream)->CurrentPacket;
+    PSTREAM_CONTEXT ctx = StreamContext(Stream);
+    LARGE_INTEGER   frequency;
+    LARGE_INTEGER   now = KeQueryPerformanceCounter(&frequency);
+    ULONGLONG       frames = (ULONGLONG)(now.QuadPart - ctx->RunStartQpc) * VAD_SAMPLE_RATE / (ULONGLONG)frequency.QuadPart;
+
+    // With one cyclic buffer the "packet" is the lap through it.
+    *CurrentPacket = (ULONG)(frames / VAD_BUFFER_FRAMES);
     return STATUS_SUCCESS;
 }
 
@@ -366,9 +381,15 @@ static NTSTATUS
 SpikeEvtGetPresentationPosition(_In_ ACXSTREAM Stream, _Out_ PULONGLONG PositionInBlocks, _Out_ PULONGLONG QPCPosition)
 {
     PSTREAM_CONTEXT ctx = StreamContext(Stream);
-    LARGE_INTEGER   now = KeQueryPerformanceCounter(NULL);
-    *PositionInBlocks = (ULONGLONG)ctx->CurrentPacket * VAD_PERIOD_FRAMES;
+    LARGE_INTEGER   frequency;
+    LARGE_INTEGER   now = KeQueryPerformanceCounter(&frequency);
+
+    // The position is nothing but the clock: frames since the stream started.
+    *PositionInBlocks = (ULONGLONG)(now.QuadPart - ctx->RunStartQpc) * VAD_SAMPLE_RATE / (ULONGLONG)frequency.QuadPart;
     *QPCPosition = (ULONGLONG)now.QuadPart;
+    if (ctx->Endpoint != NULL) {
+        InterlockedIncrement64(&((SPIKE_CONTROL *)ctx->Endpoint->Block)->PositionAsks);
+    }
     return STATUS_SUCCESS;
 }
 
@@ -393,10 +414,17 @@ static NTSTATUS
 SpikeEvtStreamRun(_In_ ACXSTREAM Stream)
 {
     PSTREAM_CONTEXT ctx = StreamContext(Stream);
-    ctx->RunStartQpc = KeQueryPerformanceCounter(NULL).QuadPart;
+    {
+        SPIKE_CONTROL *control = (SPIKE_CONTROL *)ctx->Endpoint->Block;
+        LARGE_INTEGER  frequency;
+        ctx->RunStartQpc = KeQueryPerformanceCounter(&frequency).QuadPart;
+        control->QpcFrequency = frequency.QuadPart;
+        control->RunStartQpc = ctx->RunStartQpc;
+        InterlockedExchange(&control->Running, 1);
+    }
     InterlockedExchange(&ctx->Endpoint->Running, 1);
     SpikeLog("ep %lu: stream run", ctx->Endpoint->Number);
-    WdfTimerStart(ctx->Timer, WDF_REL_TIMEOUT_IN_MS(10));
+    // Round two: no timer and no packet-complete call at all.
     return STATUS_SUCCESS;
 }
 
@@ -406,6 +434,7 @@ SpikeEvtStreamPause(_In_ ACXSTREAM Stream)
 {
     PSTREAM_CONTEXT ctx = StreamContext(Stream);
     WdfTimerStop(ctx->Timer, TRUE);
+    InterlockedExchange(&((SPIKE_CONTROL *)ctx->Endpoint->Block)->Running, 0);
     InterlockedExchange(&ctx->Endpoint->Running, 0);
     SpikeLog("ep %lu: stream pause after %ld packets", ctx->Endpoint->Number, ctx->CurrentPacket);
     return STATUS_SUCCESS;
@@ -649,15 +678,15 @@ SpikeEvtPinNamePreprocess(_In_ ACXOBJECT Object, _In_ ACXCONTEXT DriverContext, 
         (VOID)AcxCircuitDispatchAcxRequest(circuit, Request);
         return;
     }
-    (VOID)RtlStringCbLengthW(ep->Name, sizeof(ep->Name), &bytes);
-    need = (ULONG)(bytes + sizeof(WCHAR));
-    SpikeLog("ep %lu: bridge pin name asked, room %lu", ep->Number, params.Parameters.Property.ValueCb);
+    static const WCHAR product[] = L"CachyQ";
+    bytes = sizeof(product) - sizeof(WCHAR);
+    need = (ULONG)sizeof(product);
     if (params.Parameters.Property.ValueCb == 0) {
         WdfRequestCompleteWithInformation(Request, STATUS_BUFFER_OVERFLOW, need);
     } else if (params.Parameters.Property.ValueCb < need) {
         WdfRequestComplete(Request, STATUS_BUFFER_TOO_SMALL);
     } else {
-        RtlCopyMemory(params.Parameters.Property.Value, ep->Name, need);
+        RtlCopyMemory(params.Parameters.Property.Value, product, need);
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, need);
     }
 }
@@ -724,7 +753,7 @@ SpikeCreateCircuit(_In_ WDFDEVICE Child)
     ACX_PIN_CONFIG_INIT(&pinConfig);
     pinConfig.Type = AcxPinTypeSource;
     pinConfig.Communication = render ? AcxPinCommunicationNone : AcxPinCommunicationSink;
-    pinConfig.Category = render ? &KSNODETYPE_SPEAKER : &KSCATEGORY_AUDIO;
+    pinConfig.Category = render ? &KSNODETYPE_LINE_CONNECTOR : &KSCATEGORY_AUDIO;
     if (render) {
         // Naming experiment: the key's last character picks the bridge pin's category.
         size_t n = 0;
@@ -780,7 +809,7 @@ SpikeEvtChildPrepareHardware(_In_ WDFDEVICE Device, _In_ WDFCMRESLIST Raw, _In_ 
             // Naming experiment: a bracket text that differs per endpoint.
             WCHAR  unique[96];
             size_t bytes = 0;
-            (VOID)RtlStringCbPrintfW(unique, sizeof(unique), L"Mixer %ws", ChildContext(Device)->Endpoint->Key);
+            (VOID)RtlStringCbPrintfW(unique, sizeof(unique), L"%ws", ChildContext(Device)->Endpoint->Name);
             (VOID)RtlStringCbLengthW(unique, sizeof(unique), &bytes);
             s = WdfDeviceAssignProperty(Device, &data, DEVPROP_TYPE_STRING, (ULONG)(bytes + sizeof(WCHAR)), unique);
             UNREFERENCED_PARAMETER(product);
