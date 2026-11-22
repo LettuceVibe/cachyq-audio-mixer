@@ -1,15 +1,28 @@
 //! The contract between the engine and the driver `cachyqvad.sys`
 //! (chapter 70 §1.5–§1.7).
 //!
-//! **DRAFT, contract version 1.** Written by the engine side (W1) so the
-//! engine's driver seam and its fake have one definition to share. From W2's
-//! step 2 the driver session owns this crate: it fixes the request codes,
-//! the record layouts and the interface GUID, and emits the C header the
-//! driver includes. After that, change it only through W2.
+//! **Frozen at contract version 1** by the driver side (W2, 2026-11-22),
+//! after the driver spike. A change to a request code, a record or the
+//! endpoint memory from here on is a new contract version.
 //!
 //! Everything here is plain data: fixed-size `#[repr(C)]` records for the six
-//! control requests, and the layout of one endpoint's memory block (its
-//! control block, its two packets and, in copying mode, its ring).
+//! control requests, and the layout of one endpoint's memory block. The
+//! driver includes `driver/include/cachyqvad_contract.h`, which
+//! `tests/header.rs` builds from this crate and compares with the file.
+//!
+//! What the spike changed from the engine side's draft:
+//! - the Windows audio engine opens every shared-mode stream with **one
+//!   cyclic buffer** (2 560 frames), not two packets of one period, so an
+//!   endpoint's audio memory is that buffer and its position is the clock:
+//!   [`EndpointControl`], [`EndpointLayout`], [`stream_position`];
+//! - the endpoints offer 32-bit integer PCM ([`ENDPOINT_FORMAT`]);
+//! - the control handle is a control device ([`CONTROL_DEVICE_PATH`]), not
+//!   an interface of the root device.
+//!
+//! The draft's packet items (`ControlBlock`, `BlockLayout`, `PACKET_COUNT`,
+//! `RENDER_RING_LAG`, the ring) stay below, marked **superseded**, only so
+//! that the engine builds until its audio thread adopts the frozen layout.
+//! The driver implements none of them.
 
 #![no_std]
 
@@ -19,14 +32,27 @@ use core::sync::atomic::{AtomicI64, AtomicU32, AtomicU64};
 /// the engine refuses any other (chapter 70 §1.5).
 pub const CONTRACT_VERSION: u32 = 1;
 
-/// Set while this crate is the engine side's draft; W2 clears it when it
-/// freezes the contract.
-pub const DRAFT: bool = true;
+/// False since W2 froze the contract.
+pub const DRAFT: bool = false;
 
-/// The control interface's device interface class. **Placeholder**: W2
-/// generates the real GUID once and records it here and in the spec
-/// (chapter 70 §1.2, UNKNOWN 6).
-pub const CONTROL_INTERFACE_GUID: Guid = Guid { data1: 0, data2: 0, data3: 0, data4: [0; 8] };
+/// The name the engine opens for the control handle. The driver creates a
+/// control device of its own for it, because a device that ACX manages is
+/// never told when a handle to it is closed.
+pub const CONTROL_DEVICE_PATH: &str = r"\\.\cachyqvad";
+/// The same device by its kernel names, for the driver.
+pub const CONTROL_DEVICE_NT_NAME: &str = r"\Device\cachyqvad";
+pub const CONTROL_DEVICE_DOS_NAME: &str = r"\DosDevices\cachyqvad";
+
+/// A device interface class generated once for this driver
+/// (chapter 70 UNKNOWN 6): `{0992665F-A2EC-4133-AC37-CF296EC58278}`.
+/// **Contract version 1 does not use it**: the control handle is the control
+/// device above. It is kept so that the value is never generated twice.
+pub const CONTROL_INTERFACE_GUID: Guid = Guid {
+    data1: 0x0992_665f,
+    data2: 0xa2ec,
+    data3: 0x4133,
+    data4: [0xac, 0x37, 0xcf, 0x29, 0x6e, 0xc5, 0x82, 0x78],
+};
 
 /// A GUID in Windows' own field order.
 #[repr(C)]
@@ -104,7 +130,6 @@ impl EndpointKind {
 // ---------------------------------------------------------------------------
 
 /// A device type in the range Windows leaves to vendors (0x8000 and up).
-/// Draft value; W2 fixes it.
 pub const DEVICE_TYPE: u32 = 0xC51A;
 pub const METHOD_BUFFERED: u32 = 0;
 pub const FILE_ANY_ACCESS: u32 = 0;
@@ -395,6 +420,133 @@ impl BlockLayout {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Endpoint memory, frozen (contract version 1)
+// ---------------------------------------------------------------------------
+
+/// The format every endpoint offers: 48 kHz, stereo, 32-bit integer PCM with
+/// 32 valid bits. A pin that offers only float gives no usable endpoint.
+pub const ENDPOINT_FORMAT: SampleFormat = SampleFormat::Int32;
+
+/// The cyclic buffer the Windows audio engine asks a shared-mode stream for,
+/// in frames: five pages. An endpoint's block has room for exactly this.
+pub const BUFFER_FRAMES: u32 = 2560;
+/// Pages of audio memory in an endpoint's block.
+pub const BUFFER_PAGES: usize = 5;
+
+/// How many periods ahead of the position the engine writes a capture
+/// endpoint: during period `n` it writes the frames of period `n + 1`.
+/// Windows may read everything behind the position, as from hardware, so
+/// those frames have to be there before the position reaches them.
+/// (One is the safe value; the test VM could not measure a tighter one.)
+pub const CAPTURE_WRITE_AHEAD_PERIODS: u64 = 1;
+
+/// After this many periods without the engine's frame counter moving, the
+/// driver free-runs (chapter 70 §1.6).
+pub const FREE_RUN_PERIODS: u64 = 3;
+
+/// The first page of an endpoint's block. Both sides read and write it
+/// concurrently, so every field is atomic; the atomics have the layout of
+/// the plain integers the C header declares.
+///
+/// Who writes what: the driver writes `epoch_qpc` and `qpc_frequency` once,
+/// before the block is mapped, and everything from `driver_frames` on. The
+/// engine writes `engine_frames` and `engine_updated_qpc`, nothing else.
+#[repr(C)]
+#[derive(Debug)]
+pub struct EndpointControl {
+    /// Copied from Hello: the counter value at which block 0 is due.
+    pub epoch_qpc: AtomicI64,
+    /// The performance counter's frequency, in counts per second.
+    pub qpc_frequency: AtomicI64,
+    /// Frames the engine has finished: `(n + 1) * PERIOD_FRAMES` once block
+    /// `n` is done. Written by the engine after each block.
+    pub engine_frames: AtomicU64,
+    /// The counter value when the engine last wrote `engine_frames`.
+    pub engine_updated_qpc: AtomicI64,
+    /// Frames since the epoch that the driver's boundary timer has passed.
+    pub driver_frames: AtomicU64,
+    /// The counter value at which the running stream started. Its position
+    /// at counter value `q` is `stream_position(q - stream_run_qpc, …)`.
+    pub stream_run_qpc: AtomicI64,
+    /// 1 while the Windows audio engine runs a stream on the endpoint.
+    pub running: AtomicU32,
+    /// Counts the times a stream started running. The driver adds one, and
+    /// writes `stream_run_qpc` and `buffer_frames`, before it turns
+    /// `running` on; the engine reads it again after reading those two to
+    /// know they belong together.
+    pub run_generation: AtomicU32,
+    /// The running stream's cyclic buffer, in frames. The buffer starts at
+    /// `EndpointLayout::BUFFER` in the block.
+    pub buffer_frames: AtomicU32,
+    /// Always 0 in contract version 1 (no copying mode).
+    pub copying: AtomicU32,
+    /// Times the driver started free-running.
+    pub free_runs: AtomicU64,
+    /// Periods the engine missed.
+    pub missed_periods: AtomicU64,
+    /// Streams the Windows audio engine opened on the endpoint. It opens and
+    /// closes one per processing mode by itself when the endpoint appears.
+    pub streams_opened: AtomicU64,
+}
+
+/// Where the parts of an endpoint's block sit: the control page, then the
+/// cyclic buffer. The Windows audio engine sees only the buffer's pages.
+pub struct EndpointLayout;
+
+impl EndpointLayout {
+    pub const CONTROL: usize = 0;
+    pub const BUFFER: usize = PAGE;
+    pub const BUFFER_BYTES: usize = BUFFER_PAGES * PAGE;
+    /// The whole block: six pages.
+    pub const LEN: usize = PAGE + BUFFER_PAGES * PAGE;
+
+    /// The byte offset in the block of frame `position` of a stream whose
+    /// buffer is `buffer_frames` long.
+    pub const fn frame(position: u64, buffer_frames: u32) -> usize {
+        Self::BUFFER + (position % buffer_frames as u64) as usize * FRAME_BYTES as usize
+    }
+}
+
+/// A stream's position, in frames, `elapsed_qpc` counter ticks after it
+/// started. Both sides use exactly this arithmetic (whole seconds first, so
+/// nothing overflows), so they always agree on where the position is.
+pub const fn stream_position(elapsed_qpc: i64, qpc_frequency: i64) -> u64 {
+    if elapsed_qpc <= 0 || qpc_frequency <= 0 {
+        return 0;
+    }
+    let e = elapsed_qpc as u64;
+    let f = qpc_frequency as u64;
+    (e / f) * SAMPLE_RATE as u64 + (e % f) * SAMPLE_RATE as u64 / f
+}
+
+/// The counter value at which period boundary `n` falls.
+pub const fn boundary_qpc(epoch_qpc: i64, qpc_frequency: i64, n: u64) -> i64 {
+    let f = qpc_frequency as u64;
+    let frames = n * PERIOD_FRAMES as u64;
+    let ticks = (frames / SAMPLE_RATE as u64) * f + (frames % SAMPLE_RATE as u64) * f / SAMPLE_RATE as u64;
+    epoch_qpc + ticks as i64
+}
+
+/// The frames the engine reads from a **render** endpoint in block `n`,
+/// given the stream's position at boundary `n`: the period that has just
+/// passed, `[first, first + PERIOD_FRAMES)`. `None` until the stream has run
+/// for a whole period.
+pub const fn render_read_start(position_at_boundary: u64) -> Option<u64> {
+    if position_at_boundary < PERIOD_FRAMES as u64 {
+        None
+    } else {
+        Some(position_at_boundary - PERIOD_FRAMES as u64)
+    }
+}
+
+/// The frames the engine writes to a **capture** endpoint in block `n`,
+/// given the stream's position at boundary `n`:
+/// `[first, first + PERIOD_FRAMES)`, one period ahead of the one running.
+pub const fn capture_write_start(position_at_boundary: u64) -> u64 {
+    position_at_boundary + CAPTURE_WRITE_AHEAD_PERIODS * PERIOD_FRAMES as u64
+}
+
 // Sizes the C side must match. A change here is a contract change.
 const _: () = {
     use core::mem::{offset_of, size_of};
@@ -412,6 +564,12 @@ const _: () = {
     assert!(size_of::<ControlBlock>() <= PAGE);
     assert!(offset_of!(ControlBlock, running) == 40);
     assert!(offset_of!(ControlBlock, free_runs) == 56);
+    assert!(size_of::<EndpointControl>() == 88);
+    assert!(offset_of!(EndpointControl, stream_run_qpc) == 40);
+    assert!(offset_of!(EndpointControl, running) == 48);
+    assert!(offset_of!(EndpointControl, buffer_frames) == 56);
+    assert!(offset_of!(EndpointControl, free_runs) == 64);
+    assert!(EndpointLayout::BUFFER_BYTES == (BUFFER_FRAMES * FRAME_BYTES) as usize);
 };
 
 #[cfg(test)]
@@ -444,6 +602,52 @@ mod tests {
             assert!((a >> 2) & 0xFFF >= 0x800);
             assert!(code::ALL[i + 1..].iter().all(|b| b != a));
         }
+    }
+
+    #[test]
+    fn the_frozen_block_is_a_control_page_and_the_cyclic_buffer() {
+        assert_eq!(EndpointLayout::LEN, 6 * PAGE);
+        assert_eq!(EndpointLayout::frame(0, BUFFER_FRAMES), PAGE);
+        assert_eq!(EndpointLayout::frame(2559, BUFFER_FRAMES), EndpointLayout::LEN - 8);
+        assert_eq!(EndpointLayout::frame(2560, BUFFER_FRAMES), PAGE);
+        assert_eq!(EndpointLayout::frame(2560 * 7 + 3, BUFFER_FRAMES), PAGE + 24);
+    }
+
+    #[test]
+    fn positions_follow_the_counter_exactly() {
+        let f = 10_000_000i64;
+        assert_eq!(stream_position(0, f), 0);
+        assert_eq!(stream_position(-5, f), 0);
+        assert_eq!(stream_position(f, f), 48_000);
+        assert_eq!(stream_position(f / 100, f), 480);
+        assert_eq!(stream_position(f / 100 - 1, f), 479);
+        // A year of running neither overflows nor loses a frame.
+        let year = 365 * 24 * 3600i64;
+        assert_eq!(stream_position(year * f + 1, f), year as u64 * 48_000);
+        // A frequency that 48 000 does not divide.
+        assert_eq!(stream_position(3_579_545, 3_579_545), 48_000);
+        assert_eq!(stream_position(3_579_545 / 2, 3_579_545), 23_999);
+    }
+
+    #[test]
+    fn boundaries_and_positions_agree() {
+        let f = 10_000_000i64;
+        let epoch = 123_456_789i64;
+        for n in [0u64, 1, 99, 100, 8_640_000] {
+            let q = boundary_qpc(epoch, f, n);
+            assert_eq!(stream_position(q - epoch, f), n * 480);
+        }
+        assert_eq!(boundary_qpc(epoch, f, 100), epoch + f);
+    }
+
+    #[test]
+    fn the_engine_reads_behind_the_position_and_writes_ahead_of_it() {
+        assert_eq!(render_read_start(0), None);
+        assert_eq!(render_read_start(479), None);
+        assert_eq!(render_read_start(480), Some(0));
+        assert_eq!(render_read_start(1000), Some(520));
+        assert_eq!(capture_write_start(0), 480);
+        assert_eq!(capture_write_start(1000), 1480);
     }
 
     #[test]
