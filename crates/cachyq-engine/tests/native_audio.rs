@@ -17,6 +17,7 @@ mod fixtures;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use cachyq_engine::native::device::SampleType;
@@ -639,6 +640,162 @@ fn stages_run_in_place_in_their_order_between_volume_and_meter() {
     rig.engine.housekeeping();
     assert_eq!(Arc::strong_count(&gate_saw), 1);
     assert_eq!(Arc::strong_count(&limiter_saw), 1);
+}
+
+/// What a [`Leaver`] saw, kept by the test.
+#[derive(Default)]
+struct Left {
+    blocks: AtomicU32,
+    retired_on_audio_thread: AtomicU32,
+    retired_elsewhere: AtomicU32,
+    /// Blocks it was given after it had been retired.
+    run_after_retiring: AtomicU32,
+    freed: AtomicU32,
+    freed_off_the_control_thread: AtomicU32,
+}
+
+impl Left {
+    fn retired(&self) -> (u32, u32) {
+        (self.retired_on_audio_thread.load(Ordering::Relaxed), self.retired_elsewhere.load(Ordering::Relaxed))
+    }
+}
+
+/// A stage that notes where it is retired and where it is freed.
+struct Leaver {
+    left: Arc<Left>,
+    retired: bool,
+    control: ThreadId,
+}
+
+impl Stage for Leaver {
+    fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {
+        self.left.blocks.fetch_add(1, Ordering::Relaxed);
+        if self.retired {
+            self.left.run_after_retiring.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn retire(&mut self) {
+        self.retired = true;
+        let on_audio = rt::on_realtime_thread();
+        let count = if on_audio { &self.left.retired_on_audio_thread } else { &self.left.retired_elsewhere };
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Leaver {
+    fn drop(&mut self) {
+        self.left.freed.fetch_add(1, Ordering::Relaxed);
+        if thread::current().id() != self.control {
+            self.left.freed_off_the_control_thread.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+fn leaver() -> (Option<Box<dyn Stage>>, Arc<Left>) {
+    let left = Arc::new(Left::default());
+    (Some(Box::new(Leaver { left: left.clone(), retired: false, control: thread::current().id() })), left)
+}
+
+#[test]
+fn the_audio_thread_retires_a_stage_it_stops_running() {
+    let mut rig = Rig::new();
+    let (strips, buses) = rig.reference_chain();
+    let (strip, b1) = (Target::Strip(1), Target::Bus(BusId::b(1)));
+    let (gate, gate_left) = leaver();
+    let (comp, comp_left) = leaver();
+    let (eq, eq_left) = leaver();
+    let (limiter, limiter_left) = leaver();
+    assert!(rig.engine.set_stage(strip, StageSlot::Gate, gate));
+    assert!(rig.engine.set_stage(strip, StageSlot::Compressor, comp));
+    assert!(rig.engine.set_stage(strip, StageSlot::Equaliser, eq));
+    assert!(rig.engine.set_stage(b1, StageSlot::Limiter, limiter));
+    rig.sys.run_periods(3);
+    for left in [&gate_left, &comp_left, &eq_left, &limiter_left] {
+        assert_eq!(left.blocks.load(Ordering::Relaxed), 3);
+        assert_eq!(left.retired(), (0, 0), "a running stage is not retired");
+    }
+
+    // Replaced by another stage, and by an empty slot.
+    let (gate2, gate2_left) = leaver();
+    assert!(rig.engine.set_stage(strip, StageSlot::Gate, gate2));
+    assert!(rig.engine.set_stage(strip, StageSlot::Compressor, None));
+    rig.sys.run_periods(2);
+    assert_eq!(gate_left.retired(), (1, 0), "the replaced gate");
+    assert_eq!(comp_left.retired(), (1, 0), "the compressor taken out");
+    assert_eq!(gate2_left.retired(), (0, 0));
+    assert_eq!(eq_left.retired(), (0, 0));
+    assert_eq!(gate_left.blocks.load(Ordering::Relaxed), 3, "not run again");
+    rig.engine.housekeeping();
+    assert_eq!(gate_left.freed.load(Ordering::Relaxed), 1);
+    assert_eq!(comp_left.freed.load(Ordering::Relaxed), 1);
+
+    // A plan that changes nothing about the strip retires nothing.
+    let mut quieter = strips.clone();
+    quieter[0].gain_db = -3.0;
+    rig.mixer(&quieter, &buses);
+    rig.sys.run_periods(2);
+    assert_eq!(gate2_left.retired(), (0, 0));
+    assert_eq!(limiter_left.retired(), (0, 0));
+
+    // The strip goes: its stages are retired with its channel. The bus
+    // stays, and so does its limiter.
+    rig.mixer(&[], &buses);
+    rig.sys.run_periods(2);
+    assert_eq!(gate2_left.retired(), (1, 0), "the gate of a removed strip");
+    assert_eq!(eq_left.retired(), (1, 0), "the equaliser of a removed strip");
+    assert_eq!(limiter_left.retired(), (0, 0));
+    // Then the bus.
+    rig.mixer(&[], &[]);
+    rig.sys.run_periods(2);
+    assert_eq!(limiter_left.retired(), (1, 0), "the limiter of a removed bus");
+    rig.engine.housekeeping();
+
+    for left in [&gate_left, &comp_left, &gate2_left, &eq_left, &limiter_left] {
+        assert_eq!(left.run_after_retiring.load(Ordering::Relaxed), 0);
+        assert_eq!(left.freed.load(Ordering::Relaxed), 1, "freed once the plan came back");
+        assert_eq!(left.freed_off_the_control_thread.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn a_stage_that_never_ran_is_retired_at_most_quietly_and_freed_on_the_control_thread() {
+    let mut rig = Rig::new();
+    let (_, buses) = rig.reference_chain();
+    let (gate, gate_left) = leaver();
+    assert!(rig.engine.set_stage(Target::Strip(1), StageSlot::Gate, gate));
+    // The strip goes before a block ran.
+    rig.mixer(&[], &buses);
+    rig.sys.run_periods(2);
+    rig.engine.housekeeping();
+    assert_eq!(gate_left.blocks.load(Ordering::Relaxed), 0);
+    assert_eq!(gate_left.retired_elsewhere.load(Ordering::Relaxed), 0);
+    assert_eq!(gate_left.freed.load(Ordering::Relaxed), 1);
+    assert_eq!(gate_left.freed_off_the_control_thread.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn the_audio_thread_retires_every_stage_when_it_ends_and_frees_none() {
+    let mut rig = Rig::new();
+    let (_, buses) = rig.reference_chain();
+    let (gate, gate_left) = leaver();
+    let (limiter, limiter_left) = leaver();
+    assert!(rig.engine.set_stage(Target::Strip(1), StageSlot::Gate, gate));
+    assert!(rig.engine.set_stage(Target::Bus(BusId::b(1)), StageSlot::Limiter, limiter));
+    rig.sys.run_periods(3);
+    // A plan without the strip that the audio thread never gets to see: at
+    // the stop its own plan is the last holder of the strip's channel.
+    rig.mixer(&[], &buses);
+    rig.engine.send(AudioChange::Stop);
+    assert_eq!(gate_left.retired(), (1, 0), "the gate, at the stop");
+    assert_eq!(limiter_left.retired(), (1, 0), "the limiter, at the stop");
+    assert_eq!(gate_left.freed.load(Ordering::Relaxed), 1, "the thread's last plan came back to be freed");
+    drop(rig);
+    for left in [&gate_left, &limiter_left] {
+        assert_eq!(left.retired(), (1, 0));
+        assert_eq!(left.freed.load(Ordering::Relaxed), 1);
+        assert_eq!(left.freed_off_the_control_thread.load(Ordering::Relaxed), 0);
+    }
 }
 
 // ---------------------------------------------------------------------------

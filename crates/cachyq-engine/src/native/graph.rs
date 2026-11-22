@@ -14,6 +14,11 @@
 //! State that must outlive a plan (a strip's current gain, its processing
 //! stages, a stream's resampler) sits behind reference counts that the
 //! control thread always lets go of last.
+//!
+//! A processing stage is told on the audio thread when that thread is done
+//! with it ([`Stage::retire`]): when it is swapped out of its slot, when
+//! its strip or bus is missing from a new plan, and when the thread ends.
+//! Only a thread that dies in a panic leaves its stages untold.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -66,6 +71,14 @@ const RING_GRACE: u64 = 4;
 /// which must find it free of locks, allocation and system calls.
 pub trait Stage: Send {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]);
+
+    /// The audio thread has stopped running this stage and is about to
+    /// hand it back: a stage it swaps out of its slot, the stages of a
+    /// strip or bus that left the mixer, and every stage when the thread
+    /// ends. Called on the audio thread, under `process`'s rules. It may
+    /// come more than once, and for a stage that never ran a block; a
+    /// stage that is run again after it starts afresh.
+    fn retire(&mut self) {}
 }
 
 /// Where a stage sits. A strip runs gate, compressor and equaliser in that
@@ -154,6 +167,18 @@ struct ChannelRt {
     gain: f32,
     stages: [Option<Box<dyn Stage>>; STAGES],
     meter: MeterRecord,
+    /// Set only while the audio thread changes plans: the channel is in
+    /// the new plan too.
+    stays: bool,
+}
+
+impl ChannelRt {
+    /// Tells every stage that the audio thread has run it for the last time.
+    fn retire_stages(&mut self) {
+        for stage in self.stages.iter_mut().flatten() {
+            stage.retire();
+        }
+    }
 }
 
 /// What one channel measured over some blocks (chapter 40 §9.1).
@@ -446,6 +471,41 @@ struct Plan {
     endpoints: Vec<Arc<EndpointPort>>,
 }
 
+impl Plan {
+    fn channels(&self) -> impl Iterator<Item = &Arc<Channel>> {
+        self.strips.iter().map(|s| &s.channel).chain(self.buses.iter().map(|b| &b.channel))
+    }
+
+    /// Retires the stages of every channel. Audio thread only.
+    fn retire_all(&self) {
+        for channel in self.channels() {
+            // SAFETY: the audio thread; one reference per channel at a time.
+            unsafe { channel.rt.get() }.retire_stages();
+        }
+    }
+
+    /// Retires the stages of the channels that are not in `next`. The
+    /// control thread makes a channel once per strip or bus and puts it in
+    /// every plan until that strip or bus goes, so a channel missing from
+    /// a newer plan is never run again. Audio thread only.
+    fn retire_leavers(&self, next: &Plan) {
+        // SAFETY (all three): the audio thread; one reference per channel
+        // at a time.
+        for channel in next.channels() {
+            unsafe { channel.rt.get() }.stays = true;
+        }
+        for channel in self.channels() {
+            let rt = unsafe { channel.rt.get() };
+            if !rt.stays {
+                rt.retire_stages();
+            }
+        }
+        for channel in next.channels() {
+            unsafe { channel.rt.get() }.stays = false;
+        }
+    }
+}
+
 enum Change {
     Plan(Box<Plan>),
     Stage { channel: Arc<Channel>, slot: usize, stage: Option<Box<dyn Stage>> },
@@ -501,7 +561,11 @@ impl AudioThread {
         (since * i128::from(SAMPLE_RATE) / (i128::from(self.frequency) * i128::from(PERIOD_FRAMES))) as u64
     }
 
-    fn run(mut self) {
+    /// Runs blocks until told to stop. What the thread still holds of the
+    /// mixer then, its last plan, goes back to whoever joins it: the plan
+    /// may be the last holder of a channel, whose stages must not be freed
+    /// on this thread.
+    fn run(mut self) -> Box<Plan> {
         let _leaving = Leaving(self.stats.clone());
         let _priority = priority::join_pro_audio(self.clock.sleeps());
         rt::flush_denormals();
@@ -531,8 +595,11 @@ impl AudioThread {
                 self.next += 1;
             }
         }
+        // No stage runs again. Changes still waiting in the ring carry
+        // only stages that never ran.
+        self.plan.retire_all();
         rt::mark_realtime(false);
-        // The thread is over: what it still holds is freed here.
+        self.plan
     }
 
     fn take_changes(&mut self) {
@@ -541,11 +608,18 @@ impl AudioThread {
         while self.retired.free() > 0 {
             let Some(change) = self.changes.pop() else { break };
             let old = match change {
-                Change::Plan(new) => Retired::Plan(std::mem::replace(&mut self.plan, new)),
+                Change::Plan(new) => {
+                    let old = std::mem::replace(&mut self.plan, new);
+                    old.retire_leavers(&self.plan);
+                    Retired::Plan(old)
+                }
                 Change::Stage { channel, slot, stage } => {
                     // SAFETY: the audio thread, with no other reference to
                     // this channel alive.
-                    let old = std::mem::replace(&mut unsafe { channel.rt.get() }.stages[slot], stage);
+                    let mut old = std::mem::replace(&mut unsafe { channel.rt.get() }.stages[slot], stage);
+                    if let Some(old) = old.as_mut() {
+                        old.retire();
+                    }
                     Retired::Stage(channel, old)
                 }
             };
@@ -724,7 +798,7 @@ pub struct Engine {
     meter_records: Consumer<MeterRecord>,
     /// Handed to the audio thread when it starts.
     thread_ends: Option<(Consumer<Change>, Producer<Retired>, Producer<MeterRecord>)>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<Box<Plan>>>,
     format: SampleFormat,
     endpoints: BTreeMap<String, LiveEndpoint>,
     strips: Vec<StripState>,
@@ -778,7 +852,8 @@ impl Engine {
 
     /// Puts a processing stage into a strip's or bus's slot, or empties the
     /// slot with `None`. The stage runs from the next block on; the one it
-    /// replaces is freed on this thread later. False when the strip or bus
+    /// replaces is retired by the audio thread and freed on this thread
+    /// later. False when the strip or bus
     /// does not exist or has no such slot.
     pub fn set_stage(&mut self, target: Target, slot: StageSlot, stage: Option<Box<dyn Stage>>) -> bool {
         let channel = match target {
@@ -860,8 +935,10 @@ impl Engine {
     fn stop(&mut self) {
         self.stats.stop.store(true, Ordering::Release);
         if let Some(handle) = self.thread.take() {
-            if handle.join().is_err() {
-                log::error!("the audio thread ended with a panic");
+            match handle.join() {
+                // The thread's last plan, freed here with what it held.
+                Ok(plan) => drop(plan),
+                Err(_) => log::error!("the audio thread ended with a panic"),
             }
         }
         for live in self.endpoints.values() {
@@ -987,6 +1064,7 @@ impl Engine {
                 gain,
                 stages: [None, None, None],
                 meter: MeterRecord { cell, ..MeterRecord::default() },
+                stays: false,
             }),
         })
     }
