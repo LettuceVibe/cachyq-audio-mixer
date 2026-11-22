@@ -1242,6 +1242,7 @@ impl Control {
         }
         // (c) Endpoints not kept go before any new one is created.
         let drop: Vec<String> = self.endpoints.keys().filter(|k| !kept.contains(*k) && **k != hold_sink()).cloned().collect();
+        log::info!("rebuilding profile {:?}: removing {} endpoints, keeping {}", self.profile_name, drop.len(), kept.len());
         for key in drop {
             self.remove_endpoint(&key);
         }

@@ -925,7 +925,7 @@ fn win24_without_the_takeover_a_program_on_a_removed_strip_is_held_too() {
     let mut q_strips = strips;
     q_strips[1].id = 5;
     let q = Profile { strips: q_strips, app_routes: routes("cachyq.strip.5"), ..p.clone() };
-    save_profile(&dir, "Q", &q);
+    save_profile(&dir, "R", &q);
     save_profile(&dir, "P", &p);
 
     let h = start_with(&sys, &dir, quick(), false);
@@ -936,11 +936,21 @@ fn win24_without_the_takeover_a_program_on_a_removed_strip_is_held_too() {
     let latch = NoticeLatch::new();
     assert!(!h.policy.routing_notice_due(&latch));
 
-    h.cmd_tx.send(EngineCommand::LoadProfile { name: "Q".into() }).unwrap();
-    state_where(&h, "profile Q", |s| s.profile_name == "Q" && s.strips.iter().any(|x| x.id == 5));
+    h.cmd_tx.send(EngineCommand::LoadProfile { name: "R".into() }).unwrap();
+    state_where(&h, "profile R", |s| s.profile_name == "R" && s.strips.iter().any(|x| x.id == 5));
     assert!(!creates(&sys.calls()).iter().any(|c| c.1 == "cachyq.hold"), "nobody parked");
-    let (r, _) = poll_saved(&dir, "Q", "the held key", |_, held| held.contains(KEY));
+    // Held before Music's endpoint was removed.
+    let lines = logs().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let held_at = lines.iter().position(|l| l.contains("the change holds") && l.contains(KEY)).expect("the key was held");
+    let removing_at = lines.iter().position(|l| l.contains("rebuilding profile \"R\"")).expect("rebuilt");
+    assert!(held_at < removing_at, "held first");
+    assert!(h.policy.routing_notice_due(&latch), "one routing notification");
+    assert!(!h.policy.routing_notice_due(&latch));
+    // Windows put the session on the default device; two ticks later the
+    // memory still names Music.
+    assert_eq!(sys.sessions_now().iter().find(|s| s.token == 70).unwrap().endpoint, SPEAKERS);
+    std::thread::sleep(2 * quick().slow + Duration::from_millis(100));
+    let (r, _) = poll_saved(&dir, "R", "the held key", |_, held| held.contains(KEY));
     assert_eq!(r.get(KEY).map(String::as_str), Some("cachyq.strip.5"));
-    assert!(h.policy.routing_notice_due(&latch), "the routing notice is due");
     shutdown(h);
 }

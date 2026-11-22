@@ -1019,6 +1019,18 @@ impl DeviceStream for FakeStream {
 
 // ---------------------------------------------------------------------------
 
+/// Sessions on a removed endpoint go to the default device of their
+/// direction (the console role), as Windows moves them.
+fn orphans_to_default(w: &mut World, keys: &[String]) {
+    let gone: Vec<String> = keys.iter().map(|k| FakeSystem::endpoint_id_of(k)).collect();
+    let World { sessions, defaults, .. } = w;
+    for s in sessions.iter_mut().filter(|s| gone.contains(&s.endpoint)) {
+        if let Some(d) = defaults.get(&(s.flow, Role::Console)) {
+            s.endpoint = d.clone();
+        }
+    }
+}
+
 struct FakeDriver(FakeSystem);
 
 impl FakeDriver {
@@ -1154,6 +1166,7 @@ impl DriverPort for FakeDriver {
         e.removed = true;
         let key = e.key.clone();
         w.hardware.retain(|h| h.driver_key.as_deref() != Some(key.as_str()));
+        orphans_to_default(&mut w, &[key]);
         drop(w);
         self.0.notify(DeviceEvent::ListChanged);
         Ok(())
@@ -1173,6 +1186,7 @@ impl DriverPort for FakeDriver {
             n += 1;
         }
         w.hardware.retain(|h| !h.driver_key.as_ref().is_some_and(|k| keys.contains(k)));
+        orphans_to_default(&mut w, &keys);
         drop(w);
         self.0.notify(DeviceEvent::ListChanged);
         Ok(n)
