@@ -125,17 +125,54 @@ fn f33_a_linux_save_drops_held_routes() {
     assert_eq!(saved, without, "nothing else changes");
 }
 
-/// A held_routes value of the wrong type holds nothing and the profile
-/// still opens (owner decision, 2026-11-22: "Nothing held").
+fn captured() -> &'static std::sync::Mutex<Vec<String>> {
+    static LINES: std::sync::OnceLock<std::sync::Mutex<Vec<String>>> = std::sync::OnceLock::new();
+    LINES.get_or_init(|| {
+        struct Capture;
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, r: &log::Record) {
+                captured().lock().unwrap_or_else(|e| e.into_inner()).push(format!("{} {}", r.level(), r.args()));
+            }
+            fn flush(&self) {}
+        }
+        let _ = log::set_logger(Box::leak(Box::new(Capture)));
+        log::set_max_level(log::LevelFilter::Trace);
+        std::sync::Mutex::new(Vec::new())
+    })
+}
+
+fn warnings_naming(name: &str) -> usize {
+    captured().lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|l| l.starts_with("WARN") && l.contains(name)).count()
+}
+
+/// F-34: a held_routes value that is not a list of strings never makes the
+/// profile unreadable. The native engine's read holds nothing, with exactly
+/// one warning per load; the Linux read ignores the key, with none (owner
+/// decision, 2026-11-22: "Nothing held").
 #[test]
-fn a_held_routes_value_of_the_wrong_type_holds_nothing() {
+fn f34_a_held_routes_value_of_the_wrong_type_holds_nothing() {
+    let _ = captured();
     let dir = fixtures::scratch("persist-held-bad");
     let store = Store::at(&dir);
     let p = brave_profile();
-    store.save_profile("Default", &p).unwrap();
-    let path = store.profile_path("Default");
-    let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::write(&path, format!("held_routes = \"Output/Audio:bin:brave\"\n{text}")).unwrap();
-    assert_eq!(store.load_held("Default"), HeldRoutes::new());
-    assert_eq!(store.load_profile("Default").unwrap(), p, "the profile still opens");
+    for (i, bad) in ["\"x\"", "[1, 2]", "[\"Output/Audio:bin:brave\", 3]"].into_iter().enumerate() {
+        let name = format!("Bad{i}");
+        store.save_profile(&name, &p).unwrap();
+        let path = store.profile_path(&name);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("held_routes = {bad}\n{text}")).unwrap();
+        let quoted = format!("{name:?}");
+        // The Linux read: the profile and its memory, no warning.
+        let loaded = store.load_profile(&name).expect("not unreadable");
+        assert_eq!(loaded, p, "{bad}");
+        assert_eq!(warnings_naming(&quoted), 0, "{bad}: no warning on the Linux read");
+        // The native read: nothing held, one warning per load.
+        assert_eq!(store.load_held(&name), HeldRoutes::new(), "{bad}");
+        assert_eq!(warnings_naming(&quoted), 1, "{bad}");
+        assert_eq!(store.load_held(&name), HeldRoutes::new());
+        assert_eq!(warnings_naming(&quoted), 2, "{bad}: one more for the second load");
+    }
 }
