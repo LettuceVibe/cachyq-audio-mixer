@@ -5,17 +5,51 @@
 
 #include "vad.h"
 
-// Lock held.
-static VAD_SLOT *
-VadSlot(_In_ ULONG Number)
+// What an endpoint number stands for right now. A slot's endpoint can end
+// at any moment (its child device's clean-up takes only the table's lock), so
+// the endpoint comes back referenced and the caller releases it.
+typedef enum _VAD_NUMBER { VadNumberUnknown, VadNumberRemoved, VadNumberEndpoint } VAD_NUMBER;
+
+static VAD_NUMBER
+VadLookUp(_In_ ULONG Number, _Out_ PVAD_ENDPOINT *Endpoint)
 {
+    VAD_NUMBER what = VadNumberUnknown;
+    KIRQL      irql;
+
+    *Endpoint = NULL;
     if (Number == 0 || Number > VAD_MAX_ENDPOINTS) {
-        return NULL;
+        return VadNumberUnknown;
     }
-    if (g_Vad.Slots[Number - 1].Endpoint == NULL && !g_Vad.Slots[Number - 1].Removed) {
-        return NULL;
+    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    if (g_Vad.Slots[Number - 1].Endpoint != NULL) {
+        *Endpoint = g_Vad.Slots[Number - 1].Endpoint;
+        VadEndpointReference(*Endpoint);
+        what = VadNumberEndpoint;
+    } else if (g_Vad.Slots[Number - 1].Removed) {
+        what = VadNumberRemoved;
     }
-    return &g_Vad.Slots[Number - 1];
+    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    return what;
+}
+
+// Every endpoint the table holds, referenced. Returns how many.
+static ULONG
+VadCollect(_Out_writes_(VAD_MAX_ENDPOINTS) PVAD_ENDPOINT *Endpoints)
+{
+    ULONG count = 0;
+    ULONG i;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
+        if (g_Vad.Slots[i].Endpoint != NULL) {
+            Endpoints[count] = g_Vad.Slots[i].Endpoint;
+            VadEndpointReference(Endpoints[count]);
+            count++;
+        }
+    }
+    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    return count;
 }
 
 // Exact sizes, both ways.
@@ -44,12 +78,13 @@ VadHello(_In_ const VAD_HELLO_IN *In, _Out_ VAD_HELLO_OUT *Out)
 {
     LARGE_INTEGER frequency;
     LONGLONG      epoch = In->EpochQpc;     // read before Out is written: one buffer
-    BOOLEAN       inUse = FALSE;
-    ULONG         i;
+    PVAD_ENDPOINT held[VAD_MAX_ENDPOINTS];
+    ULONG         count = VadCollect(held);
+    BOOLEAN       inUse = (count != 0);
 
     (VOID)KeQueryPerformanceCounter(&frequency);
-    for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
-        inUse = inUse || g_Vad.Slots[i].Endpoint != NULL;
+    while (count != 0) {
+        VadEndpointRelease(held[--count]);
     }
     // Endpoints already made carry the first epoch; a later Hello does not
     // move it under them.
@@ -108,7 +143,8 @@ VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t 
     ULONG_PTR     information = 0;
     PVOID         in;
     PVOID         out;
-    VAD_SLOT     *slot;
+    PVAD_ENDPOINT endpoint;
+    VAD_NUMBER    what;
 
     UNREFERENCED_PARAMETER(Queue);
     if (file == NULL || !VadFileContext(file)->IsControl) {
@@ -152,12 +188,15 @@ VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t 
     case VAD_IOCTL_MAP_ENDPOINT:
         status = VadBuffers(Request, InLen, OutLen, sizeof(VAD_ENDPOINT_IN), sizeof(VAD_MAP_OUT), &in, &out);
         if (NT_SUCCESS(status)) {
-            slot = VadSlot(((const VAD_ENDPOINT_IN *)in)->Endpoint);
-            if (slot == NULL || slot->Endpoint == NULL || slot->Endpoint->State != VadLive || slot->Endpoint->UserView != NULL) {
+            what = VadLookUp(((const VAD_ENDPOINT_IN *)in)->Endpoint, &endpoint);
+            if (what != VadNumberEndpoint || endpoint->State != VadLive || endpoint->UserView != NULL) {
                 status = STATUS_INVALID_PARAMETER;
             } else {
-                status = VadMap(Request, slot->Endpoint, (VAD_MAP_OUT *)out);
+                status = VadMap(Request, endpoint, (VAD_MAP_OUT *)out);
                 information = NT_SUCCESS(status) ? sizeof(VAD_MAP_OUT) : 0;
+            }
+            if (endpoint != NULL) {
+                VadEndpointRelease(endpoint);
             }
         }
         break;
@@ -165,11 +204,12 @@ VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t 
     case VAD_IOCTL_REMOVE_ENDPOINT:
         status = VadBuffers(Request, InLen, OutLen, sizeof(VAD_ENDPOINT_IN), 0, &in, &out);
         if (NT_SUCCESS(status)) {
-            slot = VadSlot(((const VAD_ENDPOINT_IN *)in)->Endpoint);
-            if (slot == NULL) {
+            what = VadLookUp(((const VAD_ENDPOINT_IN *)in)->Endpoint, &endpoint);
+            if (what == VadNumberUnknown) {
                 status = STATUS_INVALID_PARAMETER;
-            } else if (slot->Endpoint != NULL) {
-                VadEndpointStartRemoval(slot->Endpoint, "request");
+            } else if (endpoint != NULL) {
+                VadEndpointStartRemoval(endpoint, "request");
+                VadEndpointRelease(endpoint);
             }
         }
         break;
@@ -177,14 +217,16 @@ VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t 
     case VAD_IOCTL_REMOVE_ALL:
         status = VadBuffers(Request, InLen, OutLen, 0, sizeof(VAD_REMOVE_ALL_OUT), &in, &out);
         if (NT_SUCCESS(status)) {
-            ULONG started = 0;
-            ULONG i;
-            for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
-                PVAD_ENDPOINT endpoint = g_Vad.Slots[i].Endpoint;
-                if (endpoint != NULL && endpoint->State == VadLive) {
+            PVAD_ENDPOINT held[VAD_MAX_ENDPOINTS];
+            ULONG         count = VadCollect(held);
+            ULONG         started = 0;
+            while (count != 0) {
+                endpoint = held[--count];
+                if (endpoint->State == VadLive) {
                     VadEndpointStartRemoval(endpoint, "remove all");
                     started++;
                 }
+                VadEndpointRelease(endpoint);
             }
             ((VAD_REMOVE_ALL_OUT *)out)->Started = started;
             information = sizeof(VAD_REMOVE_ALL_OUT);
@@ -194,29 +236,39 @@ VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t 
     case VAD_IOCTL_STATUS:
         status = VadBuffers(Request, InLen, OutLen, sizeof(VAD_ENDPOINT_IN), sizeof(VAD_STATUS_OUT), &in, &out);
         if (NT_SUCCESS(status)) {
-            slot = VadSlot(((const VAD_ENDPOINT_IN *)in)->Endpoint);
-            if (slot == NULL) {
+            ULONG number = ((const VAD_ENDPOINT_IN *)in)->Endpoint;
+            what = VadLookUp(number, &endpoint);
+            if (what == VadNumberUnknown) {
                 status = STATUS_INVALID_PARAMETER;
             } else {
                 VAD_STATUS_OUT *reply = (VAD_STATUS_OUT *)out;
-                KIRQL           irql;
-                // The slot can turn from an endpoint into a record of one at
-                // any moment, so it is read under the table's lock.
-                KeAcquireSpinLock(&g_Vad.TableLock, &irql);
-                if (slot->Endpoint != NULL) {
-                    VAD_ENDPOINT_CONTROL *control = slot->Endpoint->Control;
+                if (endpoint != NULL && endpoint->State != VadGone) {
+                    VAD_ENDPOINT_CONTROL *control = endpoint->Control;
                     reply->Running = (ULONG)control->Running;
                     reply->Removed = 0;
                     reply->Counters.FreeRuns = (ULONGLONG)control->FreeRuns;
                     reply->Counters.MissedPeriods = (ULONGLONG)control->MissedPeriods;
                     reply->Counters.StreamsOpened = (ULONGLONG)control->StreamsOpened;
-                } else {
+                } else if (endpoint != NULL) {
+                    // Its child device ended while this request looked it up.
+                    VAD_ENDPOINT_CONTROL *control = endpoint->Control;
                     reply->Running = 0;
                     reply->Removed = 1;
-                    reply->Counters = slot->Counters;
+                    reply->Counters.FreeRuns = (ULONGLONG)control->FreeRuns;
+                    reply->Counters.MissedPeriods = (ULONGLONG)control->MissedPeriods;
+                    reply->Counters.StreamsOpened = (ULONGLONG)control->StreamsOpened;
+                } else {
+                    KIRQL irql;
+                    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+                    reply->Counters = g_Vad.Slots[number - 1].Counters;
+                    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+                    reply->Running = 0;
+                    reply->Removed = 1;
                 }
-                KeReleaseSpinLock(&g_Vad.TableLock, irql);
                 information = sizeof(VAD_STATUS_OUT);
+            }
+            if (endpoint != NULL) {
+                VadEndpointRelease(endpoint);
             }
         }
         break;
@@ -256,7 +308,9 @@ static EVT_WDF_FILE_CLEANUP VadEvtFileCleanup;
 static VOID
 VadEvtFileCleanup(_In_ WDFFILEOBJECT FileObject)
 {
+    PVAD_ENDPOINT held[VAD_MAX_ENDPOINTS];
     PVAD_ENDPOINT gone[VAD_MAX_ENDPOINTS];
+    ULONG         heldCount;
     ULONG         count = 0;
     ULONG         i;
     KIRQL         irql;
@@ -268,10 +322,10 @@ VadEvtFileCleanup(_In_ WDFFILEOBJECT FileObject)
 
     WdfWaitLockAcquire(g_Vad.Lock, NULL);
     VadTimerStop();
-    for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
-        if (g_Vad.Slots[i].Endpoint != NULL) {
-            VadEndpointStartRemoval(g_Vad.Slots[i].Endpoint, "handle clean-up");
-        }
+    heldCount = VadCollect(held);
+    for (i = 0; i < heldCount; i++) {
+        VadEndpointStartRemoval(held[i], "handle clean-up");
+        VadEndpointRelease(held[i]);
     }
     // The numbers end with the handle; the endpoints end when Windows has
     // finished removing them.

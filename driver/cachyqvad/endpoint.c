@@ -321,24 +321,28 @@ VadInstanceFromKey(_Out_writes_(VAD_MAX_NAME_UNITS + 1) PWCHAR To, _In_z_ PCWSTR
     To[i] = 0;
 }
 
-// Lock held. Is this device node still in use, and if so, is it on its way out?
-static PVAD_ENDPOINT
-VadFindInstance(_In_z_ PCWSTR Instance)
+// Is this device node still in use? Two device objects with one instance id
+// would be fatal to Plug and Play, so a creation is refused while one exists:
+// as the caller's mistake if it is a live endpoint of the handle, as a matter
+// of waiting if it is still on its way out. The endpoint is judged under the
+// table's lock, because its child device's clean-up can end it at any time.
+static NTSTATUS
+VadInstanceInUse(_In_z_ PCWSTR Instance)
 {
-    PVAD_ENDPOINT found = NULL;
-    PLIST_ENTRY   entry;
-    KIRQL         irql;
+    NTSTATUS    status = STATUS_SUCCESS;
+    PLIST_ENTRY entry;
+    KIRQL       irql;
 
     KeAcquireSpinLock(&g_Vad.TableLock, &irql);
     for (entry = g_Vad.Endpoints.Flink; entry != &g_Vad.Endpoints; entry = entry->Flink) {
         PVAD_ENDPOINT endpoint = CONTAINING_RECORD(entry, VAD_ENDPOINT, Link);
         if (wcscmp(endpoint->Instance, Instance) == 0) {
-            found = endpoint;
+            status = (endpoint->State == VadLive && endpoint->Slot != VAD_NO_SLOT) ? STATUS_INVALID_PARAMETER : STATUS_DEVICE_BUSY;
             break;
         }
     }
     KeReleaseSpinLock(&g_Vad.TableLock, irql);
-    return found;      // only its State is read by the caller, under Lock
+    return status;
 }
 
 // Lock held.
@@ -346,7 +350,6 @@ NTSTATUS
 VadEndpointCreate(_In_ const VAD_CREATE_IN *In, _Out_ ULONG *Number)
 {
     PVAD_ENDPOINT endpoint;
-    PVAD_ENDPOINT other;
     ULONG         slot = VAD_NO_SLOT;
     ULONG         i;
     KIRQL         irql;
@@ -379,12 +382,8 @@ VadEndpointCreate(_In_ const VAD_CREATE_IN *In, _Out_ ULONG *Number)
         status = STATUS_DEVICE_NOT_READY;
         goto fail;
     }
-    other = VadFindInstance(endpoint->Instance);
-    if (other != NULL) {
-        // Two device objects with one instance id would be fatal to Plug and
-        // Play. A live one is the caller's mistake; one that is still on its
-        // way out is a matter of waiting.
-        status = (other->State == VadLive && other->Slot != VAD_NO_SLOT) ? STATUS_INVALID_PARAMETER : STATUS_DEVICE_BUSY;
+    status = VadInstanceInUse(endpoint->Instance);
+    if (!NT_SUCCESS(status)) {
         goto fail;
     }
 
@@ -414,14 +413,24 @@ VadEndpointCreate(_In_ const VAD_CREATE_IN *In, _Out_ ULONG *Number)
         goto fail;
     }
 
+    // The slot takes over the caller's reference. Should Windows have removed
+    // the child already, its clean-up has run without a slot to mark, so the
+    // slot becomes a record of a removed endpoint here.
     KeAcquireSpinLock(&g_Vad.TableLock, &irql);
-    g_Vad.Slots[slot].Endpoint = endpoint;
-    g_Vad.Slots[slot].Removed = FALSE;
-    RtlZeroMemory(&g_Vad.Slots[slot].Counters, sizeof(VAD_COUNTERS));
-    endpoint->Slot = slot;
+    RtlZeroMemory(&g_Vad.Slots[slot], sizeof(VAD_SLOT));
+    if (endpoint->State == VadGone) {
+        g_Vad.Slots[slot].Removed = TRUE;
+        g_Vad.Slots[slot].FreedAt = ++g_Vad.FreeOrder;
+    } else {
+        g_Vad.Slots[slot].Endpoint = endpoint;
+        endpoint->Slot = slot;
+    }
     KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    if (endpoint->Slot == VAD_NO_SLOT) {
+        VadEndpointRelease(endpoint);
+    }
     *Number = slot + 1;
-    VadTrace("%ws: created as endpoint %lu (%s)\n", endpoint->Key, slot + 1, In->Kind == VAD_KIND_RENDER ? "render" : "capture");
+    VadTrace("endpoint %lu created (%s)\n", slot + 1, In->Kind == VAD_KIND_RENDER ? "render" : "capture");
     return STATUS_SUCCESS;
 
 fail:
