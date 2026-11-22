@@ -19,6 +19,10 @@ cachyq-vad-contract = { workspace = true, optional = true }
 # the FFT resamplers and their dependencies stay out.
 rubato = { version = "1.0", default-features = false, optional = true }
 audioadapter-buffers = { version = "2.0", optional = true }
+# The CLAP host (chapter 70 §2.5): the C interface's declarations, and the
+# loader that opens the one plug-in bundle by its full path.
+clap-sys = { version = "0.5", optional = true }
+libloading = { version = "0.8", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pipewire = { version = "0.10", features = ["v0_3_77"] }
@@ -26,12 +30,14 @@ pipewire = { version = "0.10", features = ["v0_3_77"] }
 [features]
 # The native backend (chapter 70 §2) on Linux, against its in-process fakes.
 # Windows always builds it; see build.rs.
-native = ["dep:cachyq-vad-contract", "dep:rubato", "dep:audioadapter-buffers"]
+native = ["dep:cachyq-vad-contract", "dep:rubato", "dep:audioadapter-buffers", "dep:clap-sys", "dep:libloading"]
 
 [target.'cfg(windows)'.dependencies]
 cachyq-vad-contract.workspace = true
 rubato = { version = "1.0", default-features = false }
 audioadapter-buffers = "2.0"
+clap-sys = "0.5"
+libloading = "0.8"
 # The known-folder lookup (chapter 70 §4.1), the block clock and the
 # hardware streams; later the session and driver calls.
 windows = { version = "0.62", features = [

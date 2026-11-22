@@ -1,0 +1,1208 @@
+//! Hosting LSP's four plug-ins in their CLAP form (chapter 70 §2.5).
+//!
+//! [`Bundle`] is the one plug-in file, opened by its full path and never
+//! found by scanning. From it come [`ClapStage`]s, which run in the mixing
+//! graph's stage slots on the audio thread, each with a [`StageHandle`] the
+//! control thread keeps to write the stage's parameters and answer the
+//! plug-in's requests. [`Processing`] puts the two together: it wraps the
+//! graph's `AudioLink`, gives every strip a gate, compressor and equaliser
+//! and every bus a limiter, and writes their parameters whenever a mixer
+//! change alters them.
+//!
+//! Every lifecycle call (create, init, activate, deactivate, destroy) is
+//! made on the control thread; `start_processing` and `process` on the
+//! audio thread. A stage that has left the audio thread is stopped where it
+//! is dropped, on the control thread, because the graph's slot gives the
+//! audio thread no hook at that moment (see the hand-over note of W4).
+
+use std::collections::{BTreeMap, HashMap};
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, ThreadId};
+
+use cachyq_protocol::{BusId, BusState, CompParams, EqParams, GateParams, Levels, LimiterParams, StripState, Target};
+use clap_sys::audio_buffer::clap_audio_buffer;
+use clap_sys::entry::clap_plugin_entry;
+use clap_sys::events::{
+    clap_event_header, clap_event_param_value, clap_input_events, clap_output_events, CLAP_CORE_EVENT_SPACE_ID,
+    CLAP_EVENT_PARAM_VALUE,
+};
+use clap_sys::ext::audio_ports::{clap_audio_port_info, clap_plugin_audio_ports, CLAP_EXT_AUDIO_PORTS};
+use clap_sys::ext::log::{
+    clap_host_log, clap_log_severity, CLAP_EXT_LOG, CLAP_LOG_DEBUG, CLAP_LOG_ERROR, CLAP_LOG_FATAL,
+    CLAP_LOG_HOST_MISBEHAVING, CLAP_LOG_INFO, CLAP_LOG_PLUGIN_MISBEHAVING, CLAP_LOG_WARNING,
+};
+use clap_sys::ext::params::{
+    clap_host_params, clap_param_clear_flags, clap_param_info, clap_param_rescan_flags, clap_plugin_params,
+    CLAP_EXT_PARAMS,
+};
+use clap_sys::ext::thread_check::{clap_host_thread_check, CLAP_EXT_THREAD_CHECK};
+use clap_sys::factory::plugin_factory::{clap_plugin_factory, CLAP_PLUGIN_FACTORY_ID};
+use clap_sys::host::clap_host;
+use clap_sys::id::clap_id;
+use clap_sys::plugin::clap_plugin;
+use clap_sys::process::{clap_process, CLAP_PROCESS_ERROR};
+use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
+
+use crate::params::{comp_controls, eq_controls, gate_controls, limiter_controls, Control};
+
+use super::graph::{Engine, StageSlot, BLOCK};
+use super::rt::{self, Consumer, Producer};
+use super::seams::{AudioChange, AudioLink};
+
+/// The rate and the largest block every instance is activated with.
+const RATE: f64 = 48_000.0;
+
+/// The most keys one stage's write carries: the equaliser's switch and four
+/// keys for each of its sixteen slots.
+pub const MAX_KEYS: usize = 1 + 4 * cachyq_protocol::EQ_SLOTS;
+
+/// Writes that may wait for the audio thread, per stage.
+const WRITE_QUEUE: usize = 16;
+/// Writes one block hands to a plug-in at most.
+const WRITES_PER_BLOCK: usize = 4;
+
+/// The bundle's file name in the install folder's `clap` directory
+/// (chapter 70 §5.2).
+pub const BUNDLE_FILE: &str = "lsp-plugins.clap";
+
+// ---------------------------------------------------------------------------
+// The four plug-ins
+// ---------------------------------------------------------------------------
+
+/// The CLAP plug-in id of a stage's plug-in in LSP's bundle (chapter 70
+/// §2.5, UNKNOWN 5).
+pub fn plugin_id(slot: StageSlot) -> &'static str {
+    match slot {
+        StageSlot::Gate => "in.lsp-plug.gate_stereo",
+        StageSlot::Compressor => "in.lsp-plug.compressor_stereo",
+        StageSlot::Equaliser => "in.lsp-plug.para_equalizer_x16_stereo",
+        StageSlot::Limiter => "in.lsp-plug.limiter_stereo",
+    }
+}
+
+/// The prefix of a stage's keys in chapter 40 §2.2 (`gate:gt`).
+fn key_prefix(slot: StageSlot) -> &'static str {
+    match slot {
+        StageSlot::Gate => "gate",
+        StageSlot::Compressor => "comp",
+        StageSlot::Equaliser => "eq",
+        StageSlot::Limiter => "lim",
+    }
+}
+
+/// Every port symbol the engine ever writes to a stage, in the order its
+/// writes are laid out.
+pub fn written_symbols(slot: StageSlot) -> Vec<String> {
+    let fixed: &[&str] = match slot {
+        StageSlot::Gate => &["enabled", "gt", "at", "rt", "hold"],
+        StageSlot::Compressor => &["enabled", "al", "cr", "at", "rt", "mk"],
+        StageSlot::Limiter => &["enabled", "th", "rt", "boost", "alr"],
+        StageSlot::Equaliser => &["enabled"],
+    };
+    let mut out: Vec<String> = fixed.iter().map(|s| (*s).to_string()).collect();
+    if slot == StageSlot::Equaliser {
+        for i in 0..cachyq_protocol::EQ_SLOTS {
+            for p in ["ft", "f", "g", "q"] {
+                out.push(format!("{p}_{i}"));
+            }
+        }
+    }
+    out
+}
+
+const ALL_SLOTS: [StageSlot; 4] = [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser, StageSlot::Limiter];
+
+fn slot_number(slot: StageSlot) -> usize {
+    match slot {
+        StageSlot::Gate => 0,
+        StageSlot::Compressor => 1,
+        StageSlot::Equaliser => 2,
+        StageSlot::Limiter => 3,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Parameters
+// ---------------------------------------------------------------------------
+
+/// One parameter of a plug-in as it describes itself.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParamInfo {
+    pub id: clap_id,
+    /// The LV2 port symbol the parameter stands for.
+    pub symbol: String,
+    pub name: String,
+    pub module: String,
+    pub flags: u32,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+}
+
+/// The port symbol a parameter carries (chapter 70 §2.5, UNKNOWN 5).
+fn symbol_of(info: &clap_param_info) -> String {
+    c_text(&info.name)
+}
+
+/// A plug-in's symbol-to-parameter table, built once per plug-in from its
+/// first instance.
+#[derive(Debug)]
+pub struct Table {
+    slot: StageSlot,
+    params: Vec<ParamInfo>,
+    /// Write position → index into `params`.
+    written: Vec<usize>,
+    /// `gate:gt` → write position.
+    by_key: HashMap<String, usize>,
+}
+
+impl Table {
+    fn build(slot: StageSlot, params: Vec<ParamInfo>) -> Result<Table, String> {
+        let by_symbol: HashMap<&str, usize> = params.iter().enumerate().map(|(i, p)| (p.symbol.as_str(), i)).collect();
+        let symbols = written_symbols(slot);
+        let missing: Vec<&str> =
+            symbols.iter().map(String::as_str).filter(|s| !by_symbol.contains_key(s)).collect();
+        if !missing.is_empty() {
+            return Err(format!("its parameters lack {}", missing.join(", ")));
+        }
+        let written: Vec<usize> = symbols.iter().map(|s| by_symbol[s.as_str()]).collect();
+        let prefix = key_prefix(slot);
+        let by_key = symbols.iter().enumerate().map(|(i, s)| (format!("{prefix}:{s}"), i)).collect();
+        Ok(Table { slot, params, written, by_key })
+    }
+
+    pub fn params(&self) -> &[ParamInfo] {
+        &self.params
+    }
+
+    pub fn param(&self, symbol: &str) -> Option<&ParamInfo> {
+        self.params.iter().find(|p| p.symbol == symbol)
+    }
+
+    /// Lays out one write of the stage: every key in `controls`, clamped to
+    /// its parameter's range as the Linux host clamps a port (chapter 40
+    /// §2.4); positions not written are NaN. A key the stage does not have
+    /// is an error in the caller and is left out with a log line.
+    fn layout(&self, controls: &[Control]) -> Write {
+        let mut w = Write::EMPTY;
+        for (key, value) in controls {
+            match self.by_key.get(key) {
+                Some(&at) => {
+                    let p = &self.params[self.written[at]];
+                    w.values[at] = f64::from(*value).clamp(p.min.min(p.max), p.max.max(p.min));
+                }
+                None => log::warn!("{:?}: no parameter for {key}", self.slot),
+            }
+        }
+        w
+    }
+}
+
+/// One write of a stage's keys, in the table's write order. NaN means the
+/// key is not written (an equaliser slot that is only switched off).
+#[derive(Clone, Copy)]
+struct Write {
+    values: [f64; MAX_KEYS],
+}
+
+impl Write {
+    const EMPTY: Write = Write { values: [f64::NAN; MAX_KEYS] };
+
+    fn count(&self) -> usize {
+        self.values.iter().filter(|v| !v.is_nan()).count()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The bundle
+// ---------------------------------------------------------------------------
+
+/// Why a bundle or a plug-in in it is not usable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClapError(pub String);
+
+impl fmt::Display for ClapError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for ClapError {}
+
+fn fail<T>(why: impl Into<String>) -> Result<T, ClapError> {
+    Err(ClapError(why.into()))
+}
+
+/// A plug-in's table once built, or why it could not be.
+type TableSlot = Option<Result<Arc<Table>, String>>;
+
+/// A plug-in the bundle offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Descriptor {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+}
+
+/// The CLAP bundle, loaded and initialised. Shared by every stage made from
+/// it, so the code stays loaded until the last one is gone.
+pub struct Bundle {
+    path: PathBuf,
+    /// Null for a bundle made from a factory alone (tests).
+    entry: *const clap_plugin_entry,
+    factory: *const clap_plugin_factory,
+    tables: Mutex<[TableSlot; 4]>,
+    _library: Option<libloading::Library>,
+}
+
+// SAFETY: the entry and factory are plain tables of functions that CLAP
+// allows to be called from any thread; the tables are behind a lock.
+unsafe impl Send for Bundle {}
+unsafe impl Sync for Bundle {}
+
+impl fmt::Debug for Bundle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Bundle").field("path", &self.path).finish_non_exhaustive()
+    }
+}
+
+impl Bundle {
+    /// Loads the bundle at `path`, which must be a full path: the engine
+    /// never looks for plug-ins anywhere else (chapter 70 §2.5).
+    pub fn open(path: &Path) -> Result<Arc<Bundle>, ClapError> {
+        if !path.is_absolute() {
+            return fail(format!("{} is not a full path", path.display()));
+        }
+        if !path.is_file() {
+            return fail(format!("{} is missing", path.display()));
+        }
+        // SAFETY: loading a library runs its initialisers; the bundle is the
+        // one file the app ships for this purpose.
+        let library = unsafe { libloading::Library::new(path) }
+            .map_err(|e| ClapError(format!("{} could not be loaded: {e}", path.display())))?;
+        // SAFETY: `clap_entry` is the symbol every CLAP bundle exports, a
+        // `clap_plugin_entry` that lives as long as the library.
+        let entry = unsafe {
+            library
+                .get::<*const clap_plugin_entry>(b"clap_entry\0")
+                .map(|s| *s)
+                .map_err(|e| ClapError(format!("{} has no CLAP entry: {e}", path.display())))?
+        };
+        // SAFETY: as above; the library is kept with the bundle.
+        unsafe { Self::start(entry, path, Some(library)) }
+    }
+
+    /// A bundle from a plug-in factory already in this process, with no
+    /// entry to initialise. **Tests only** (`clap_fake`).
+    ///
+    /// # Safety
+    /// `factory` must point at a valid CLAP factory that outlives the
+    /// bundle and every instance made from it.
+    pub unsafe fn from_factory(factory: *const clap_plugin_factory, path: &Path) -> Result<Arc<Bundle>, ClapError> {
+        if factory.is_null() {
+            return fail("the factory is null");
+        }
+        Ok(Arc::new(Bundle {
+            path: path.to_path_buf(),
+            entry: ptr::null(),
+            factory,
+            tables: Mutex::new([None, None, None, None]),
+            _library: None,
+        }))
+    }
+
+    unsafe fn start(
+        entry: *const clap_plugin_entry,
+        path: &Path,
+        library: Option<libloading::Library>,
+    ) -> Result<Arc<Bundle>, ClapError> {
+        let Some(e) = entry.as_ref() else { return fail("the CLAP entry is null") };
+        if !clap_version_is_compatible(e.clap_version) {
+            return fail(format!("CLAP version {}.{} is not supported", e.clap_version.major, e.clap_version.minor));
+        }
+        let (Some(init), Some(get_factory)) = (e.init, e.get_factory) else {
+            return fail("the CLAP entry is incomplete");
+        };
+        let c_path = CString::new(path.to_string_lossy().as_bytes()).map_err(|_| ClapError("bad path".into()))?;
+        if !init(c_path.as_ptr()) {
+            return fail(format!("{} refused to initialise", path.display()));
+        }
+        let factory = get_factory(CLAP_PLUGIN_FACTORY_ID.as_ptr()) as *const clap_plugin_factory;
+        if factory.is_null() {
+            if let Some(deinit) = e.deinit {
+                deinit();
+            }
+            return fail(format!("{} has no plug-in factory", path.display()));
+        }
+        Ok(Arc::new(Bundle {
+            path: path.to_path_buf(),
+            entry,
+            factory,
+            tables: Mutex::new([None, None, None, None]),
+            _library: library,
+        }))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Every plug-in the bundle offers.
+    pub fn descriptors(&self) -> Vec<Descriptor> {
+        // SAFETY: the factory's functions with indexes below its count.
+        unsafe {
+            let f = &*self.factory;
+            let (Some(count), Some(get)) = (f.get_plugin_count, f.get_plugin_descriptor) else { return Vec::new() };
+            (0..count(self.factory))
+                .filter_map(|i| get(self.factory, i).as_ref())
+                .map(|d| Descriptor { id: c_str(d.id), name: c_str(d.name), version: c_str(d.version) })
+                .collect()
+        }
+    }
+
+    /// Every parameter of plug-in `id`, read from a fresh instance that is
+    /// never activated. For inspection and tests.
+    pub fn inspect(self: &Arc<Self>, id: &str) -> Result<Vec<ParamInfo>, ClapError> {
+        let plugin = Plugin::create(self, id, "inspect")?;
+        plugin.param_infos()
+    }
+
+    /// The table of `slot`'s plug-in, built from `plugin` the first time.
+    fn table(&self, slot: StageSlot, plugin: &Plugin) -> Result<Arc<Table>, ClapError> {
+        let mut tables = self.tables.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = &mut tables[slot_number(slot)];
+        if entry.is_none() {
+            let built = plugin.param_infos().map_err(|e| e.0).and_then(|p| Table::build(slot, p)).map(Arc::new);
+            *entry = Some(built);
+        }
+        match entry.as_ref() {
+            Some(Ok(t)) => Ok(t.clone()),
+            Some(Err(why)) => fail(why.clone()),
+            None => unreachable!(),
+        }
+    }
+
+    /// Creates, initialises and activates `slot`'s plug-in. On the control
+    /// thread.
+    pub fn stage(self: &Arc<Self>, slot: StageSlot) -> Result<(ClapStage, StageHandle), ClapError> {
+        let mut plugin = Plugin::create(self, plugin_id(slot), key_prefix(slot))?;
+        let table = self.table(slot, &plugin)?;
+        let ports = plugin.ports()?;
+        plugin.activate()?;
+        let (writes_tx, writes_rx) = rt::ring(WRITE_QUEUE);
+        let handle = StageHandle {
+            slot,
+            table: table.clone(),
+            host: plugin.host.clone(),
+            plugin: plugin.raw,
+            params: plugin.params,
+            writes: writes_tx,
+            pending: None,
+        };
+        let stage = ClapStage::new(plugin, table, ports, writes_rx);
+        Ok((stage, handle))
+    }
+}
+
+impl Drop for Bundle {
+    fn drop(&mut self) {
+        // SAFETY: every instance holds the bundle, so none is left.
+        unsafe {
+            if let Some(deinit) = self.entry.as_ref().and_then(|e| e.deinit) {
+                deinit();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The host side every plug-in sees
+// ---------------------------------------------------------------------------
+
+/// What the host keeps for one instance. `clap` comes first, so the host
+/// pointer the plug-in passes back is a pointer to this.
+#[repr(C)]
+struct HostData {
+    clap: clap_host,
+    /// The thread that created the instance: the CLAP main thread.
+    main: ThreadId,
+    label: &'static str,
+    restart: AtomicBool,
+    callback: AtomicBool,
+    /// Log lines the plug-in sent from the audio thread, where nothing may
+    /// be logged; they are counted and dropped.
+    quiet_logs: AtomicU64,
+}
+
+const HOST_NAME: &CStr = c"CachyQ Virtual Audio Mixer";
+const HOST_VENDOR: &CStr = c"CachyQ";
+const HOST_URL: &CStr = c"";
+const HOST_VERSION: &CStr = c"1";
+
+impl HostData {
+    fn new(label: &'static str) -> Arc<HostData> {
+        Arc::new(HostData {
+            clap: clap_host {
+                clap_version: CLAP_VERSION,
+                host_data: ptr::null_mut(),
+                name: HOST_NAME.as_ptr(),
+                vendor: HOST_VENDOR.as_ptr(),
+                url: HOST_URL.as_ptr(),
+                version: HOST_VERSION.as_ptr(),
+                get_extension: Some(host_get_extension),
+                request_restart: Some(host_request_restart),
+                request_process: Some(host_request_process),
+                request_callback: Some(host_request_callback),
+            },
+            main: thread::current().id(),
+            label,
+            restart: AtomicBool::new(false),
+            callback: AtomicBool::new(false),
+            quiet_logs: AtomicU64::new(0),
+        })
+    }
+
+    /// # Safety
+    /// `host` must be the `clap` field of a live `HostData`.
+    unsafe fn from<'a>(host: *const clap_host) -> Option<&'a HostData> {
+        (host as *const HostData).as_ref()
+    }
+}
+
+static HOST_LOG: clap_host_log = clap_host_log { log: Some(host_log) };
+static HOST_THREAD_CHECK: clap_host_thread_check =
+    clap_host_thread_check { is_main_thread: Some(host_is_main_thread), is_audio_thread: Some(host_is_audio_thread) };
+static HOST_PARAMS: clap_host_params =
+    clap_host_params { rescan: Some(host_params_rescan), clear: Some(host_params_clear), request_flush: Some(host_params_flush) };
+
+unsafe extern "C" fn host_get_extension(_host: *const clap_host, id: *const c_char) -> *const c_void {
+    if id.is_null() {
+        return ptr::null();
+    }
+    let id = CStr::from_ptr(id);
+    if id == CLAP_EXT_LOG {
+        &HOST_LOG as *const _ as *const c_void
+    } else if id == CLAP_EXT_THREAD_CHECK {
+        &HOST_THREAD_CHECK as *const _ as *const c_void
+    } else if id == CLAP_EXT_PARAMS {
+        &HOST_PARAMS as *const _ as *const c_void
+    } else {
+        ptr::null()
+    }
+}
+
+unsafe extern "C" fn host_request_restart(host: *const clap_host) {
+    if let Some(h) = HostData::from(host) {
+        h.restart.store(true, Ordering::Release);
+    }
+}
+
+/// The host runs every stage every block, so there is nothing to wake.
+unsafe extern "C" fn host_request_process(_host: *const clap_host) {}
+
+unsafe extern "C" fn host_request_callback(host: *const clap_host) {
+    if let Some(h) = HostData::from(host) {
+        h.callback.store(true, Ordering::Release);
+    }
+}
+
+unsafe extern "C" fn host_log(host: *const clap_host, severity: clap_log_severity, msg: *const c_char) {
+    let Some(h) = HostData::from(host) else { return };
+    if rt::on_realtime_thread() {
+        h.quiet_logs.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let text = if msg.is_null() { String::new() } else { CStr::from_ptr(msg).to_string_lossy().into_owned() };
+    let level = match severity {
+        CLAP_LOG_DEBUG => log::Level::Debug,
+        CLAP_LOG_INFO => log::Level::Info,
+        CLAP_LOG_WARNING => log::Level::Warn,
+        CLAP_LOG_ERROR | CLAP_LOG_FATAL => log::Level::Error,
+        CLAP_LOG_HOST_MISBEHAVING => log::Level::Error,
+        CLAP_LOG_PLUGIN_MISBEHAVING => log::Level::Warn,
+        _ => log::Level::Info,
+    };
+    log::log!(level, "plug-in {}: {text}", h.label);
+}
+
+unsafe extern "C" fn host_is_main_thread(host: *const clap_host) -> bool {
+    HostData::from(host).is_some_and(|h| h.main == thread::current().id())
+}
+
+unsafe extern "C" fn host_is_audio_thread(_host: *const clap_host) -> bool {
+    rt::on_realtime_thread()
+}
+
+/// Nothing to rescan: the table is fixed once built, and the host shows no
+/// parameter anywhere.
+unsafe extern "C" fn host_params_rescan(_host: *const clap_host, _flags: clap_param_rescan_flags) {}
+
+unsafe extern "C" fn host_params_clear(_host: *const clap_host, _id: clap_id, _flags: clap_param_clear_flags) {}
+
+/// The stage is processed every block, and each block carries its
+/// parameter events, which is what a flush asks for.
+unsafe extern "C" fn host_params_flush(_host: *const clap_host) {}
+
+// ---------------------------------------------------------------------------
+// One instance
+// ---------------------------------------------------------------------------
+
+/// An instance of a plug-in, destroyed when dropped.
+struct Plugin {
+    raw: *const clap_plugin,
+    params: *const clap_plugin_params,
+    host: Arc<HostData>,
+    active: bool,
+    /// Set on the audio thread once `start_processing` succeeded.
+    processing: bool,
+    _bundle: Arc<Bundle>,
+}
+
+// SAFETY: the instance is used by one thread at a time: the control thread
+// until the stage reaches the graph, then the audio thread, then the
+// control thread again when it is dropped.
+unsafe impl Send for Plugin {}
+
+impl Plugin {
+    fn create(bundle: &Arc<Bundle>, id: &str, label: &'static str) -> Result<Plugin, ClapError> {
+        let host = HostData::new(label);
+        let c_id = CString::new(id).map_err(|_| ClapError("bad plug-in id".into()))?;
+        // SAFETY: the factory is valid while the bundle is; the host data
+        // is kept alive by the instance for as long as the plug-in exists.
+        unsafe {
+            let f = &*bundle.factory;
+            let Some(create) = f.create_plugin else { return fail("the factory cannot create plug-ins") };
+            let raw = create(bundle.factory, &host.clap, c_id.as_ptr());
+            if raw.is_null() {
+                return fail(format!("{id} is not in {}", bundle.path.display()));
+            }
+            let mut plugin =
+                Plugin { raw, params: ptr::null(), host, active: false, processing: false, _bundle: bundle.clone() };
+            let Some(init) = (*raw).init else { return fail(format!("{id} has no init")) };
+            if !init(raw) {
+                return fail(format!("{id} failed to initialise"));
+            }
+            plugin.params = plugin.extension::<clap_plugin_params>(CLAP_EXT_PARAMS);
+            if plugin.params.is_null() {
+                return fail(format!("{id} has no parameters extension"));
+            }
+            Ok(plugin)
+        }
+    }
+
+    unsafe fn extension<T>(&self, id: &CStr) -> *const T {
+        match (*self.raw).get_extension {
+            Some(get) => get(self.raw, id.as_ptr()) as *const T,
+            None => ptr::null(),
+        }
+    }
+
+    fn param_infos(&self) -> Result<Vec<ParamInfo>, ClapError> {
+        read_params(self.raw, self.params)
+    }
+
+    /// The channel counts of the audio ports: inputs, then outputs. The
+    /// first of each must be stereo; it carries the strip's or bus's signal.
+    fn ports(&self) -> Result<(Vec<u32>, Vec<u32>), ClapError> {
+        // SAFETY: the extension's functions, with indexes below its count.
+        unsafe {
+            let ext = self.extension::<clap_plugin_audio_ports>(CLAP_EXT_AUDIO_PORTS);
+            let Some(ext) = ext.as_ref() else { return fail("no audio ports extension") };
+            let (Some(count), Some(get)) = (ext.count, ext.get) else { return fail("incomplete audio ports") };
+            let mut sides = [Vec::new(), Vec::new()];
+            for (side, input) in [(0, true), (1, false)] {
+                for i in 0..count(self.raw, input) {
+                    let mut info: clap_audio_port_info = std::mem::zeroed();
+                    if !get(self.raw, i, input, &mut info) {
+                        return fail("an audio port could not be read");
+                    }
+                    sides[side].push(info.channel_count);
+                }
+            }
+            let [inputs, outputs] = sides;
+            if inputs.first() != Some(&2) || outputs.first() != Some(&2) {
+                return fail(format!("its main ports are not stereo (inputs {inputs:?}, outputs {outputs:?})"));
+            }
+            Ok((inputs, outputs))
+        }
+    }
+
+    fn activate(&mut self) -> Result<(), ClapError> {
+        // SAFETY: on the control thread, inactive.
+        unsafe {
+            let Some(activate) = (*self.raw).activate else { return fail("no activate") };
+            if !activate(self.raw, RATE, 1, BLOCK as u32) {
+                return fail("activation refused");
+            }
+        }
+        self.active = true;
+        Ok(())
+    }
+}
+
+impl Drop for Plugin {
+    fn drop(&mut self) {
+        // SAFETY: nothing else uses the instance any more.
+        unsafe {
+            let p = &*self.raw;
+            if self.processing {
+                // The stage has left the audio thread, which never runs it
+                // again, so stopping it here races with nothing.
+                if let Some(stop) = p.stop_processing {
+                    stop(self.raw);
+                }
+            }
+            if self.active {
+                if let Some(deactivate) = p.deactivate {
+                    deactivate(self.raw);
+                }
+            }
+            if let Some(destroy) = p.destroy {
+                destroy(self.raw);
+            }
+        }
+    }
+}
+
+fn read_params(plugin: *const clap_plugin, params: *const clap_plugin_params) -> Result<Vec<ParamInfo>, ClapError> {
+    // SAFETY: the extension's functions, with indexes below its count.
+    unsafe {
+        let Some(ext) = params.as_ref() else { return fail("no parameters extension") };
+        let (Some(count), Some(get)) = (ext.count, ext.get_info) else { return fail("incomplete parameters") };
+        let mut out = Vec::new();
+        for i in 0..count(plugin) {
+            let mut info: clap_param_info = std::mem::zeroed();
+            if !get(plugin, i, &mut info) {
+                return fail(format!("parameter {i} could not be read"));
+            }
+            out.push(ParamInfo {
+                id: info.id,
+                symbol: symbol_of(&info),
+                name: c_text(&info.name),
+                module: c_text(&info.module),
+                flags: info.flags,
+                min: info.min_value,
+                max: info.max_value,
+                default: info.default_value,
+            });
+        }
+        Ok(out)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The audio thread's side
+// ---------------------------------------------------------------------------
+
+/// The parameter events of one block, as the plug-in reads them.
+struct Events {
+    list: Vec<clap_event_param_value>,
+}
+
+unsafe extern "C" fn events_size(list: *const clap_input_events) -> u32 {
+    let events = &*((*list).ctx as *const Events);
+    events.list.len() as u32
+}
+
+unsafe extern "C" fn events_get(list: *const clap_input_events, index: u32) -> *const clap_event_header {
+    let events = &*((*list).ctx as *const Events);
+    match events.list.get(index as usize) {
+        Some(e) => &e.header,
+        None => ptr::null(),
+    }
+}
+
+/// What a plug-in sends back (gestures, its own meters' changes) is not
+/// needed: accepted and dropped.
+unsafe extern "C" fn events_push(_list: *const clap_output_events, _event: *const clap_event_header) -> bool {
+    true
+}
+
+/// Buffers of one side's audio ports, made once.
+struct Ports {
+    /// Each port's samples, channel after channel.
+    storage: Vec<Vec<f32>>,
+    /// Each port's channel pointers.
+    pointers: Vec<Vec<*mut f32>>,
+    buffers: Vec<clap_audio_buffer>,
+}
+
+impl Ports {
+    fn new(channels: &[u32]) -> Ports {
+        let mut storage: Vec<Vec<f32>> = channels.iter().map(|c| vec![0.0; *c as usize * BLOCK]).collect();
+        let mut pointers: Vec<Vec<*mut f32>> = storage
+            .iter_mut()
+            .map(|s| s.chunks_exact_mut(BLOCK).map(|c| c.as_mut_ptr()).collect())
+            .collect();
+        let buffers = pointers
+            .iter_mut()
+            .zip(channels)
+            .map(|(p, c)| clap_audio_buffer {
+                data32: p.as_mut_ptr(),
+                data64: ptr::null_mut(),
+                channel_count: *c,
+                latency: 0,
+                constant_mask: 0,
+            })
+            .collect();
+        Ports { storage, pointers, buffers }
+    }
+}
+
+/// A plug-in in a stage slot. Made on the control thread; `process` runs on
+/// the audio thread.
+pub struct ClapStage {
+    plugin: Plugin,
+    table: Arc<Table>,
+    writes: Consumer<Write>,
+    events: Box<Events>,
+    inputs: Ports,
+    outputs: Ports,
+    steady: i64,
+    /// The plug-in refused to start or failed a block: it passes audio
+    /// through from then on.
+    broken: bool,
+    errors: Arc<AtomicU64>,
+}
+
+// SAFETY: the raw pointers point into this stage's own buffers and its
+// plug-in, and the stage is used by one thread at a time.
+unsafe impl Send for ClapStage {}
+
+impl ClapStage {
+    fn new(plugin: Plugin, table: Arc<Table>, (inputs, outputs): (Vec<u32>, Vec<u32>), writes: Consumer<Write>) -> Self {
+        let capacity = WRITES_PER_BLOCK * table.written.len();
+        ClapStage {
+            plugin,
+            table,
+            writes,
+            events: Box::new(Events { list: Vec::with_capacity(capacity) }),
+            inputs: Ports::new(&inputs),
+            outputs: Ports::new(&outputs),
+            steady: 0,
+            broken: false,
+            errors: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Turns the writes that wait into this block's events.
+    fn take_writes(&mut self) {
+        let list = &mut self.events.list;
+        list.clear();
+        let per_write = self.table.written.len();
+        while list.capacity() - list.len() >= per_write {
+            let Some(w) = self.writes.pop() else { break };
+            for (at, value) in w.values[..per_write].iter().enumerate() {
+                if value.is_nan() {
+                    continue;
+                }
+                let p = &self.table.params[self.table.written[at]];
+                list.push(clap_event_param_value {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_param_value>() as u32,
+                        time: 0,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_PARAM_VALUE,
+                        flags: 0,
+                    },
+                    param_id: p.id,
+                    cookie: ptr::null_mut(),
+                    note_id: -1,
+                    port_index: -1,
+                    channel: -1,
+                    key: -1,
+                    value: *value,
+                });
+            }
+        }
+    }
+}
+
+impl super::graph::Stage for ClapStage {
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let frames = left.len().min(right.len()).min(BLOCK);
+        if self.broken || frames == 0 {
+            return;
+        }
+        let raw = self.plugin.raw;
+        // SAFETY: on the audio thread, the instance active; every pointer
+        // handed over lives until `process` returns.
+        unsafe {
+            if !self.plugin.processing {
+                let started = (*raw).start_processing.is_none_or(|start| start(raw));
+                if !started {
+                    self.broken = true;
+                    self.errors.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+                self.plugin.processing = true;
+            }
+            self.take_writes();
+            let main_in = &mut self.inputs.storage[0];
+            main_in[..frames].copy_from_slice(&left[..frames]);
+            main_in[BLOCK..BLOCK + frames].copy_from_slice(&right[..frames]);
+            let out = &mut self.outputs.pointers[0];
+            out[0] = left.as_mut_ptr();
+            out[1] = right.as_mut_ptr();
+            let in_events = clap_input_events {
+                ctx: &*self.events as *const Events as *mut c_void,
+                size: Some(events_size),
+                get: Some(events_get),
+            };
+            let out_events = clap_output_events { ctx: ptr::null_mut(), try_push: Some(events_push) };
+            let process = clap_process {
+                steady_time: self.steady,
+                frames_count: frames as u32,
+                transport: ptr::null(),
+                audio_inputs: self.inputs.buffers.as_ptr(),
+                audio_outputs: self.outputs.buffers.as_mut_ptr(),
+                audio_inputs_count: self.inputs.buffers.len() as u32,
+                audio_outputs_count: self.outputs.buffers.len() as u32,
+                in_events: &in_events,
+                out_events: &out_events,
+            };
+            let status = match (*raw).process {
+                Some(run) => run(raw, &process),
+                None => CLAP_PROCESS_ERROR,
+            };
+            // The output pointers must not outlive the call.
+            let scratch = &mut self.outputs.storage[0];
+            let out = &mut self.outputs.pointers[0];
+            out[0] = scratch.as_mut_ptr();
+            out[1] = scratch.as_mut_ptr().add(BLOCK);
+            if status == CLAP_PROCESS_ERROR {
+                // What the plug-in left in the outputs is undefined.
+                left[..frames].copy_from_slice(&self.inputs.storage[0][..frames]);
+                right[..frames].copy_from_slice(&self.inputs.storage[0][BLOCK..BLOCK + frames]);
+                self.errors.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        self.steady += frames as i64;
+    }
+}
+
+/// The control thread's hold on a stage that has gone into the graph.
+pub struct StageHandle {
+    slot: StageSlot,
+    table: Arc<Table>,
+    host: Arc<HostData>,
+    plugin: *const clap_plugin,
+    params: *const clap_plugin_params,
+    writes: Producer<Write>,
+    /// A write the full queue could not take; it goes at the next chance.
+    pending: Option<Box<Write>>,
+}
+
+// SAFETY: the handle is used on the control thread only; the plug-in
+// pointer is touched only for main-thread calls.
+unsafe impl Send for StageHandle {}
+
+impl StageHandle {
+    pub fn slot(&self) -> StageSlot {
+        self.slot
+    }
+
+    pub fn table(&self) -> &Table {
+        &self.table
+    }
+
+    /// Sends one write of the stage's keys; the plug-in gets them as
+    /// parameter events at the start of the next block it runs.
+    pub fn write(&mut self, controls: &[Control]) {
+        let w = self.table.layout(controls);
+        debug_assert!(w.count() > 0);
+        self.flush();
+        if let Err(w) = self.writes.push(w) {
+            self.pending = Some(Box::new(w));
+        }
+    }
+
+    /// Sends a write the queue had no room for.
+    fn flush(&mut self) {
+        if let Some(w) = self.pending.take() {
+            if let Err(w) = self.writes.push(*w) {
+                self.pending = Some(Box::new(w));
+            }
+        }
+    }
+
+    /// Every parameter's current value, as the plug-in reports it. On the
+    /// control thread (chapter 90 WIN-14's read-back).
+    pub fn read_back(&self) -> Vec<(String, f64)> {
+        // SAFETY: `get_value` is a main-thread call; the instance is alive
+        // while its handle is.
+        unsafe {
+            let Some(ext) = self.params.as_ref() else { return Vec::new() };
+            let Some(get) = ext.get_value else { return Vec::new() };
+            self.table
+                .params
+                .iter()
+                .filter_map(|p| {
+                    let mut v = 0.0;
+                    get(self.plugin, p.id, &mut v).then(|| (p.symbol.clone(), v))
+                })
+                .collect()
+        }
+    }
+
+    /// Answers what the plug-in asked for since the last call. A callback
+    /// is made here at once; true means it asked to be restarted, which the
+    /// owner does by putting a fresh instance in its place.
+    fn service(&mut self) -> bool {
+        self.flush();
+        let n = self.host.quiet_logs.swap(0, Ordering::Relaxed);
+        if n > 0 {
+            log::debug!("plug-in {}: {n} log lines from the audio thread dropped", self.host.label);
+        }
+        if self.host.callback.swap(false, Ordering::AcqRel) {
+            // SAFETY: a main-thread call on a live instance.
+            unsafe {
+                if let Some(cb) = (*self.plugin).on_main_thread {
+                    cb(self.plugin);
+                }
+            }
+        }
+        self.host.restart.swap(false, Ordering::AcqRel)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The stages of a whole mixer
+// ---------------------------------------------------------------------------
+
+/// What a slot holds on the control thread's side.
+enum Held {
+    Live { handle: StageHandle, written: Written },
+    /// Creating it failed; it passes audio through and is not tried again
+    /// while the strip or bus exists.
+    Failed,
+}
+
+/// The parameters last written to a stage.
+#[derive(Clone, PartialEq)]
+enum Written {
+    Gate(GateParams),
+    Comp(CompParams),
+    Eq(EqParams),
+    Limiter(LimiterParams),
+}
+
+impl Written {
+    fn controls(&self) -> Vec<Control> {
+        match self {
+            Written::Gate(p) => gate_controls(p),
+            Written::Comp(p) => comp_controls(p),
+            Written::Eq(p) => eq_controls(p),
+            Written::Limiter(p) => limiter_controls(p),
+        }
+    }
+}
+
+enum Source {
+    /// Not loaded yet: it is loaded at the first mixer change.
+    Unloaded(Option<PathBuf>),
+    Loaded(Arc<Bundle>),
+    /// Missing or unusable: every stage passes audio through.
+    Unusable,
+}
+
+/// The mixing graph with LSP's plug-ins in its stage slots: the `AudioLink`
+/// the control thread talks to (chapter 70 §2.5).
+pub struct Processing {
+    graph: Engine,
+    source: Source,
+    stages: BTreeMap<(TargetKey, usize), Held>,
+    /// Plug-ins whose failure was logged already: once each per run.
+    logged: [bool; 4],
+}
+
+/// `Target` in a form that sorts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum TargetKey {
+    Strip(u32),
+    Bus(BusId),
+}
+
+impl TargetKey {
+    fn target(self) -> Target {
+        match self {
+            TargetKey::Strip(id) => Target::Strip(id),
+            TargetKey::Bus(id) => Target::Bus(id),
+        }
+    }
+}
+
+impl Processing {
+    /// `bundle` is the bundle's full path, or `None` where there is none.
+    pub fn new(graph: Engine, bundle: Option<PathBuf>) -> Processing {
+        Processing { graph, source: Source::Unloaded(bundle), stages: BTreeMap::new(), logged: [false; 4] }
+    }
+
+    /// With a bundle already loaded (tests share one between engines).
+    pub fn with_bundle(graph: Engine, bundle: Arc<Bundle>) -> Processing {
+        Processing { graph, source: Source::Loaded(bundle), stages: BTreeMap::new(), logged: [false; 4] }
+    }
+
+    pub fn graph(&self) -> &Engine {
+        &self.graph
+    }
+
+    /// The handle of a live stage, for tests and diagnostics.
+    pub fn handle(&self, target: Target, slot: StageSlot) -> Option<&StageHandle> {
+        let key = match target {
+            Target::Strip(id) => TargetKey::Strip(id),
+            Target::Bus(id) => TargetKey::Bus(id),
+        };
+        match self.stages.get(&(key, slot_number(slot)))? {
+            Held::Live { handle, .. } => Some(handle),
+            Held::Failed => None,
+        }
+    }
+
+    fn bundle(&mut self) -> Option<Arc<Bundle>> {
+        if let Source::Unloaded(path) = &self.source {
+            self.source = match path {
+                None => {
+                    log::error!("no CLAP bundle: every strip and bus passes audio through unprocessed");
+                    Source::Unusable
+                }
+                Some(path) => match Bundle::open(path) {
+                    Ok(b) => {
+                        log::info!("CLAP bundle {} loaded", path.display());
+                        Source::Loaded(b)
+                    }
+                    Err(e) => {
+                        log::error!("CLAP bundle: {e}; every strip and bus passes audio through unprocessed");
+                        Source::Unusable
+                    }
+                },
+            };
+        }
+        match &self.source {
+            Source::Loaded(b) => Some(b.clone()),
+            _ => None,
+        }
+    }
+
+    /// Brings the stages in line with the mixer the graph was just given.
+    fn sync(&mut self, strips: &[StripState], buses: &[BusState]) {
+        let mut wanted: Vec<(TargetKey, StageSlot, Written)> = Vec::new();
+        for s in strips {
+            let t = TargetKey::Strip(s.id);
+            wanted.push((t, StageSlot::Gate, Written::Gate(s.gate)));
+            wanted.push((t, StageSlot::Compressor, Written::Comp(s.comp)));
+            wanted.push((t, StageSlot::Equaliser, Written::Eq(s.eq.clone())));
+        }
+        for b in buses {
+            wanted.push((TargetKey::Bus(b.id), StageSlot::Limiter, Written::Limiter(b.limiter)));
+        }
+        // Stages of strips and buses that are gone left with their channel.
+        self.stages.retain(|(t, n), _| wanted.iter().any(|(wt, ws, _)| wt == t && slot_number(*ws) == *n));
+        let Some(bundle) = self.bundle() else { return };
+        for (t, slot, params) in wanted {
+            match self.stages.get_mut(&(t, slot_number(slot))) {
+                Some(Held::Live { handle, written }) => {
+                    if *written != params {
+                        handle.write(&params.controls());
+                        *written = params;
+                    }
+                }
+                Some(Held::Failed) => {}
+                None => {
+                    let held = self.start_stage(&bundle, t, slot, params);
+                    self.stages.insert((t, slot_number(slot)), held);
+                }
+            }
+        }
+    }
+
+    /// A fresh instance with every key written, put into its slot.
+    fn start_stage(&mut self, bundle: &Arc<Bundle>, t: TargetKey, slot: StageSlot, params: Written) -> Held {
+        match bundle.stage(slot) {
+            Ok((stage, mut handle)) => {
+                handle.write(&params.controls());
+                if self.graph.set_stage(t.target(), slot, Some(Box::new(stage))) {
+                    Held::Live { handle, written: params }
+                } else {
+                    log::warn!("{t:?} has no {slot:?} slot");
+                    Held::Failed
+                }
+            }
+            Err(e) => {
+                let n = slot_number(slot);
+                if !self.logged[n] {
+                    self.logged[n] = true;
+                    log::error!("plug-in {}: {e}; that stage passes audio through", plugin_id(slot));
+                }
+                Held::Failed
+            }
+        }
+    }
+
+    /// Answers the plug-ins' requests: callbacks at once, restarts by a
+    /// fresh instance with the same parameters.
+    fn service(&mut self) {
+        let mut restarts = Vec::new();
+        for ((t, n), held) in self.stages.iter_mut() {
+            if let Held::Live { handle, written } = held {
+                if handle.service() {
+                    restarts.push((*t, ALL_SLOTS[*n], written.clone()));
+                }
+            }
+        }
+        let Some(bundle) = self.bundle() else { return };
+        for (t, slot, params) in restarts {
+            log::info!("plug-in {} on {t:?} asked to restart", plugin_id(slot));
+            let held = self.start_stage(&bundle, t, slot, params);
+            self.stages.insert((t, slot_number(slot)), held);
+        }
+    }
+}
+
+impl AudioLink for Processing {
+    fn send(&mut self, change: AudioChange) {
+        match change {
+            AudioChange::Mixer { strips, buses } => {
+                let (s, b) = (strips.clone(), buses.clone());
+                self.graph.send(AudioChange::Mixer { strips, buses });
+                self.sync(&s, &b);
+            }
+            AudioChange::Stop => {
+                self.graph.send(AudioChange::Stop);
+                self.stages.clear();
+            }
+            other => self.graph.send(other),
+        }
+    }
+
+    fn drain_meters(&mut self) -> (Vec<Levels>, Vec<Levels>) {
+        self.graph.drain_meters()
+    }
+
+    fn housekeeping(&mut self) {
+        self.service();
+        self.graph.housekeeping();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers
+// ---------------------------------------------------------------------------
+
+fn c_text(chars: &[c_char]) -> String {
+    let bytes: Vec<u8> = chars.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+unsafe fn c_str(p: *const c_char) -> String {
+    if p.is_null() {
+        String::new()
+    } else {
+        CStr::from_ptr(p).to_string_lossy().into_owned()
+    }
+}

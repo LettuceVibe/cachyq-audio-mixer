@@ -1,0 +1,485 @@
+//! An in-process stand-in for the CLAP bundle (chapter 70 §2.9's way of
+//! testing above a seam), so the host's rules can be checked without LSP:
+//! the symbol table, parameter events, the threads of each call, restarts.
+//!
+//! Each of the four plug-ins has the ids of `clap::plugin_id`, every symbol
+//! the engine writes plus a few it leaves alone, and a processing rule
+//! simple enough to measure:
+//!
+//! - gate: × `gt` while enabled;
+//! - compressor: × `mk` while enabled;
+//! - equaliser: × `g_0` while enabled and slot 0 is not off;
+//! - limiter: clipped to ± `th` while enabled.
+//!
+//! What runs on the audio thread records into atomics only, so the tests'
+//! counting allocator still holds.
+
+use std::ffi::{c_char, c_void, CStr, CString};
+use std::path::Path;
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use clap_sys::events::{clap_event_param_value, CLAP_EVENT_PARAM_VALUE};
+use clap_sys::ext::audio_ports::{clap_audio_port_info, clap_plugin_audio_ports, CLAP_EXT_AUDIO_PORTS, CLAP_PORT_STEREO};
+use clap_sys::ext::params::{clap_param_info, clap_plugin_params, CLAP_EXT_PARAMS};
+use clap_sys::ext::thread_check::{clap_host_thread_check, CLAP_EXT_THREAD_CHECK};
+use clap_sys::factory::plugin_factory::clap_plugin_factory;
+use clap_sys::host::clap_host;
+use clap_sys::id::clap_id;
+use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
+use clap_sys::process::{clap_process, clap_process_status, CLAP_PROCESS_CONTINUE};
+use clap_sys::version::CLAP_VERSION;
+
+use super::clap::{plugin_id, written_symbols, Bundle, ClapError};
+use super::graph::StageSlot;
+
+const SLOTS: [StageSlot; 4] = [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser, StageSlot::Limiter];
+
+/// One parameter of a fake plug-in.
+#[derive(Debug, Clone)]
+struct Def {
+    symbol: String,
+    min: f64,
+    max: f64,
+    default: f64,
+}
+
+fn def(symbol: &str, min: f64, max: f64, default: f64) -> Def {
+    Def { symbol: symbol.into(), min, max, default }
+}
+
+/// The parameters of `slot`'s fake: ranges and defaults as chapter 40 §2.3
+/// and §2.4 give them where they say, wide otherwise.
+fn defs(slot: StageSlot) -> Vec<Def> {
+    let mut out: Vec<Def> = written_symbols(slot)
+        .iter()
+        .map(|s| match (slot, s.as_str()) {
+            (_, "enabled") => def(s, 0.0, 1.0, if slot == StageSlot::Limiter { 1.0 } else { 0.0 }),
+            (StageSlot::Gate, "gt") => def(s, 0.000016, 1.0, 0.01),
+            (StageSlot::Compressor, "mk") => def(s, 0.001, 1000.0, 1.0),
+            (StageSlot::Limiter, "th") => def(s, 0.003981, 1.0, 0.891251),
+            (StageSlot::Limiter, "rt") => def(s, 0.25, 20.0, 20.0),
+            (StageSlot::Limiter, "boost" | "alr") => def(s, 0.0, 1.0, 1.0),
+            (StageSlot::Equaliser, g) if g.starts_with("g_") => def(s, 0.01585, 63.1, 1.0),
+            _ => def(s, 0.0, 24_000.0, 0.0),
+        })
+        .collect();
+    // Ports the engine leaves at their defaults.
+    match slot {
+        StageSlot::Gate => out.push(def("gr", 0.0, 1.0, 0.0631)),
+        StageSlot::Compressor => out.push(def("kn", 0.0631, 1.0, 0.50118)),
+        StageSlot::Equaliser => out.push(def("mode", 0.0, 3.0, 0.0)),
+        StageSlot::Limiter => out.push(def("knee", 0.25, 4.0, 1.0)),
+    }
+    // Something only a plug-in has: an output meter, read-only.
+    out.push(def("meter_out", 0.0, 1.0, 0.0));
+    out
+}
+
+/// What one fake instance saw on the audio thread.
+#[derive(Debug, Default)]
+pub struct InstanceStats {
+    pub blocks: AtomicU64,
+    /// Parameter events received, in all.
+    pub events: AtomicU64,
+    /// Blocks that carried at least one event.
+    pub blocks_with_events: AtomicU64,
+    pub started_on_audio_thread: AtomicU32,
+    pub started_elsewhere: AtomicU32,
+    pub stopped_on_audio_thread: AtomicU32,
+    pub stopped_elsewhere: AtomicU32,
+    /// `process` called from a thread the host does not call its audio
+    /// thread.
+    pub processed_elsewhere: AtomicU32,
+    /// Lifecycle calls (create to destroy) made off the host's main thread.
+    pub lifecycle_elsewhere: AtomicU32,
+    pub destroyed: AtomicBool,
+    pub main_thread_callbacks: AtomicU32,
+}
+
+/// What the tests script and read.
+#[derive(Default)]
+struct Shared {
+    /// A symbol left out of a plug-in's parameters.
+    missing: Mutex<Option<(StageSlot, String)>>,
+    /// A plug-in whose creation fails.
+    refused: Mutex<Option<StageSlot>>,
+    /// Every instance made, oldest first.
+    instances: Mutex<Vec<(StageSlot, Arc<InstanceStats>, usize)>>,
+}
+
+#[repr(C)]
+struct Factory {
+    clap: clap_plugin_factory,
+    shared: Arc<Shared>,
+    descriptors: Vec<clap_plugin_descriptor>,
+    _ids: Vec<CString>,
+}
+
+/// The fake bundle.
+pub struct FakeClap {
+    factory: Box<Factory>,
+}
+
+// SAFETY: the factory's pointers are to its own strings, never changed.
+unsafe impl Send for FakeClap {}
+unsafe impl Sync for FakeClap {}
+
+impl Default for FakeClap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+const FAKE_NAME: &CStr = c"fake";
+
+impl FakeClap {
+    pub fn new() -> FakeClap {
+        let ids: Vec<CString> = SLOTS.iter().map(|s| CString::new(plugin_id(*s)).unwrap()).collect();
+        let descriptors = ids
+            .iter()
+            .map(|id| clap_plugin_descriptor {
+                clap_version: CLAP_VERSION,
+                id: id.as_ptr(),
+                name: FAKE_NAME.as_ptr(),
+                vendor: FAKE_NAME.as_ptr(),
+                url: FAKE_NAME.as_ptr(),
+                manual_url: FAKE_NAME.as_ptr(),
+                support_url: FAKE_NAME.as_ptr(),
+                version: FAKE_NAME.as_ptr(),
+                description: FAKE_NAME.as_ptr(),
+                features: ptr::null(),
+            })
+            .collect();
+        FakeClap {
+            factory: Box::new(Factory {
+                clap: clap_plugin_factory {
+                    get_plugin_count: Some(factory_count),
+                    get_plugin_descriptor: Some(factory_descriptor),
+                    create_plugin: Some(factory_create),
+                },
+                shared: Arc::new(Shared::default()),
+                descriptors,
+                _ids: ids,
+            }),
+        }
+    }
+
+    /// The bundle the host sees. The fake must outlive it.
+    pub fn bundle(&self) -> Result<Arc<Bundle>, ClapError> {
+        // SAFETY: the factory lives as long as `self`, which the caller
+        // keeps longer than the bundle.
+        unsafe { Bundle::from_factory(&self.factory.clap, Path::new("/fake/lsp-plugins.clap")) }
+    }
+
+    /// Leaves `symbol` out of `slot`'s parameters from the next instance on.
+    pub fn leave_out(&self, slot: StageSlot, symbol: &str) {
+        *self.factory.shared.missing.lock().unwrap() = Some((slot, symbol.into()));
+    }
+
+    /// Makes creating `slot`'s plug-in fail.
+    pub fn refuse(&self, slot: StageSlot) {
+        *self.factory.shared.refused.lock().unwrap() = Some(slot);
+    }
+
+    /// The stats of every instance of `slot` made so far, oldest first.
+    pub fn instances(&self, slot: StageSlot) -> Vec<Arc<InstanceStats>> {
+        let all = self.factory.shared.instances.lock().unwrap();
+        all.iter().filter(|(s, _, _)| *s == slot).map(|(_, st, _)| st.clone()).collect()
+    }
+
+    /// The newest live instance of `slot` asks the host to restart it.
+    pub fn ask_restart(&self, slot: StageSlot) {
+        self.with_newest(slot, |host| unsafe {
+            if let Some(f) = (*host).request_restart {
+                f(host)
+            }
+        });
+    }
+
+    /// The newest live instance of `slot` asks for a main-thread callback.
+    pub fn ask_callback(&self, slot: StageSlot) {
+        self.with_newest(slot, |host| unsafe {
+            if let Some(f) = (*host).request_callback {
+                f(host)
+            }
+        });
+    }
+
+    fn with_newest(&self, slot: StageSlot, f: impl FnOnce(*const clap_host)) {
+        let all = self.factory.shared.instances.lock().unwrap();
+        let newest = all.iter().rev().find(|(s, st, _)| *s == slot && !st.destroyed.load(Ordering::Acquire));
+        if let Some((_, _, host)) = newest {
+            f(*host as *const clap_host);
+        }
+    }
+}
+
+unsafe extern "C" fn factory_count(f: *const clap_plugin_factory) -> u32 {
+    (&*(f as *const Factory)).descriptors.len() as u32
+}
+
+unsafe extern "C" fn factory_descriptor(f: *const clap_plugin_factory, index: u32) -> *const clap_plugin_descriptor {
+    match (&*(f as *const Factory)).descriptors.get(index as usize) {
+        Some(d) => d,
+        None => ptr::null(),
+    }
+}
+
+unsafe extern "C" fn factory_create(
+    f: *const clap_plugin_factory,
+    host: *const clap_host,
+    id: *const c_char,
+) -> *const clap_plugin {
+    let factory = &*(f as *const Factory);
+    let id = CStr::from_ptr(id).to_string_lossy();
+    let Some(at) = SLOTS.iter().position(|s| plugin_id(*s) == id) else { return ptr::null() };
+    let slot = SLOTS[at];
+    if *factory.shared.refused.lock().unwrap() == Some(slot) {
+        return ptr::null();
+    }
+    let mut params = defs(slot);
+    if let Some((s, symbol)) = factory.shared.missing.lock().unwrap().as_ref() {
+        if *s == slot {
+            params.retain(|d| &d.symbol != symbol);
+        }
+    }
+    let values = params.iter().map(|d| d.default).collect();
+    let stats = Arc::new(InstanceStats::default());
+    factory.shared.instances.lock().unwrap().push((slot, stats.clone(), host as usize));
+    let names = params.iter().map(|d| CString::new(d.symbol.clone()).unwrap()).collect();
+    let mut plugin = Box::new(Instance {
+        clap: clap_plugin {
+            desc: &factory.descriptors[at],
+            plugin_data: ptr::null_mut(),
+            init: Some(plugin_init),
+            destroy: Some(plugin_destroy),
+            activate: Some(plugin_activate),
+            deactivate: Some(plugin_deactivate),
+            start_processing: Some(plugin_start),
+            stop_processing: Some(plugin_stop),
+            reset: Some(plugin_reset),
+            process: Some(plugin_process),
+            get_extension: Some(plugin_extension),
+            on_main_thread: Some(plugin_on_main_thread),
+        },
+        host,
+        slot,
+        params,
+        _names: names,
+        values,
+        stats,
+    });
+    check_main(&plugin);
+    plugin.clap.plugin_data = &mut *plugin as *mut Instance as *mut c_void;
+    &Box::leak(plugin).clap
+}
+
+#[repr(C)]
+struct Instance {
+    clap: clap_plugin,
+    host: *const clap_host,
+    slot: StageSlot,
+    params: Vec<Def>,
+    _names: Vec<CString>,
+    values: Vec<f64>,
+    stats: Arc<InstanceStats>,
+}
+
+impl Instance {
+    unsafe fn from<'a>(p: *const clap_plugin) -> &'a mut Instance {
+        &mut *((*p).plugin_data as *mut Instance)
+    }
+
+    fn value(&self, symbol: &str) -> f64 {
+        self.params.iter().position(|d| d.symbol == symbol).map_or(0.0, |i| self.values[i])
+    }
+
+    unsafe fn thread_check(&self) -> Option<&clap_host_thread_check> {
+        let get = (*self.host).get_extension?;
+        (get(self.host, CLAP_EXT_THREAD_CHECK.as_ptr()) as *const clap_host_thread_check).as_ref()
+    }
+
+    fn on_main(&self) -> bool {
+        // SAFETY: the host outlives its instances.
+        unsafe { self.thread_check().and_then(|t| t.is_main_thread).is_some_and(|f| f(self.host)) }
+    }
+
+    fn on_audio(&self) -> bool {
+        // SAFETY: as above.
+        unsafe { self.thread_check().and_then(|t| t.is_audio_thread).is_some_and(|f| f(self.host)) }
+    }
+}
+
+fn check_main(i: &Instance) {
+    if !i.on_main() {
+        i.stats.lifecycle_elsewhere.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "C" fn plugin_init(p: *const clap_plugin) -> bool {
+    check_main(Instance::from(p));
+    true
+}
+
+unsafe extern "C" fn plugin_destroy(p: *const clap_plugin) {
+    let i = Instance::from(p);
+    check_main(i);
+    i.stats.destroyed.store(true, Ordering::Release);
+    drop(Box::from_raw(i as *mut Instance));
+}
+
+unsafe extern "C" fn plugin_activate(p: *const clap_plugin, rate: f64, _min: u32, max: u32) -> bool {
+    let i = Instance::from(p);
+    check_main(i);
+    rate == 48_000.0 && max == 480
+}
+
+unsafe extern "C" fn plugin_deactivate(p: *const clap_plugin) {
+    check_main(Instance::from(p));
+}
+
+unsafe extern "C" fn plugin_start(p: *const clap_plugin) -> bool {
+    let i = Instance::from(p);
+    let counter = if i.on_audio() { &i.stats.started_on_audio_thread } else { &i.stats.started_elsewhere };
+    counter.fetch_add(1, Ordering::Relaxed);
+    true
+}
+
+unsafe extern "C" fn plugin_stop(p: *const clap_plugin) {
+    let i = Instance::from(p);
+    let counter = if i.on_audio() { &i.stats.stopped_on_audio_thread } else { &i.stats.stopped_elsewhere };
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+unsafe extern "C" fn plugin_reset(_p: *const clap_plugin) {}
+
+unsafe extern "C" fn plugin_on_main_thread(p: *const clap_plugin) {
+    let i = Instance::from(p);
+    if i.on_main() {
+        i.stats.main_thread_callbacks.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_process) -> clap_process_status {
+    let i = Instance::from(p);
+    let pr = &*process;
+    if !i.on_audio() {
+        i.stats.processed_elsewhere.fetch_add(1, Ordering::Relaxed);
+    }
+    let events = &*pr.in_events;
+    let count = events.size.map_or(0, |f| f(events));
+    for n in 0..count {
+        let header = events.get.map_or(ptr::null(), |f| f(events, n));
+        let Some(h) = header.as_ref() else { continue };
+        if h.type_ != CLAP_EVENT_PARAM_VALUE {
+            continue;
+        }
+        let e = &*(header as *const clap_event_param_value);
+        if let Some(at) = param_index(i, e.param_id) {
+            i.values[at] = e.value;
+        }
+    }
+    i.stats.events.fetch_add(u64::from(count), Ordering::Relaxed);
+    if count > 0 {
+        i.stats.blocks_with_events.fetch_add(1, Ordering::Relaxed);
+    }
+    i.stats.blocks.fetch_add(1, Ordering::Relaxed);
+
+    let on = i.value("enabled") >= 0.5;
+    let frames = pr.frames_count as usize;
+    let input = &*pr.audio_inputs;
+    let output = &*pr.audio_outputs;
+    for ch in 0..2 {
+        let from = std::slice::from_raw_parts(*input.data32.add(ch), frames);
+        let to = std::slice::from_raw_parts_mut(*output.data32.add(ch), frames);
+        for (o, s) in to.iter_mut().zip(from) {
+            *o = match i.slot {
+                _ if !on => *s,
+                StageSlot::Gate => *s * i.value("gt") as f32,
+                StageSlot::Compressor => *s * i.value("mk") as f32,
+                StageSlot::Equaliser if i.value("ft_0") != 0.0 => *s * i.value("g_0") as f32,
+                StageSlot::Equaliser => *s,
+                StageSlot::Limiter => {
+                    let th = i.value("th") as f32;
+                    s.clamp(-th, th)
+                }
+            };
+        }
+    }
+    CLAP_PROCESS_CONTINUE
+}
+
+/// Parameter ids are the index plus 1000, so an id is never an index.
+fn param_index(i: &Instance, id: clap_id) -> Option<usize> {
+    let at = id.checked_sub(1000)? as usize;
+    (at < i.params.len()).then_some(at)
+}
+
+static PARAMS: clap_plugin_params = clap_plugin_params {
+    count: Some(params_count),
+    get_info: Some(params_info),
+    get_value: Some(params_value),
+    value_to_text: None,
+    text_to_value: None,
+    flush: None,
+};
+
+static PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports { count: Some(ports_count), get: Some(ports_get) };
+
+unsafe extern "C" fn plugin_extension(_p: *const clap_plugin, id: *const c_char) -> *const c_void {
+    let id = CStr::from_ptr(id);
+    if id == CLAP_EXT_PARAMS {
+        &PARAMS as *const _ as *const c_void
+    } else if id == CLAP_EXT_AUDIO_PORTS {
+        &PORTS as *const _ as *const c_void
+    } else {
+        ptr::null()
+    }
+}
+
+unsafe extern "C" fn params_count(p: *const clap_plugin) -> u32 {
+    Instance::from(p).params.len() as u32
+}
+
+unsafe extern "C" fn params_info(p: *const clap_plugin, index: u32, out: *mut clap_param_info) -> bool {
+    let i = Instance::from(p);
+    let Some(d) = i.params.get(index as usize) else { return false };
+    let mut info: clap_param_info = std::mem::zeroed();
+    info.id = 1000 + index;
+    for (to, from) in info.name.iter_mut().zip(d.symbol.bytes()) {
+        *to = from as c_char;
+    }
+    info.min_value = d.min;
+    info.max_value = d.max;
+    info.default_value = d.default;
+    *out = info;
+    true
+}
+
+unsafe extern "C" fn params_value(p: *const clap_plugin, id: clap_id, out: *mut f64) -> bool {
+    let i = Instance::from(p);
+    match param_index(i, id) {
+        Some(at) => {
+            *out = i.values[at];
+            true
+        }
+        None => false,
+    }
+}
+
+unsafe extern "C" fn ports_count(_p: *const clap_plugin, _input: bool) -> u32 {
+    1
+}
+
+unsafe extern "C" fn ports_get(_p: *const clap_plugin, index: u32, _input: bool, out: *mut clap_audio_port_info) -> bool {
+    if index != 0 {
+        return false;
+    }
+    let mut info: clap_audio_port_info = std::mem::zeroed();
+    info.channel_count = 2;
+    info.port_type = CLAP_PORT_STEREO.as_ptr();
+    *out = info;
+    true
+}

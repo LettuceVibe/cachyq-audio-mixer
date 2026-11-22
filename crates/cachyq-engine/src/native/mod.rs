@@ -8,6 +8,8 @@
 use cachyq_protocol::EngineCommand;
 
 pub mod audio;
+pub mod clap;
+pub mod clap_fake;
 pub mod control;
 pub mod device;
 pub mod fake;

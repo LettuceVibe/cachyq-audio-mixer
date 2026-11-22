@@ -1,0 +1,256 @@
+//! The CLAP host (chapter 70 §2.5), tier U: the symbol table, parameter
+//! events, the threads of each call, restarts and a missing bundle, against
+//! the in-process fake bundle and the fake driver and clock. Runs with
+//! `--features native` on Linux and in every test run on Windows.
+//!
+//! The rows that need LSP's own plug-ins (chapter 90 A-04 to A-13 through
+//! the engine, and WIN-14's read-back) are in `native_lsp.rs`.
+
+#![cfg(native_backend)]
+
+mod fixtures;
+mod native_rig;
+
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+use cachyq_engine::native::clap::{written_symbols, Processing};
+use cachyq_engine::native::clap_fake::FakeClap;
+use cachyq_engine::native::graph::StageSlot;
+use cachyq_engine::native::seams::AudioLink;
+use cachyq_protocol::{BandKind, BusId, Target};
+use fixtures::band;
+use native_rig::{logged_count, Rig, B1, STRIP1};
+
+fn fake_rig(fake: &FakeClap) -> Rig {
+    Rig::new(|engine| Processing::with_bundle(engine, fake.bundle().expect("fake bundle")))
+}
+
+fn value(rig: &Rig, target: Target, slot: StageSlot, symbol: &str) -> f64 {
+    let handle = rig.link.handle(target, slot).unwrap_or_else(|| panic!("no {slot:?} on {target:?}"));
+    handle.read_back().into_iter().find(|(s, _)| s == symbol).unwrap_or_else(|| panic!("no {symbol}")).1
+}
+
+#[test]
+fn every_strip_gets_three_stages_and_every_bus_a_limiter_with_all_keys_written() {
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    let (mut strips, mut buses) = rig.reference_chain();
+    let strip = Target::Strip(1);
+    let b1 = Target::Bus(BusId::b(1));
+    for slot in [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser] {
+        assert!(rig.link.handle(strip, slot).is_some(), "{slot:?}");
+        assert_eq!(fake.instances(slot).len(), 1);
+    }
+    assert!(rig.link.handle(b1, StageSlot::Limiter).is_some());
+
+    // Before the first block the plug-ins still hold their defaults: the
+    // values arrive as events at the start of the next block.
+    assert_eq!(value(&rig, strip, StageSlot::Gate, "gt"), 0.01);
+    assert_eq!(value(&rig, b1, StageSlot::Limiter, "boost"), 1.0);
+    rig.sys.run_periods(1);
+    let gate = &fake.instances(StageSlot::Gate)[0];
+    assert_eq!(gate.blocks_with_events.load(Ordering::Relaxed), 1);
+    assert_eq!(gate.events.load(Ordering::Relaxed), 5, "the gate's five keys in one block");
+    let eq = &fake.instances(StageSlot::Equaliser)[0];
+    assert_eq!(eq.events.load(Ordering::Relaxed), 41, "eight bands: 1 + 4·8 + 8 (chapter 40 §4.2)");
+
+    // Plain values, as chapter 40 §2.2 writes them.
+    assert!((value(&rig, strip, StageSlot::Gate, "gt") - 0.01).abs() < 1e-6, "-40 dB");
+    assert_eq!(value(&rig, strip, StageSlot::Gate, "hold"), 50.0);
+    assert_eq!(value(&rig, strip, StageSlot::Compressor, "cr"), 4.0);
+    assert_eq!(value(&rig, strip, StageSlot::Equaliser, "ft_0"), 5.0, "low shelf");
+    assert_eq!(value(&rig, strip, StageSlot::Equaliser, "ft_1"), 1.0, "bell");
+    assert_eq!(value(&rig, strip, StageSlot::Equaliser, "ft_3"), 3.0, "high shelf");
+    assert_eq!(value(&rig, strip, StageSlot::Equaliser, "ft_8"), 0.0, "off");
+    assert_eq!(value(&rig, b1, StageSlot::Limiter, "boost"), 0.0);
+    assert_eq!(value(&rig, b1, StageSlot::Limiter, "alr"), 0.0);
+    // What the engine never writes keeps the plug-in's default.
+    assert_eq!(value(&rig, strip, StageSlot::Gate, "gr"), 0.0631);
+    assert_eq!(value(&rig, b1, StageSlot::Limiter, "knee"), 1.0);
+
+    // A change of one stage writes all of that stage's keys, and only
+    // that stage's.
+    strips[0].gate.enabled = true;
+    strips[0].gate.threshold_db = -6.0;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(1);
+    assert_eq!(gate.events.load(Ordering::Relaxed), 10);
+    assert_eq!(eq.events.load(Ordering::Relaxed), 41);
+    // Values outside a parameter's range are clamped, as the Linux host
+    // clamps a port (chapter 40 §2.4: `lim:rt` 50 reads back as 20).
+    buses[0].limiter.release_ms = 50.0;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(1);
+    assert_eq!(value(&rig, b1, StageSlot::Limiter, "rt"), 20.0);
+    // A mixer change that alters no parameter writes nothing.
+    strips[0].gain_db = -3.0;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(1);
+    assert_eq!(gate.events.load(Ordering::Relaxed), 10);
+}
+
+#[test]
+fn the_stages_process_the_strip_and_bus_signal_in_place() {
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    let (mut strips, mut buses) = rig.reference_chain();
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    rig.sys.run_periods(10);
+    let (s, b) = rig.levels_over(50);
+    native_rig::assert_peak(s[0], -6.021, 0.02, "transparent strip");
+    native_rig::assert_peak(b[0], -6.021, 0.02, "transparent bus");
+
+    // The fake gate scales by its threshold while on: −6 dB.
+    strips[0].gate.enabled = true;
+    strips[0].gate.threshold_db = -6.0;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(2);
+    let (s, b) = rig.levels_over(50);
+    native_rig::assert_peak(s[0], -12.021, 0.02, "strip after the gate");
+    native_rig::assert_peak(b[0], -12.021, 0.02, "bus");
+
+    // The fake limiter clips at its threshold while on.
+    strips[0].gate.enabled = false;
+    buses[0].limiter.enabled = true;
+    buses[0].limiter.threshold_db = -12.0;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(2);
+    let (s, b) = rig.levels_over(50);
+    native_rig::assert_peak(s[0], -6.021, 0.02, "strip");
+    native_rig::assert_peak(b[0], -12.0, 0.02, "bus after the limiter");
+
+    // The equaliser follows band 0.
+    buses[0].limiter.enabled = false;
+    strips[0].eq.enabled = true;
+    strips[0].eq.bands[0] = band(BandKind::LowShelf, 100.0, 6.0, 0.7);
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(2);
+    let (s, _) = rig.levels_over(50);
+    native_rig::assert_peak(s[0], -0.021, 0.02, "strip after the equaliser");
+}
+
+#[test]
+fn every_call_is_made_on_its_thread() {
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    let (strips, buses) = rig.reference_chain();
+    rig.sys.run_periods(5);
+    for slot in [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser, StageSlot::Limiter] {
+        let st = &fake.instances(slot)[0];
+        assert_eq!(st.lifecycle_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}: lifecycle on the control thread");
+        assert_eq!(st.started_on_audio_thread.load(Ordering::Relaxed), 1, "{slot:?}");
+        assert_eq!(st.started_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
+        assert_eq!(st.processed_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
+        assert!(st.blocks.load(Ordering::Relaxed) >= 5);
+    }
+    // Removing the strip retires its stages; they are freed on the control
+    // thread, and stopped once.
+    rig.mixer(&[], &buses);
+    rig.sys.run_periods(2);
+    rig.link.housekeeping();
+    for slot in [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser] {
+        let st = &fake.instances(slot)[0];
+        assert!(st.destroyed.load(Ordering::Acquire), "{slot:?} destroyed");
+        assert_eq!(st.lifecycle_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}: destroyed on the control thread");
+        let stops = st.stopped_on_audio_thread.load(Ordering::Relaxed) + st.stopped_elsewhere.load(Ordering::Relaxed);
+        assert_eq!(stops, 1, "{slot:?} stopped once");
+    }
+    assert!(!fake.instances(StageSlot::Limiter)[0].destroyed.load(Ordering::Acquire));
+    drop(strips);
+}
+
+#[test]
+fn a_restart_request_puts_a_fresh_instance_with_the_same_values_in_place() {
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    let (mut strips, buses) = rig.reference_chain();
+    strips[0].comp.enabled = true;
+    strips[0].comp.ratio = 7.5;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(2);
+    fake.ask_callback(StageSlot::Compressor);
+    fake.ask_restart(StageSlot::Compressor);
+    rig.link.housekeeping();
+    let old = &fake.instances(StageSlot::Compressor)[0];
+    assert_eq!(old.main_thread_callbacks.load(Ordering::Relaxed), 1, "the callback, on the main thread");
+    assert_eq!(fake.instances(StageSlot::Compressor).len(), 2);
+    rig.sys.run_periods(2);
+    rig.link.housekeeping();
+    assert!(old.destroyed.load(Ordering::Acquire));
+    assert_eq!(value(&rig, Target::Strip(1), StageSlot::Compressor, "cr"), 7.5);
+    assert_eq!(value(&rig, Target::Strip(1), StageSlot::Compressor, "enabled"), 1.0);
+    // The other stages are untouched.
+    assert_eq!(fake.instances(StageSlot::Gate).len(), 1);
+}
+
+#[test]
+fn a_plugin_lacking_a_written_symbol_is_refused_and_passes_audio_through() {
+    let fake = FakeClap::new();
+    fake.leave_out(StageSlot::Compressor, "mk");
+    let mut rig = fake_rig(&fake);
+    let (mut strips, mut buses) = rig.reference_chain();
+    assert!(rig.link.handle(Target::Strip(1), StageSlot::Compressor).is_none());
+    assert!(rig.link.handle(Target::Strip(1), StageSlot::Gate).is_some());
+    assert!(fake.instances(StageSlot::Compressor).iter().all(|i| i.destroyed.load(Ordering::Acquire)));
+    assert_eq!(logged_count("in.lsp-plug.compressor_stereo: its parameters lack mk"), 1);
+
+    // A second strip does not try again, nor log again.
+    strips.push(native_rig::routed(fixtures::virtual_strip(2, "Music"), &[BusId::b(1)]));
+    strips[0].comp.enabled = true;
+    strips[0].comp.makeup_db = 12.0;
+    rig.mixer(&strips, &buses);
+    assert_eq!(logged_count("in.lsp-plug.compressor_stereo: its parameters lack mk"), 1);
+    assert!(rig.link.handle(Target::Strip(2), StageSlot::Gate).is_some());
+
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    rig.sys.run_periods(5);
+    let (s, _) = rig.levels_over(50);
+    native_rig::assert_peak(s[0], -6.021, 0.02, "no compressor: unchanged");
+    buses.clear();
+}
+
+#[test]
+fn a_missing_bundle_passes_audio_through_with_one_error_line() {
+    let path = PathBuf::from("/nonexistent/cachyq-test/lsp-plugins.clap");
+    let mut rig = Rig::new(|engine| Processing::new(engine, Some(path.clone())));
+    let (mut strips, buses) = rig.reference_chain();
+    strips[0].gate.enabled = true;
+    strips[0].gate.threshold_db = -6.0;
+    rig.mixer(&strips, &buses);
+    assert!(rig.link.handle(Target::Strip(1), StageSlot::Gate).is_none());
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    assert!(rig.sys.record(B1));
+    rig.sys.run_periods(10);
+    let (s, b) = rig.levels_over(50);
+    native_rig::assert_peak(s[0], -6.021, 0.02, "strip 1 unchanged");
+    native_rig::assert_peak(b[0], -6.021, 0.02, "B1 unchanged");
+    assert_eq!(logged_count("/nonexistent/cachyq-test/lsp-plugins.clap is missing"), 1);
+}
+
+#[test]
+fn the_audio_thread_allocates_nothing_while_parameters_change() {
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    let (mut strips, buses) = rig.reference_chain();
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    for i in 0..40 {
+        strips[0].gate.threshold_db = -40.0 + f64::from(i);
+        strips[0].eq.enabled = i % 2 == 0;
+        rig.mixer(&strips, &buses);
+        rig.sys.run_periods(1);
+    }
+    // The rig's drop checks the counting allocator.
+    assert!(fake.instances(StageSlot::Equaliser)[0].events.load(Ordering::Relaxed) >= 41 * 40);
+}
+
+#[test]
+fn the_written_symbols_are_those_of_chapter_40() {
+    assert_eq!(written_symbols(StageSlot::Gate), ["enabled", "gt", "at", "rt", "hold"]);
+    assert_eq!(written_symbols(StageSlot::Compressor), ["enabled", "al", "cr", "at", "rt", "mk"]);
+    assert_eq!(written_symbols(StageSlot::Limiter), ["enabled", "th", "rt", "boost", "alr"]);
+    let eq = written_symbols(StageSlot::Equaliser);
+    assert_eq!(eq.len(), 65);
+    assert_eq!(&eq[..5], ["enabled", "ft_0", "f_0", "g_0", "q_0"]);
+    assert_eq!(eq[64], "q_15");
+}
