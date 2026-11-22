@@ -124,3 +124,18 @@ fn f33_a_linux_save_drops_held_routes() {
     let without: String = with.lines().filter(|l| !l.starts_with("held_routes")).map(|l| format!("{l}\n")).collect();
     assert_eq!(saved, without, "nothing else changes");
 }
+
+/// A held_routes value of the wrong type holds nothing and the profile
+/// still opens (owner decision, 2026-11-22: "Nothing held").
+#[test]
+fn a_held_routes_value_of_the_wrong_type_holds_nothing() {
+    let dir = fixtures::scratch("persist-held-bad");
+    let store = Store::at(&dir);
+    let p = brave_profile();
+    store.save_profile("Default", &p).unwrap();
+    let path = store.profile_path("Default");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("held_routes = \"Output/Audio:bin:brave\"\n{text}")).unwrap();
+    assert_eq!(store.load_held("Default"), HeldRoutes::new());
+    assert_eq!(store.load_profile("Default").unwrap(), p, "the profile still opens");
+}

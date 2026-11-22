@@ -368,12 +368,22 @@ impl Store {
     }
 
     /// The held keys saved in profile `name`. A file that cannot be read
-    /// holds nothing here: reading the profile itself reports why.
+    /// holds nothing here (reading the profile itself reports why), and
+    /// neither does a `held_routes` of the wrong type, with one warning.
     pub fn load_held(&self, name: &str) -> HeldRoutes {
         if !valid_profile_name(name) {
             return HeldRoutes::new();
         }
-        fs::read_to_string(self.profile_path(name)).ok().and_then(|t| held_from_toml(&t).ok()).unwrap_or_default()
+        let Ok(text) = fs::read_to_string(self.profile_path(name)) else { return HeldRoutes::new() };
+        match held_from_toml(&text) {
+            Ok(held) => held,
+            // A value of the wrong type holds nothing; the profile still
+            // opens (owner decision, 2026-11-22: "Nothing held").
+            Err(e) => {
+                log::warn!("profile {name:?}: {e}; nothing is held");
+                HeldRoutes::new()
+            }
+        }
     }
 
     pub fn load_config(&self) -> Config {
