@@ -1,0 +1,62 @@
+; W2 spike: the root device of the CachyQ virtual audio driver.
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = MEDIA
+ClassGuid   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider    = %Provider%
+CatalogFile = cachyqvad.cat
+DriverVer   = ; stamped by the build
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+cachyqvad.sys = 1
+
+[Manufacturer]
+%Provider% = Models, NT$ARCH$.10.0...22000
+
+[Models.NT$ARCH$.10.0...22000]
+%RootDescription%     = Root_Install, Root\cachyqvad
+%EndpointDescription% = Endpoint_Install, cachyqvad\Endpoint
+
+[Root_Install.NT]
+CopyFiles = Root_Files
+
+[Root_Files]
+cachyqvad.sys
+
+[Root_Install.NT.Services]
+AddService = cachyqvad, 0x00000002, Root_Service
+
+[Root_Service]
+DisplayName   = %RootDescription%
+ServiceType   = 1
+StartType     = 3
+ErrorControl  = 1
+ServiceBinary = %13%\cachyqvad.sys
+
+; An endpoint's child node is a raw device served by the root's driver, so
+; it installs no service of its own.
+[Endpoint_Install.NT]
+Include = ks.inf, wdmaudio.inf
+Needs   = KS.Registration, WDMAUDIO.Registration
+
+[Endpoint_Install.NT.Services]
+AddService = , 0x00000002
+
+[Root_Install.NT.Wdf]
+KmdfService = cachyqvad, Root_Wdf
+
+[Root_Wdf]
+KmdfLibraryVersion = $KMDFVERSION$
+
+[Strings]
+Provider        = "CachyQ Virtual Audio Mixer"
+RootDescription = "CachyQ Virtual Audio Mixer Audio Driver"
+EndpointDescription = "CachyQ Virtual Audio Mixer Endpoint"
+DiskName        = "CachyQ Virtual Audio Mixer driver disk"

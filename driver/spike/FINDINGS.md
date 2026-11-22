@@ -1,0 +1,131 @@
+# W2 step 1: what the driver spike showed
+
+Run on 2026-11-22 by the W2 session (Claude Fable 5.2) in the test VM
+`cachyq-win11`: Windows 11 Home 10.0.26300, test signing on, Secure Boot off,
+WDK 10.0.26100.6584 with Visual Studio 2022 Build Tools, ACX 1.1 on KMDF 1.33.
+The spike is `spike.c` (driver) and `spiketool.cpp` (test tool) in this folder.
+Neither ships. Driver Verifier was **not** on for these runs.
+
+Sources: Microsoft's ACX, WDF and audio documentation pages and the WDK's
+headers and build files. No driver sample was opened. Several documentation
+pages print long fragments that come from Microsoft's samples (the reference
+pages for `EVT_ACX_CIRCUIT_CREATE_STREAM`, `EVT_ACX_STREAM_ALLOCATE_RTPACKETS`
+and `EVT_ACX_STREAM_FREE_RTPACKETS`, and "ACX streaming"); they were read as
+documentation examples.
+
+## Answers to the brief's five questions
+
+### 1. Packets and format
+
+- **A float-only pin gives no usable endpoint.** With one data range of
+  48 kHz, stereo, 32-bit IEEE float on the host pin, Windows wrote an endpoint
+  record but left it "not present" for good. Microsoft's "Audio Endpoint
+  Builder Algorithm" page says why: an endpoint is active only when a path
+  leads to a host pin "that supports pulse code modulation (PCM)".
+- **32-bit integer PCM works** (48 kHz, stereo, 32 valid bits). The endpoint
+  goes active, and the audio engine's shared mix format on it is 32-bit float
+  at 48 kHz, so Windows converts. This is chapter 70 §1.6's fallback.
+- **The Windows audio engine asks for one packet, not two.** For a shared-mode
+  stream (default and raw processing modes, render and capture alike) the
+  driver's `EvtAcxStreamAllocateRtPackets` was called with
+  `PacketCount = 1, PacketSize = 20480` bytes: **2 560 frames, 53.3 ms, five
+  pages**. That is ACX's timer-driven mode. It was the same:
+  - with `AcxStreamInitSetAcxRtStreamSupportsNotifications` called;
+  - with `DEVPKEY_KsAudio_PacketSize_Constraints2` set on the circuit's audio
+    interface (10 ms minimum, 3 840 bytes maximum, 10 ms for the raw and
+    default modes), on an old endpoint and on a key never created before.
+  The driver cannot choose two packets of 480 frames; the client does.
+- The endpoint reports a default device period of 10 ms and a minimum of 3 ms
+  to WASAPI clients in every run.
+- Not tried: an exclusive-mode client, and a client that asks for a small
+  shared period. Either may ask for two packets or another size.
+
+### 2. Where the control interface hangs
+
+- **Not on the root device.** The root device must be an ACX device (it is the
+  parent passed to `AcxDeviceAddCircuitDevice`). On an ACX device the driver's
+  `EvtDeviceFileCreate` is called, but its `EvtFileCleanup` and `EvtFileClose`
+  are **never** called, whichever of `WdfDeviceInitSetFileObjectConfig` and
+  `AcxDeviceInitInitialize` comes first. A handle opened on the root's device
+  interface therefore stays "open" for ever from the driver's side.
+- **A control device object works** (`WdfControlDeviceInitAllocate`, named
+  `\Device\cachyqvad` with the link `\DosDevices\cachyqvad`, opened as
+  `\\.\cachyqvad`). Create, clean-up and close all arrive. The driver's own
+  count refuses a second open with `STATUS_SHARING_VIOLATION` (Win32 error 32).
+  The root device deletes the control device in its clean-up callback.
+- A control device object has no device interface, so the GUID of UNKNOWN 6
+  has nothing to name. One was generated all the same and is in `spike.c`:
+  `{0992665F-A2EC-4133-AC37-CF296EC58278}`.
+
+### 3. Mapping teardown when the owner is killed
+
+- The block is non-paged pool, page-aligned, described by one MDL, and mapped
+  with `MmMapLockedPagesSpecifyCache(UserMode, …, MdlMappingNoExecute)`.
+- `taskkill /F` on the owner while a program played into the endpoint: the
+  control handle's clean-up ran **in the killed process's own context at
+  passive level**, so `MmUnmapLockedPages` could be called directly. The
+  endpoint was removed, the player got `AUDCLNT_E_DEVICE_INVALIDATED` and did
+  not hang, and there was no bug check.
+- The order seen: clean-up → unmap → stream paused and released → child's
+  release-hardware → `AcxDeviceRemoveCircuitDevice` → control close → stream
+  object clean-up → `EvtAcxStreamFreeRtPackets` → child device clean-up.
+  So the stream's packets are freed **after** the removal has been asked for,
+  and the block needs its own reference for an open stream (chapter 70 §1.3).
+- A section view was not needed and was not tried.
+
+### 4. Endpoint id when a key is created again (UNKNOWN 7)
+
+- **The same.** `cachyq.strip.1` kept endpoint id
+  `{0.0.0.00000000}.{788ea94b-d328-4d0e-8d31-804d3247bf7d}` through more than
+  ten creations, two driver updates and one reboot (after the crash below).
+- What gives it: the child node's instance id is the key
+  (`cachyqvad\Endpoint\1&2a215b38&0&cachyq.strip.1`) and the circuit's name is
+  fixed (`Render` or `Capture`). The reference string is the circuit name, not
+  the key; the key lives in the instance id.
+
+### 5. What Windows keeps of a removed child node
+
+- The child device node stays as a "Disconnected" node, one per key ever
+  created, and comes back when the key is created again.
+- One endpoint record per key stays in the "not present" state. Their number
+  grew with the number of distinct keys, not with the number of runs.
+
+## Other things the real driver must take from this
+
+- **The child node must be installed through the INF** to give an endpoint.
+  As a bare raw device (class "Unknown") ACX registered every audio interface
+  and the filter answered KS requests correctly, yet Windows made no endpoint.
+  With an INF entry for `cachyqvad\Endpoint` (class MEDIA, the `KS.Registration`
+  and `WDMAUDIO.Registration` sections, a null service) it did. Windows
+  restarts the child once while it installs it the first time: release
+  hardware, then prepare hardware again.
+- **Times.** A key created before: active after 734 to 797 ms. A key never
+  created before, once the INF was in the driver store: about 750 to 800 ms
+  too. The create request itself returns in 1.5 to 4 ms. Removal: "not
+  present" well inside 1.5 s (not measured more finely).
+- **`EvtAcxStreamFreeRtPackets` runs after the stream object's own clean-up
+  callback.** The spike's first version cleared its endpoint pointer in the
+  clean-up callback and read it in the free callback: bug check 0x1E
+  (access violation) in `SpikeEvtFreeRtPackets`, the only crash of the spike.
+  It is not called at all for a stream that never allocated packets.
+- **Names.** Windows names the endpoints "Speakers (CachyQ Virtual Audio
+  Mixer Endpoint)" and "Microphone (3- CachyQ Virtual Audio Mixer Endpoint)":
+  the fixed pin name, then the child node's INF description, numbered by
+  Windows from the second node on. Setting
+  `DEVPKEY_DeviceInterface_FriendlyName` on the audio interface did not change
+  it. Microsoft's endpoint-builder page says the speaker name "Speakers" is
+  hard-coded. Setting a per-node friendly name was not tried yet.
+- **The audio engine opens and closes a stream on each new endpoint by itself**
+  (once per processing mode) before any program uses it, without allocating
+  packets. "Streams opened" will count those.
+- The INF passes `infverif /v /w`.
+- The WDK has no project property for ACX: the project adds
+  `$(DDK_INC_PATH)acx\km\1.1` and `acxstub.lib` by hand, plus `ksguid.lib` for
+  a C driver.
+
+## What the spike did not cover
+
+Driver Verifier and memory integrity; the period timer aligned to the shared
+epoch; free-running; more than three endpoints at once; removing an endpoint
+1 000 times; a second user session opening `\\.\cachyqvad`; sign-out; a crash
+of the owner rather than a kill.
