@@ -36,6 +36,10 @@ const SUBTYPE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b
 /// whether it was asked to end.
 const WAIT_MS: u32 = 200;
 
+/// How many device periods a render stream keeps queued in the endpoint's
+/// buffer after each event.
+const RENDER_QUEUE_PERIODS: u32 = 2;
+
 /// Opens shared-mode streams on Windows' endpoints.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WasapiOpener;
@@ -247,11 +251,16 @@ impl DeviceStream for WasapiStream {
     fn render(&mut self, fill: &mut dyn FnMut(&mut [u8], usize)) -> Result<(), StreamLost> {
         let Some(render) = &self.render else { return Err(StreamLost("not a render stream".into())) };
         let frame_bytes = self.format.frame_bytes();
-        // SAFETY: the documented render sequence: the room left in the
-        // endpoint buffer is asked for, written whole and released.
+        // No more than two device periods are kept queued, however long the
+        // endpoint's buffer is: one the device takes before the next event
+        // and one to spare if this thread comes late. What a driver's
+        // larger buffer would add is only delay.
+        let aim = self.format.period_frames.saturating_mul(RENDER_QUEUE_PERIODS).min(self.buffer_frames);
+        // SAFETY: the documented render sequence: a part of the room left
+        // in the endpoint buffer is asked for, written whole and released.
         unsafe {
             let queued = self.client.GetCurrentPadding().map_err(|e| lost("padding", e))?;
-            let room = self.buffer_frames.saturating_sub(queued);
+            let room = aim.saturating_sub(queued);
             if room == 0 {
                 return Ok(());
             }
