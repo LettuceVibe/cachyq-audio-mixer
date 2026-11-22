@@ -1,0 +1,148 @@
+// cachyqvad.sys: the virtual audio driver of CachyQ Virtual Audio Mixer.
+//
+// An ACX driver for Windows 11. Its root device shows nothing by itself. A
+// program that opens the control device can create endpoints; each is a
+// child device with one ACX circuit, and each shares one block of memory
+// with that program. Everything a handle created goes when the handle is
+// cleaned up, however the owning process ended.
+//
+// Written from Microsoft's WDF, ACX and kernel documentation and the WDK's
+// headers. No driver sample was used.
+
+#pragma once
+
+#include <ntifs.h>
+#include <wdf.h>
+#include <initguid.h>
+#include <devpropdef.h>
+#include <devpkey.h>
+#include <windef.h>
+#define NOBITMAP
+#include <mmreg.h>
+#include <ks.h>
+#include <ksmedia.h>
+#include <ntstrsafe.h>
+#include <acx.h>
+#include <devguid.h>
+
+#include "..\include\cachyqvad_contract.h"
+
+#define VAD_TAG 'dVqC'
+#define VAD_BUFFER_BYTES (VAD_BUFFER_FRAMES * VAD_FRAME_BYTES)
+
+// Creation, removal, clean-up and free-running only; never per block.
+#define VadTrace(...) DbgPrintEx(DPFLTR_IHVAUDIO_ID, DPFLTR_INFO_LEVEL, "cachyqvad: " __VA_ARGS__)
+
+typedef enum _VAD_STATE {
+    VadLive = 0,       // the child device exists or is being created
+    VadDeparting = 1,  // removal asked for, not yet complete
+    VadGone = 2,       // the child device is gone
+} VAD_STATE;
+
+// One endpoint. Reference-counted: its slot in the handle's table, its child
+// device, an open stream and that stream's packets each hold one reference,
+// and the memory goes with the last (chapter 70 §1.3).
+typedef struct _VAD_ENDPOINT {
+    LONG       Refs;
+    LIST_ENTRY Link;                       // in g_Vad.Endpoints until Gone; TableLock
+    ULONG      Slot;                       // index in the table, or VAD_NO_SLOT; TableLock
+    ULONG      Kind;
+    WCHAR      Key[VAD_MAX_NAME_UNITS + 1];
+    WCHAR      Instance[VAD_MAX_NAME_UNITS + 1];   // the key as a device instance id
+    WCHAR      Name[VAD_MAX_NAME_UNITS + 1];
+
+    // The block: a section, so that the owner's view of it is the system's
+    // to tear down, mapped and locked here for the driver and the stream.
+    HANDLE                Section;         // kernel handle
+    PVOID                 SectionObject;
+    PVOID                 View;            // system-space view, VAD_BLOCK_BYTES
+    PMDL                  Mdl;             // locks the view's pages
+    VAD_ENDPOINT_CONTROL *Control;         // = View
+    PUCHAR                Buffer;          // = View + VAD_BLOCK_BUFFER_OFFSET
+
+    // The owner's view. Lock (the wait lock).
+    PVOID     UserView;
+    PEPROCESS UserProcess;
+
+    WDFDEVICE Child;                       // NULL once removal started or done; TableLock
+    LONG      State;                       // VAD_STATE; written under TableLock
+
+    // What the boundary timer remembers. TableLock.
+    ULONGLONG LastEngineFrames;
+    ULONG     StalledPeriods;
+    BOOLEAN   FreeRunning;
+} VAD_ENDPOINT, *PVAD_ENDPOINT;
+
+#define VAD_NO_SLOT 0xFFFFFFFFu
+
+// One endpoint number of the handle. After the endpoint is gone the slot
+// still answers Status with "removed" until it is needed again.
+typedef struct _VAD_SLOT {
+    PVAD_ENDPOINT Endpoint;
+    BOOLEAN       Removed;
+    VAD_COUNTERS  Counters;
+    ULONGLONG     FreedAt;                 // order of becoming free, oldest reused first
+} VAD_SLOT;
+
+typedef struct _VAD_GLOBALS {
+    WDFWAITLOCK Lock;                      // one request, clean-up or device change at a time
+    KSPIN_LOCK  TableLock;                 // slots, the list, endpoint states; also taken by the timer
+    WDFDEVICE   Root;                      // NULL while the root device is not started
+    WDFDEVICE   Control;
+    WDFTIMER    Timer;
+    LONG        ControlOpen;
+    BOOLEAN     HelloDone;
+    BOOLEAN     TimerRun;
+    LONGLONG    EpochQpc;
+    LONGLONG    QpcFrequency;
+    VAD_SLOT    Slots[VAD_MAX_ENDPOINTS];
+    ULONGLONG   FreeOrder;
+    LIST_ENTRY  Endpoints;
+} VAD_GLOBALS;
+
+extern VAD_GLOBALS g_Vad;
+
+typedef struct _FILE_CONTEXT {
+    BOOLEAN IsControl;
+} FILE_CONTEXT, *PFILE_CONTEXT;
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(FILE_CONTEXT, VadFileContext)
+
+typedef struct _CHILD_CONTEXT {
+    PVAD_ENDPOINT Endpoint;
+    ACXCIRCUIT    Circuit;
+} CHILD_CONTEXT, *PCHILD_CONTEXT;
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(CHILD_CONTEXT, VadChildContext)
+
+typedef struct _STREAM_CONTEXT {
+    PVAD_ENDPOINT Endpoint;                // dropped in the object's clean-up
+    PVAD_ENDPOINT PacketOwner;             // held from allocation to free of the packets
+    PMDL          PacketMdl;
+    LONGLONG      RunQpc;
+} STREAM_CONTEXT, *PSTREAM_CONTEXT;
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(STREAM_CONTEXT, VadStreamContext)
+
+// endpoint.c
+NTSTATUS VadEndpointCreate(_In_ const VAD_CREATE_IN *In, _Out_ ULONG *Number);
+VOID     VadEndpointStartRemoval(_In_ PVAD_ENDPOINT Endpoint, _In_z_ PCSTR Why);
+VOID     VadEndpointUnmapUser(_In_ PVAD_ENDPOINT Endpoint);
+VOID     VadEndpointReference(_In_ PVAD_ENDPOINT Endpoint);
+VOID     VadEndpointRelease(_In_ PVAD_ENDPOINT Endpoint);
+VOID     VadEndpointsRootGone(VOID);
+
+// circuit.c
+NTSTATUS VadCircuitCreate(_In_ WDFDEVICE Child);
+
+// control.c
+NTSTATUS VadControlCreate(_In_ WDFDRIVER Driver);
+VOID     VadControlRootGone(VOID);
+
+// timer.c
+NTSTATUS VadTimerCreate(_In_ WDFDEVICE Control);
+VOID     VadTimerStart(VOID);
+VOID     VadTimerStop(VOID);
+
+static __inline LONGLONG
+VadQpc(VOID)
+{
+    return KeQueryPerformanceCounter(NULL).QuadPart;
+}

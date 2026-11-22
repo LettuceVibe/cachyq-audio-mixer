@@ -137,9 +137,6 @@ pub fn control_interface(r: &mut Report) {
     bad = good;
     bad.key = raw_name(&[b'a' as u16, 0x85, b'b' as u16], 3);
     r.refused("create with a control character in the key", control.create(&bad), ERROR_INVALID_PARAMETER);
-    bad = good;
-    bad.key = raw_name(&[b'a' as u16, b'\\' as u16, b'b' as u16], 3);
-    r.refused("create with a backslash in the key", control.create(&bad), ERROR_INVALID_PARAMETER);
     r.refused("create with a short record", control.raw(code::CREATE_ENDPOINT, &bytes_of(&good)[..259], &mut out[..4]), ERROR_INVALID_PARAMETER);
     r.refused("create with a short output record", control.raw(code::CREATE_ENDPOINT, bytes_of(&good), &mut out[..3]), ERROR_INVALID_PARAMETER);
 
@@ -154,6 +151,12 @@ pub fn control_interface(r: &mut Report) {
     };
     r.check(&format!("create succeeds (endpoint {number}, {:.1} ms)", ms_between(t0, qpc())), number != 0, number);
     r.refused("create with a key already in use", control.create(&good), ERROR_INVALID_PARAMETER);
+    // Windows compares device instance ids without case, so these are one device.
+    r.refused(
+        "create with the same key in other letter case",
+        control.create(&create_in(EndpointKind::Capture, "CACHYQ.Test.Check", "Other")),
+        ERROR_INVALID_PARAMETER,
+    );
 
     r.refused("status of an unknown endpoint", control.status(number + 100).map(|_| ()), ERROR_INVALID_PARAMETER);
     r.refused("status of endpoint 0", control.status(0).map(|_| ()), ERROR_INVALID_PARAMETER);

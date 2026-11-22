@@ -1,0 +1,370 @@
+// The control device: the one handle an engine holds, and its six requests.
+//
+// Nothing a caller sends is trusted: every record has one size, and every
+// number, index and string in it is checked before use.
+
+#include "vad.h"
+
+// Lock held.
+static VAD_SLOT *
+VadSlot(_In_ ULONG Number)
+{
+    if (Number == 0 || Number > VAD_MAX_ENDPOINTS) {
+        return NULL;
+    }
+    if (g_Vad.Slots[Number - 1].Endpoint == NULL && !g_Vad.Slots[Number - 1].Removed) {
+        return NULL;
+    }
+    return &g_Vad.Slots[Number - 1];
+}
+
+// Exact sizes, both ways.
+static NTSTATUS
+VadBuffers(_In_ WDFREQUEST Request, _In_ size_t InLen, _In_ size_t OutLen, _In_ size_t InWant, _In_ size_t OutWant, _Out_ PVOID *In, _Out_ PVOID *Out)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+
+    *In = NULL;
+    *Out = NULL;
+    if (InLen != InWant || OutLen != OutWant) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (InWant != 0) {
+        status = WdfRequestRetrieveInputBuffer(Request, InWant, In, NULL);
+    }
+    if (NT_SUCCESS(status) && OutWant != 0) {
+        status = WdfRequestRetrieveOutputBuffer(Request, OutWant, Out, NULL);
+    }
+    return NT_SUCCESS(status) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+
+// Lock held.
+static NTSTATUS
+VadHello(_In_ const VAD_HELLO_IN *In, _Out_ VAD_HELLO_OUT *Out)
+{
+    LARGE_INTEGER frequency;
+    LONGLONG      epoch = In->EpochQpc;     // read before Out is written: one buffer
+    BOOLEAN       inUse = FALSE;
+    ULONG         i;
+
+    (VOID)KeQueryPerformanceCounter(&frequency);
+    for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
+        inUse = inUse || g_Vad.Slots[i].Endpoint != NULL;
+    }
+    // Endpoints already made carry the first epoch; a later Hello does not
+    // move it under them.
+    if (!inUse) {
+        VadTimerStop();
+        g_Vad.EpochQpc = epoch;
+        g_Vad.QpcFrequency = frequency.QuadPart;
+        g_Vad.HelloDone = TRUE;
+        VadTimerStart();
+    }
+    Out->ContractVersion = VAD_CONTRACT_VERSION;
+    Out->MaxEndpoints = VAD_MAX_ENDPOINTS;
+    Out->Format = VAD_ENDPOINT_FORMAT;
+    Out->PacketFrames = VAD_PERIOD_FRAMES;
+    Out->Copying = 0;
+    Out->Reserved = 0;
+    return STATUS_SUCCESS;
+}
+
+// Lock held. Maps the block into the process that sent the request.
+static NTSTATUS
+VadMap(_In_ WDFREQUEST Request, _In_ PVAD_ENDPOINT Endpoint, _Out_ VAD_MAP_OUT *Out)
+{
+    PEPROCESS process = IoGetRequestorProcess(WdfRequestWdmGetIrp(Request));
+    HANDLE    handle;
+    PVOID     base = NULL;
+    SIZE_T    size = VAD_BLOCK_BYTES;
+    NTSTATUS  status;
+
+    if (process == NULL) {
+        process = PsGetCurrentProcess();
+    }
+    status = ObOpenObjectByPointer(process, OBJ_KERNEL_HANDLE, NULL, PROCESS_ALL_ACCESS, *PsProcessType, KernelMode, &handle);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    status = ZwMapViewOfSection(Endpoint->Section, handle, &base, 0, VAD_BLOCK_BYTES, NULL, &size, ViewUnmap, 0, PAGE_READWRITE);
+    ZwClose(handle);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    ObReferenceObject(process);
+    Endpoint->UserProcess = process;
+    Endpoint->UserView = base;
+    Out->Address = (ULONGLONG)(ULONG_PTR)base;
+    Out->Length = VAD_BLOCK_BYTES;
+    return STATUS_SUCCESS;
+}
+
+static EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL VadEvtIoDeviceControl;
+static VOID
+VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t OutLen, _In_ size_t InLen, _In_ ULONG Code)
+{
+    WDFFILEOBJECT file = WdfRequestGetFileObject(Request);
+    NTSTATUS      status = STATUS_INVALID_DEVICE_REQUEST;
+    ULONG_PTR     information = 0;
+    PVOID         in;
+    PVOID         out;
+    VAD_SLOT     *slot;
+
+    UNREFERENCED_PARAMETER(Queue);
+    if (file == NULL || !VadFileContext(file)->IsControl) {
+        WdfRequestComplete(Request, STATUS_INVALID_DEVICE_REQUEST);
+        return;
+    }
+
+    WdfWaitLockAcquire(g_Vad.Lock, NULL);
+    switch (Code) {
+    case VAD_IOCTL_HELLO:
+        status = VadBuffers(Request, InLen, OutLen, sizeof(VAD_HELLO_IN), sizeof(VAD_HELLO_OUT), &in, &out);
+        if (NT_SUCCESS(status)) {
+            status = VadHello((const VAD_HELLO_IN *)in, (VAD_HELLO_OUT *)out);
+            information = sizeof(VAD_HELLO_OUT);
+        }
+        break;
+
+    case VAD_IOCTL_CREATE_ENDPOINT:
+        status = VadBuffers(Request, InLen, OutLen, sizeof(VAD_CREATE_IN), sizeof(VAD_CREATE_OUT), &in, &out);
+        if (NT_SUCCESS(status) && !g_Vad.HelloDone) {
+            status = STATUS_INVALID_PARAMETER;
+        }
+        if (NT_SUCCESS(status)) {
+            // Input and output share one buffer: work from a copy.
+            VAD_CREATE_IN *copy = (VAD_CREATE_IN *)ExAllocatePool2(POOL_FLAG_PAGED, sizeof(VAD_CREATE_IN), VAD_TAG);
+            if (copy == NULL) {
+                status = STATUS_INSUFFICIENT_RESOURCES;
+            } else {
+                ULONG number = 0;
+                RtlCopyMemory(copy, in, sizeof(VAD_CREATE_IN));
+                status = VadEndpointCreate(copy, &number);
+                ExFreePoolWithTag(copy, VAD_TAG);
+                if (NT_SUCCESS(status)) {
+                    ((VAD_CREATE_OUT *)out)->Endpoint = number;
+                    information = sizeof(VAD_CREATE_OUT);
+                }
+            }
+        }
+        break;
+
+    case VAD_IOCTL_MAP_ENDPOINT:
+        status = VadBuffers(Request, InLen, OutLen, sizeof(VAD_ENDPOINT_IN), sizeof(VAD_MAP_OUT), &in, &out);
+        if (NT_SUCCESS(status)) {
+            slot = VadSlot(((const VAD_ENDPOINT_IN *)in)->Endpoint);
+            if (slot == NULL || slot->Endpoint == NULL || slot->Endpoint->State != VadLive || slot->Endpoint->UserView != NULL) {
+                status = STATUS_INVALID_PARAMETER;
+            } else {
+                status = VadMap(Request, slot->Endpoint, (VAD_MAP_OUT *)out);
+                information = NT_SUCCESS(status) ? sizeof(VAD_MAP_OUT) : 0;
+            }
+        }
+        break;
+
+    case VAD_IOCTL_REMOVE_ENDPOINT:
+        status = VadBuffers(Request, InLen, OutLen, sizeof(VAD_ENDPOINT_IN), 0, &in, &out);
+        if (NT_SUCCESS(status)) {
+            slot = VadSlot(((const VAD_ENDPOINT_IN *)in)->Endpoint);
+            if (slot == NULL) {
+                status = STATUS_INVALID_PARAMETER;
+            } else if (slot->Endpoint != NULL) {
+                VadEndpointStartRemoval(slot->Endpoint, "request");
+            }
+        }
+        break;
+
+    case VAD_IOCTL_REMOVE_ALL:
+        status = VadBuffers(Request, InLen, OutLen, 0, sizeof(VAD_REMOVE_ALL_OUT), &in, &out);
+        if (NT_SUCCESS(status)) {
+            ULONG started = 0;
+            ULONG i;
+            for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
+                PVAD_ENDPOINT endpoint = g_Vad.Slots[i].Endpoint;
+                if (endpoint != NULL && endpoint->State == VadLive) {
+                    VadEndpointStartRemoval(endpoint, "remove all");
+                    started++;
+                }
+            }
+            ((VAD_REMOVE_ALL_OUT *)out)->Started = started;
+            information = sizeof(VAD_REMOVE_ALL_OUT);
+        }
+        break;
+
+    case VAD_IOCTL_STATUS:
+        status = VadBuffers(Request, InLen, OutLen, sizeof(VAD_ENDPOINT_IN), sizeof(VAD_STATUS_OUT), &in, &out);
+        if (NT_SUCCESS(status)) {
+            slot = VadSlot(((const VAD_ENDPOINT_IN *)in)->Endpoint);
+            if (slot == NULL) {
+                status = STATUS_INVALID_PARAMETER;
+            } else {
+                VAD_STATUS_OUT *reply = (VAD_STATUS_OUT *)out;
+                KIRQL           irql;
+                // The slot can turn from an endpoint into a record of one at
+                // any moment, so it is read under the table's lock.
+                KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+                if (slot->Endpoint != NULL) {
+                    VAD_ENDPOINT_CONTROL *control = slot->Endpoint->Control;
+                    reply->Running = (ULONG)control->Running;
+                    reply->Removed = 0;
+                    reply->Counters.FreeRuns = (ULONGLONG)control->FreeRuns;
+                    reply->Counters.MissedPeriods = (ULONGLONG)control->MissedPeriods;
+                    reply->Counters.StreamsOpened = (ULONGLONG)control->StreamsOpened;
+                } else {
+                    reply->Running = 0;
+                    reply->Removed = 1;
+                    reply->Counters = slot->Counters;
+                }
+                KeReleaseSpinLock(&g_Vad.TableLock, irql);
+                information = sizeof(VAD_STATUS_OUT);
+            }
+        }
+        break;
+
+    default:
+        break;
+    }
+    WdfWaitLockRelease(g_Vad.Lock);
+    WdfRequestCompleteWithInformation(Request, status, information);
+}
+
+static EVT_WDF_DEVICE_FILE_CREATE VadEvtFileCreate;
+static VOID
+VadEvtFileCreate(_In_ WDFDEVICE Device, _In_ WDFREQUEST Request, _In_ WDFFILEOBJECT FileObject)
+{
+    PUNICODE_STRING name = WdfFileObjectGetFileName(FileObject);
+
+    UNREFERENCED_PARAMETER(Device);
+    VadFileContext(FileObject)->IsControl = FALSE;
+    if (name != NULL && name->Length != 0) {
+        WdfRequestComplete(Request, STATUS_OBJECT_NAME_NOT_FOUND);
+        return;
+    }
+    // One control handle at a time, whoever asks (chapter 70 §1.3).
+    if (InterlockedCompareExchange(&g_Vad.ControlOpen, 1, 0) != 0) {
+        WdfRequestComplete(Request, STATUS_SHARING_VIOLATION);
+        return;
+    }
+    VadFileContext(FileObject)->IsControl = TRUE;
+    VadTrace("control handle opened\n");
+    WdfRequestComplete(Request, STATUS_SUCCESS);
+}
+
+// The last handle to the open is gone: a close, the process ending, a kill,
+// a crash. Everything the handle made goes now.
+static EVT_WDF_FILE_CLEANUP VadEvtFileCleanup;
+static VOID
+VadEvtFileCleanup(_In_ WDFFILEOBJECT FileObject)
+{
+    PVAD_ENDPOINT gone[VAD_MAX_ENDPOINTS];
+    ULONG         count = 0;
+    ULONG         i;
+    KIRQL         irql;
+
+    if (!VadFileContext(FileObject)->IsControl) {
+        return;
+    }
+    VadFileContext(FileObject)->IsControl = FALSE;
+
+    WdfWaitLockAcquire(g_Vad.Lock, NULL);
+    VadTimerStop();
+    for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
+        if (g_Vad.Slots[i].Endpoint != NULL) {
+            VadEndpointStartRemoval(g_Vad.Slots[i].Endpoint, "handle clean-up");
+        }
+    }
+    // The numbers end with the handle; the endpoints end when Windows has
+    // finished removing them.
+    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
+        if (g_Vad.Slots[i].Endpoint != NULL) {
+            g_Vad.Slots[i].Endpoint->Slot = VAD_NO_SLOT;
+            gone[count++] = g_Vad.Slots[i].Endpoint;
+        }
+        RtlZeroMemory(&g_Vad.Slots[i], sizeof(VAD_SLOT));
+    }
+    g_Vad.FreeOrder = 0;
+    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    g_Vad.HelloDone = FALSE;
+    WdfWaitLockRelease(g_Vad.Lock);
+
+    for (i = 0; i < count; i++) {
+        VadEndpointRelease(gone[i]);
+    }
+    VadTrace("control handle cleaned up, %lu endpoints removed\n", count);
+    InterlockedExchange(&g_Vad.ControlOpen, 0);
+}
+
+NTSTATUS
+VadControlCreate(_In_ WDFDRIVER Driver)
+{
+    DECLARE_CONST_UNICODE_STRING(deviceName, VAD_CONTROL_NT_NAME);
+    DECLARE_CONST_UNICODE_STRING(linkName, VAD_CONTROL_DOS_NAME);
+    // System and administrators: everything. Interactive users: read and
+    // write, which is all that opening the handle and sending requests needs.
+    DECLARE_CONST_UNICODE_STRING(sddl, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)");
+    PWDFDEVICE_INIT       init;
+    WDF_FILEOBJECT_CONFIG fileConfig;
+    WDF_OBJECT_ATTRIBUTES attributes;
+    WDF_IO_QUEUE_CONFIG   queueConfig;
+    WDFDEVICE             control;
+    WDFQUEUE              queue;
+    NTSTATUS              status;
+
+    init = WdfControlDeviceInitAllocate(Driver, &sddl);
+    if (init == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    WdfDeviceInitSetCharacteristics(init, FILE_DEVICE_SECURE_OPEN, TRUE);
+    status = WdfDeviceInitAssignName(init, &deviceName);
+    if (!NT_SUCCESS(status)) {
+        WdfDeviceInitFree(init);
+        return status;
+    }
+    WDF_FILEOBJECT_CONFIG_INIT(&fileConfig, VadEvtFileCreate, WDF_NO_EVENT_CALLBACK, VadEvtFileCleanup);
+    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, FILE_CONTEXT);
+    WdfDeviceInitSetFileObjectConfig(init, &fileConfig, &attributes);
+
+    status = WdfDeviceCreate(&init, WDF_NO_OBJECT_ATTRIBUTES, &control);
+    if (!NT_SUCCESS(status)) {
+        WdfDeviceInitFree(init);
+        return status;
+    }
+    status = WdfDeviceCreateSymbolicLink(control, &linkName);
+    if (NT_SUCCESS(status)) {
+        // One request at a time; none of them waits for anything.
+        WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchSequential);
+        queueConfig.EvtIoDeviceControl = VadEvtIoDeviceControl;
+        queueConfig.PowerManaged = WdfFalse;
+        status = WdfIoQueueCreate(control, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, &queue);
+    }
+    if (NT_SUCCESS(status)) {
+        status = VadTimerCreate(control);
+    }
+    if (!NT_SUCCESS(status)) {
+        g_Vad.Timer = NULL;
+        WdfObjectDelete(control);
+        return status;
+    }
+    g_Vad.Control = control;
+    WdfControlFinishInitializing(control);
+    return STATUS_SUCCESS;
+}
+
+// The root device object is being deleted, so the control device must go
+// too or the driver could never unload.
+VOID
+VadControlRootGone(VOID)
+{
+    WDFDEVICE control;
+
+    WdfWaitLockAcquire(g_Vad.Lock, NULL);
+    VadTimerStop();
+    control = g_Vad.Control;
+    g_Vad.Control = NULL;
+    g_Vad.Timer = NULL;
+    WdfWaitLockRelease(g_Vad.Lock);
+    if (control != NULL) {
+        WdfObjectDelete(control);
+    }
+}
