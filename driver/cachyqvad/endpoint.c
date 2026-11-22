@@ -254,7 +254,10 @@ VadEndpointCreateChild(_In_ PVAD_ENDPOINT Endpoint)
     WDF_DEVICE_PNP_CAPABILITIES_INIT(&capabilities);
     capabilities.Removable = WdfTrue;
     capabilities.SurpriseRemovalOK = WdfTrue;
-    capabilities.UniqueID = WdfFalse;
+    // The instance id is unique on the whole machine, not only under this
+    // parent: the device path, and with it the Windows endpoint id, then
+    // stays the same when the root device node is ever made anew.
+    capabilities.UniqueID = WdfTrue;
     WdfDeviceSetPnpCapabilities(child, &capabilities);
 
     ACX_DEVICE_CONFIG_INIT(&acxConfig);

@@ -2,9 +2,13 @@
 //! `cachyqvad.sys` through its control device, so it exists on Windows only.
 
 #[cfg(windows)]
+pub mod audio;
+#[cfg(windows)]
 pub mod checks;
 #[cfg(windows)]
 pub mod control;
+#[cfg(windows)]
+pub mod engine;
 
 /// The guard of chapter 70 §2.9: a run that would create real endpoints
 /// stops here unless the test machine says so.

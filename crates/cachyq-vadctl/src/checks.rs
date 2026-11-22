@@ -188,11 +188,14 @@ pub fn control_interface(r: &mut Report) {
     // Removal.
     r.refused("remove of an unknown endpoint", control.remove(number + 100), ERROR_INVALID_PARAMETER);
     r.refused("remove with a short record", control.raw(code::REMOVE_ENDPOINT, &[0u8; 3], &mut []), ERROR_INVALID_PARAMETER);
+    // The 1 s limit is for an endpoint Windows has finished starting; one
+    // removed while it is still starting is measured further down.
+    std::thread::sleep(Duration::from_secs(2));
     let removed = control.remove(number);
     r.check("remove succeeds", removed.is_ok(), removed);
     r.refused("map of an endpoint being removed", control.map(number).map(|_| ()), ERROR_INVALID_PARAMETER);
     let took = wait_removed(&control, number, Duration::from_secs(1));
-    r.check(&format!("the removal completes within 1 s ({took:?})"), took.is_some(), took);
+    r.check(&format!("the removal of a settled endpoint completes within 1 s ({took:?})"), took.is_some(), took);
     let again = control.remove(number);
     r.check("remove of an endpoint already removed changes nothing", again.is_ok() || again == Err(ERROR_INVALID_PARAMETER), again);
 
@@ -201,6 +204,7 @@ pub fn control_interface(r: &mut Report) {
     r.check("the same key can be created again once it is gone", second.is_ok(), second);
     let capture = create_when_free(&control, &create_in(EndpointKind::Capture, "cachyq.test.check2", "Check two"), Duration::from_secs(3));
     r.check("a capture endpoint can be created", capture.is_ok(), capture);
+    std::thread::sleep(Duration::from_secs(2));
     let started = control.remove_all();
     r.check("remove all starts two removals", started == Ok(2), started);
     let started = control.remove_all();
@@ -208,6 +212,13 @@ pub fn control_interface(r: &mut Report) {
     for n in [second, capture].into_iter().flatten() {
         let took = wait_removed(&control, n, Duration::from_secs(1));
         r.check(&format!("endpoint {n} is gone within 1 s of remove all ({took:?})"), took.is_some(), took);
+    }
+    // Removed at once, while Windows is still starting the device: it must
+    // still go, only later.
+    if let Ok(n) = create_when_free(&control, &good, Duration::from_secs(3)) {
+        let removed = control.remove(n);
+        let took = wait_removed(&control, n, Duration::from_secs(10));
+        r.check(&format!("an endpoint removed right after its creation is gone within 10 s ({took:?})"), removed.is_ok() && took.is_some(), took);
     }
     r.refused("an endpoint request with a wrong-sized record", control.raw(code::MAP_ENDPOINT, bytes_of(&EndpointIn { endpoint: 1 }), &mut out[..15]), ERROR_INVALID_PARAMETER);
 }
