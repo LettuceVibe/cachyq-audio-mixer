@@ -9,6 +9,8 @@ pub mod checks;
 pub mod control;
 #[cfg(windows)]
 pub mod engine;
+#[cfg(windows)]
+pub mod ks;
 
 /// The guard of chapter 70 §2.9: a run that would create real endpoints
 /// stops here unless the test machine says so.

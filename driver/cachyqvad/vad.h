@@ -55,10 +55,13 @@ typedef struct _VAD_ENDPOINT {
     // to tear down, mapped and locked here for the driver and the stream.
     HANDLE                Section;         // kernel handle
     PVOID                 SectionObject;
-    PVOID                 View;            // system-space view, VAD_BLOCK_BYTES
+    PVOID                 View;            // system-space view, VAD_BLOCK_BYTES; pageable address
     PMDL                  Mdl;             // locks the view's pages
-    VAD_ENDPOINT_CONTROL *Control;         // = View
-    PUCHAR                Buffer;          // = View + VAD_BLOCK_BUFFER_OFFSET
+    // The driver's own, non-paged mapping of the locked pages. The timer
+    // works at dispatch level, where the view's address must not be touched:
+    // locking pins the pages, not the address they were locked through.
+    VAD_ENDPOINT_CONTROL *Control;         // start of the mapping
+    PUCHAR                Buffer;          // the mapping + VAD_BLOCK_BUFFER_OFFSET
 
     // The owner's view. Lock (the wait lock).
     PVOID     UserView;
@@ -66,9 +69,12 @@ typedef struct _VAD_ENDPOINT {
 
     WDFDEVICE Child;                       // NULL once removal started or done; TableLock
     LONG      State;                       // VAD_STATE; written under TableLock
+    BOOLEAN   RemoveWanted;                // removal asked for; retried until it starts. Lock
+    PVOID     RunStream;                   // the stream that set Control->Running, or NULL
 
     // What the boundary timer remembers. TableLock.
     ULONGLONG LastEngineFrames;
+    ULONGLONG LastBoundary;                // the boundary last judged
     ULONG     StalledPeriods;
     BOOLEAN   FreeRunning;
 } VAD_ENDPOINT, *PVAD_ENDPOINT;
@@ -98,6 +104,10 @@ typedef struct _VAD_GLOBALS {
     VAD_SLOT    Slots[VAD_MAX_ENDPOINTS];
     ULONGLONG   FreeOrder;
     LIST_ENTRY  Endpoints;
+    // What Windows asked a stream for that the driver refused; for tracing.
+    LONG        RefusedStreams;
+    ULONG       LastRefusedCount;
+    ULONG       LastRefusedBytes;
 } VAD_GLOBALS;
 
 extern VAD_GLOBALS g_Vad;
@@ -114,8 +124,10 @@ typedef struct _CHILD_CONTEXT {
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(CHILD_CONTEXT, VadChildContext)
 
 typedef struct _STREAM_CONTEXT {
-    PVAD_ENDPOINT Endpoint;                // dropped in the object's clean-up
-    PVAD_ENDPOINT PacketOwner;             // held from allocation to free of the packets
+    // The endpoint, referenced from the allocation of the stream's packets
+    // to their release. Both callbacks run at passive level, which the last
+    // release needs; the stream object's own clean-up need not.
+    PVAD_ENDPOINT PacketOwner;
     PMDL          PacketMdl;
     // The position is the counter since RunQpc while the stream runs, and
     // stands still at PausedFrames while it does not.
@@ -132,6 +144,7 @@ VOID     VadEndpointUnmapUser(_In_ PVAD_ENDPOINT Endpoint);
 VOID     VadEndpointReference(_In_ PVAD_ENDPOINT Endpoint);
 VOID     VadEndpointRelease(_In_ PVAD_ENDPOINT Endpoint);
 VOID     VadEndpointsRootGone(VOID);
+VOID     VadEndpointsRetryRemovals(VOID);
 
 // circuit.c
 NTSTATUS VadCircuitCreate(_In_ WDFDEVICE Child);

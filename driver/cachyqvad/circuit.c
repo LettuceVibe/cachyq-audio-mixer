@@ -32,7 +32,9 @@ static NTSTATUS
 VadEvtAllocateRtPackets(_In_ ACXSTREAM Stream, _In_ ULONG PacketCount, _In_ ULONG PacketSize, _Out_ PACX_RTPACKET *Packets)
 {
     PSTREAM_CONTEXT stream = VadStreamContext(Stream);
-    PVAD_ENDPOINT   endpoint = stream->Endpoint;
+    // The stream is a child of the endpoint's device, which is therefore
+    // still there, and its context names the endpoint until its clean-up.
+    PVAD_ENDPOINT   endpoint = VadChildContext(AcxCircuitGetWdfDevice(AcxStreamGetCircuit(Stream)))->Endpoint;
     PACX_RTPACKET   packet;
     PMDL            mdl;
 
@@ -42,19 +44,23 @@ VadEvtAllocateRtPackets(_In_ ACXSTREAM Stream, _In_ ULONG PacketCount, _In_ ULON
     // asks every shared-mode stream for.
     if (endpoint == NULL || stream->PacketOwner != NULL || PacketCount != 1 || PacketSize != VAD_BUFFER_BYTES) {
         VadTrace("a stream asked for %lu packets of %lu bytes: refused\n", PacketCount, PacketSize);
+        InterlockedIncrement(&g_Vad.RefusedStreams);
+        g_Vad.LastRefusedCount = PacketCount;
+        g_Vad.LastRefusedBytes = PacketSize;
         return STATUS_NOT_SUPPORTED;
     }
     packet = (PACX_RTPACKET)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(ACX_RTPACKET), VAD_TAG);
     if (packet == NULL) {
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    mdl = IoAllocateMdl(endpoint->Buffer, VAD_BUFFER_BYTES, FALSE, FALSE, NULL);
+    // The block's pages are already locked; this describes the buffer's part
+    // of them, by the address the block's own descriptor was built from.
+    mdl = IoAllocateMdl((PUCHAR)endpoint->View + VAD_BLOCK_BUFFER_OFFSET, VAD_BUFFER_BYTES, FALSE, FALSE, NULL);
     if (mdl == NULL) {
         ExFreePoolWithTag(packet, VAD_TAG);
         return STATUS_INSUFFICIENT_RESOURCES;
     }
-    // The block's pages are already locked; this describes the buffer's part.
-    IoBuildPartialMdl(endpoint->Mdl, mdl, endpoint->Buffer, VAD_BUFFER_BYTES);
+    IoBuildPartialMdl(endpoint->Mdl, mdl, (PUCHAR)endpoint->View + VAD_BLOCK_BUFFER_OFFSET, VAD_BUFFER_BYTES);
     RtlZeroMemory(endpoint->Buffer, VAD_BUFFER_BYTES);
 
     ACX_RTPACKET_INIT(packet);
@@ -164,11 +170,16 @@ VadEvtStreamPrepare(_In_ ACXSTREAM Stream)
     return STATUS_SUCCESS;
 }
 
+// A stream that is stopped starts again from the beginning: only a pause
+// keeps its position.
 static EVT_ACX_STREAM_RELEASE_HARDWARE VadEvtStreamRelease;
 static NTSTATUS
 VadEvtStreamRelease(_In_ ACXSTREAM Stream)
 {
-    UNREFERENCED_PARAMETER(Stream);
+    PSTREAM_CONTEXT stream = VadStreamContext(Stream);
+
+    InterlockedExchange(&stream->Running, 0);
+    stream->PausedFrames = 0;
     return STATUS_SUCCESS;
 }
 
@@ -201,6 +212,7 @@ VadEvtStreamRun(_In_ ACXSTREAM Stream)
     InterlockedExchange64(&control->StreamRunQpc, stream->RunQpc);
     InterlockedExchange((volatile LONG *)&control->BufferFrames, VAD_BUFFER_FRAMES);
     InterlockedIncrement(&control->RunGeneration);
+    InterlockedExchangePointer(&endpoint->RunStream, stream);
     InterlockedExchange(&control->Running, 1);
     return STATUS_SUCCESS;
 }
@@ -216,25 +228,25 @@ VadEvtStreamPause(_In_ ACXSTREAM Stream)
         stream->PausedFrames = VadStreamFrames(stream, NULL);
         InterlockedExchange(&stream->Running, 0);
     }
-    if (endpoint != NULL) {
+    // Only the stream that set the endpoint running takes it back.
+    if (endpoint != NULL && InterlockedCompareExchangePointer(&endpoint->RunStream, NULL, stream) == stream) {
         InterlockedExchange(&endpoint->Control->Running, 0);
     }
     return STATUS_SUCCESS;
 }
 
+// May run above passive level, so it only touches what is non-paged and
+// frees nothing: the endpoint's reference goes with the stream's packets.
 static EVT_WDF_OBJECT_CONTEXT_CLEANUP VadEvtStreamCleanup;
 static VOID
 VadEvtStreamCleanup(_In_ WDFOBJECT Object)
 {
     PSTREAM_CONTEXT stream = VadStreamContext(Object);
+    PVAD_ENDPOINT   endpoint = stream->PacketOwner;
 
-    if (stream->PacketOwner != NULL) {
-        // A stream torn down without a pause must not stay "running".
-        InterlockedExchange(&stream->PacketOwner->Control->Running, 0);
-    }
-    if (stream->Endpoint != NULL) {
-        VadEndpointRelease(stream->Endpoint);
-        stream->Endpoint = NULL;
+    // A stream torn down without a pause must not leave the endpoint "running".
+    if (endpoint != NULL && InterlockedCompareExchangePointer(&endpoint->RunStream, NULL, stream) == stream) {
+        InterlockedExchange(&endpoint->Control->Running, 0);
     }
 }
 
@@ -261,7 +273,6 @@ VadEvtCreateStream(
     ACX_RT_STREAM_CALLBACKS rtCallbacks;
     WDF_OBJECT_ATTRIBUTES   attributes;
     ACXSTREAM               stream;
-    PSTREAM_CONTEXT         context;
     NTSTATUS                status;
 
     UNREFERENCED_PARAMETER(Pin);
@@ -307,9 +318,6 @@ VadEvtCreateStream(
     if (!NT_SUCCESS(status)) {
         return status;
     }
-    context = VadStreamContext(stream);
-    VadEndpointReference(endpoint);
-    context->Endpoint = endpoint;
     InterlockedIncrement64(&endpoint->Control->StreamsOpened);
     return STATUS_SUCCESS;
 }
@@ -471,6 +479,7 @@ VadCircuitCreate(_In_ WDFDEVICE Child)
     }
     status = AcxPinCreate(circuit, &attributes, &pinConfig, &pins[0]);
     if (!NT_SUCCESS(status)) {
+        WdfObjectDelete(circuit);
         return status;
     }
     ACX_PIN_CONFIG_INIT(&pinConfig);
@@ -482,13 +491,17 @@ VadCircuitCreate(_In_ WDFDEVICE Child)
     }
     status = AcxPinCreate(circuit, &attributes, &pinConfig, &pins[1]);
     if (!NT_SUCCESS(status)) {
+        WdfObjectDelete(circuit);
         return status;
     }
     status = VadAddFormat(Child, circuit, render ? pins[0] : pins[1]);
     if (NT_SUCCESS(status)) status = AcxCircuitAddPins(circuit, pins, 2);
     if (NT_SUCCESS(status)) status = AcxDeviceAddCircuit(Child, circuit);
     if (!NT_SUCCESS(status)) {
+        // Not left behind: Windows may prepare this device again, and a
+        // second circuit of the same name must find none.
         VadTrace("%ws: no circuit, %08lx\n", endpoint->Key, status);
+        WdfObjectDelete(circuit);
         return status;
     }
     child->Circuit = circuit;

@@ -16,6 +16,8 @@ VadEvtRootPrepareHardware(_In_ WDFDEVICE Device, _In_ WDFCMRESLIST Raw, _In_ WDF
     KeAcquireSpinLock(&g_Vad.TableLock, &irql);
     g_Vad.Root = Device;
     KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    // Whatever was to be removed while the root was stopped goes now.
+    VadEndpointsRetryRemovals();
     WdfWaitLockRelease(g_Vad.Lock);
     return STATUS_SUCCESS;
 }

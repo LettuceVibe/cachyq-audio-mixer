@@ -21,6 +21,7 @@ mod windows_main {
     const USAGE: &str = "usage: cachyq-vadctl <step>...   steps run in order, in one process:
   check                 the control-interface checks of WIN-03
   check-limit           32 endpoints are accepted, the 33rd is refused
+  check-hello-race      a Hello in flight while the handle closes leaves nothing behind
   open | close          open or close the control handle (kept until exit)
   hello                 send Hello with the epoch 100 ms from now
   create r|c KEY NAME   create an endpoint, print its number
@@ -33,6 +34,9 @@ mod windows_main {
   wait-active NAME MS   wait until an endpoint whose id is NAME or whose name contains it is active
   wait-inactive NAME MS wait until none is
   volume NAME           the endpoint's own volume and mute switch
+  pin-names             ask every filter of the driver for its pin names, also into bad buffers
+  play3 NAME MS         play with the smallest shared period the endpoint offers
+  playx NAME MS         try to open it in exclusive mode
   play NAME MS          play a 1 kHz sine at 0.5 into it, shared mode
   rec NAME MS           record from it and measure what arrives
   wait MS               sleep
@@ -65,6 +69,7 @@ mod windows_main {
             match args[i].as_str() {
                 "check" => checks::control_interface(&mut report),
                 "check-limit" => checks::endpoint_limit(&mut report),
+                "check-hello-race" => checks::hello_against_close(&mut report),
                 "open" => match Control::open() {
                     Ok(c) => {
                         println!("opened {}", contract::CONTROL_DEVICE_PATH);
@@ -96,6 +101,31 @@ mod windows_main {
                         cachyq_vadctl::audio::wait_inactive(&rest[0], limit)
                     };
                     report.check(&format!("{} {} within {} ms ({took:?})", args[i], rest[0], rest[1]), took.is_some(), took);
+                    used = 2;
+                }
+                // The review's probe: can the pin-name answer be made to write where it must not?
+                "pin-names" => {
+                    let probes = cachyq_vadctl::ks::probe_pin_names();
+                    report.check("the driver's audio filters are found", !probes.is_empty(), probes.len());
+                    for p in probes {
+                        println!("pin {} of {}: name {:?}", p.pin, p.filter, p.name);
+                        report.check(&format!("pin {}: an answer buffer with no access is refused, not written", p.pin), p.into_no_access.is_err(), p.into_no_access);
+                        report.check(&format!("pin {}: a read-only answer buffer is refused, not written", p.pin), p.into_read_only.is_err(), p.into_read_only);
+                    }
+                }
+                "play3" | "playx" if rest.len() >= 2 => {
+                    let run = Duration::from_millis(number(&rest[1]) as u64);
+                    match cachyq_vadctl::audio::find_active(&rest[0]) {
+                        Ok(Some((info, device))) => {
+                            if args[i] == "play3" {
+                                println!("{}: shared periods (default, fundamental, least, most) {:?}", info.name, cachyq_vadctl::audio::shared_periods(&device));
+                                println!("play3 {}: {:x?}", info.name, cachyq_vadctl::audio::play_small_period(&device, run, 0.5));
+                            } else {
+                                println!("playx {}: exclusive open {:?}", info.name, cachyq_vadctl::audio::try_exclusive(&device));
+                            }
+                        }
+                        other => println!("{}: no active endpoint like {} ({other:?})", args[i], rest[0]),
+                    }
                     used = 2;
                 }
                 "play" | "rec" if rest.len() >= 2 => {

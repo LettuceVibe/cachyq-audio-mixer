@@ -78,16 +78,25 @@ VadHello(_In_ const VAD_HELLO_IN *In, _Out_ VAD_HELLO_OUT *Out)
 {
     LARGE_INTEGER frequency;
     LONGLONG      epoch = In->EpochQpc;     // read before Out is written: one buffer
+    LONGLONG      now;
     PVAD_ENDPOINT held[VAD_MAX_ENDPOINTS];
     ULONG         count = VadCollect(held);
     BOOLEAN       inUse = (count != 0);
 
-    (VOID)KeQueryPerformanceCounter(&frequency);
+    now = KeQueryPerformanceCounter(&frequency).QuadPart;
     while (count != 0) {
         VadEndpointRelease(held[--count]);
     }
-    // Endpoints already made carry the first epoch; a later Hello does not
-    // move it under them.
+    // An engine's epoch is a moment near now. One more than an hour away is
+    // a malformed record, and would make the timer's arithmetic overflow.
+    if (epoch > now + 3600 * frequency.QuadPart || epoch < now - 3600 * frequency.QuadPart) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // Endpoints already made carry the first epoch, and it cannot be moved
+    // under them: a Hello that asks for another one is refused, not ignored.
+    if (inUse && epoch != g_Vad.EpochQpc) {
+        return STATUS_INVALID_PARAMETER;
+    }
     if (!inUse) {
         VadTimerStop();
         g_Vad.EpochQpc = epoch;
@@ -147,18 +156,25 @@ VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t 
     VAD_NUMBER    what;
 
     UNREFERENCED_PARAMETER(Queue);
-    if (file == NULL || !VadFileContext(file)->IsControl) {
+    if (file == NULL) {
         WdfRequestComplete(Request, STATUS_INVALID_DEVICE_REQUEST);
         return;
     }
 
     WdfWaitLockAcquire(g_Vad.Lock, NULL);
+    // Judged under the lock: the handle's clean-up ends the open under it,
+    // and a request that waited behind the clean-up must find it ended.
+    if (!VadFileContext(file)->IsControl) {
+        WdfWaitLockRelease(g_Vad.Lock);
+        WdfRequestComplete(Request, STATUS_INVALID_DEVICE_REQUEST);
+        return;
+    }
     switch (Code) {
     case VAD_IOCTL_HELLO:
         status = VadBuffers(Request, InLen, OutLen, sizeof(VAD_HELLO_IN), sizeof(VAD_HELLO_OUT), &in, &out);
         if (NT_SUCCESS(status)) {
             status = VadHello((const VAD_HELLO_IN *)in, (VAD_HELLO_OUT *)out);
-            information = sizeof(VAD_HELLO_OUT);
+            information = NT_SUCCESS(status) ? sizeof(VAD_HELLO_OUT) : 0;
         }
         break;
 
@@ -175,6 +191,9 @@ VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t 
             } else {
                 ULONG number = 0;
                 RtlCopyMemory(copy, in, sizeof(VAD_CREATE_IN));
+                // A key whose removal could not be started earlier gets
+                // another try before it is found "busy".
+                VadEndpointsRetryRemovals();
                 status = VadEndpointCreate(copy, &number);
                 ExFreePoolWithTag(copy, VAD_TAG);
                 if (NT_SUCCESS(status)) {
@@ -189,7 +208,7 @@ VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t 
         status = VadBuffers(Request, InLen, OutLen, sizeof(VAD_ENDPOINT_IN), sizeof(VAD_MAP_OUT), &in, &out);
         if (NT_SUCCESS(status)) {
             what = VadLookUp(((const VAD_ENDPOINT_IN *)in)->Endpoint, &endpoint);
-            if (what != VadNumberEndpoint || endpoint->State != VadLive || endpoint->UserView != NULL) {
+            if (what != VadNumberEndpoint || endpoint->State != VadLive || endpoint->RemoveWanted || endpoint->UserView != NULL) {
                 status = STATUS_INVALID_PARAMETER;
             } else {
                 status = VadMap(Request, endpoint, (VAD_MAP_OUT *)out);
@@ -222,12 +241,13 @@ VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t 
             ULONG         started = 0;
             while (count != 0) {
                 endpoint = held[--count];
-                if (endpoint->State == VadLive) {
+                if (endpoint->State == VadLive && !endpoint->RemoveWanted) {
                     VadEndpointStartRemoval(endpoint, "remove all");
                     started++;
                 }
                 VadEndpointRelease(endpoint);
             }
+            VadEndpointsRetryRemovals();
             ((VAD_REMOVE_ALL_OUT *)out)->Started = started;
             information = sizeof(VAD_REMOVE_ALL_OUT);
         }
@@ -297,7 +317,10 @@ VadEvtFileCreate(_In_ WDFDEVICE Device, _In_ WDFREQUEST Request, _In_ WDFFILEOBJ
         WdfRequestComplete(Request, STATUS_SHARING_VIOLATION);
         return;
     }
+    WdfWaitLockAcquire(g_Vad.Lock, NULL);
     VadFileContext(FileObject)->IsControl = TRUE;
+    VadEndpointsRetryRemovals();
+    WdfWaitLockRelease(g_Vad.Lock);
     VadTrace("control handle opened\n");
     WdfRequestComplete(Request, STATUS_SUCCESS);
 }
@@ -315,12 +338,12 @@ VadEvtFileCleanup(_In_ WDFFILEOBJECT FileObject)
     ULONG         i;
     KIRQL         irql;
 
+    WdfWaitLockAcquire(g_Vad.Lock, NULL);
     if (!VadFileContext(FileObject)->IsControl) {
+        WdfWaitLockRelease(g_Vad.Lock);
         return;
     }
     VadFileContext(FileObject)->IsControl = FALSE;
-
-    WdfWaitLockAcquire(g_Vad.Lock, NULL);
     VadTimerStop();
     heldCount = VadCollect(held);
     for (i = 0; i < heldCount; i++) {
@@ -340,6 +363,7 @@ VadEvtFileCleanup(_In_ WDFFILEOBJECT FileObject)
     g_Vad.FreeOrder = 0;
     KeReleaseSpinLock(&g_Vad.TableLock, irql);
     g_Vad.HelloDone = FALSE;
+    VadEndpointsRetryRemovals();
     WdfWaitLockRelease(g_Vad.Lock);
 
     for (i = 0; i < count; i++) {
@@ -379,7 +403,11 @@ VadControlCreate(_In_ WDFDRIVER Driver)
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attributes, FILE_CONTEXT);
     WdfDeviceInitSetFileObjectConfig(init, &fileConfig, &attributes);
 
-    status = WdfDeviceCreate(&init, WDF_NO_OBJECT_ATTRIBUTES, &control);
+    // Requests take a wait lock and call routines that need passive level,
+    // so the framework is told to deliver every callback there.
+    WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
+    attributes.ExecutionLevel = WdfExecutionLevelPassive;
+    status = WdfDeviceCreate(&init, &attributes, &control);
     if (!NT_SUCCESS(status)) {
         WdfDeviceInitFree(init);
         return status;

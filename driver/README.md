@@ -117,6 +117,52 @@ Also seen:
   after the 32-endpoint test a new endpoint needed more than 10 s. The real
   PC has to show these times with memory integrity on.
 
+## After the independent review (W7)
+
+The review is `driver/REVIEW-W7.md` on branch `w7-review`: 16 findings and
+four points it could not judge by reading. What was done about each, and
+what the runs it named showed (test VM, Driver Verifier on, a user logged on):
+
+| # | Finding | Now |
+|---|---|---|
+| 1 | The timer used the section view's pageable address at dispatch level | **Fixed.** The driver works on the block through the non-paged system mapping of the locked pages; the view's address is only what the descriptors are built from. The run the review names (emptying the system working set) was not done: it needs a Sysinternals tool that is not in the VM |
+| 2 | Any interactive user can open the control device | Not changed: it is what chapter 70 §1.3 says. The owner's decision |
+| 3 | A removal that fails to start was never tried again | **Fixed.** The endpoint keeps its child and a "removal wanted" mark, and is tried again at every open, clean-up, Create and Remove all, and when the root device starts. A stopped root no longer makes the driver forget its children |
+| 4 | Clean-up follows the last handle, not the process | Not changed in the driver. A rule for the engine: open the handle non-inheritable and never duplicate it |
+| 5 | A stream's position carried on across a stop | **Fixed:** a stop (release-hardware) resets the position; only a pause keeps it. Run: a tone, 75 s with no client, a tone again, read back at 0.5 with no missed period. Windows closed the idle stream and opened a new one |
+| 6 | Only one stream shape is accepted while a 3 ms period is advertised | Run: the endpoint offers shared periods of 480 frames only (default, fundamental, least and most), and a client asking for the least gets a working stream. **An exclusive-mode open is refused ("not supported"), and the attempt ends the shared streams running on that endpoint: a player beside it got "device invalidated".** Not fixed; see below |
+| 7 | Wide-string traces in the timer | **Fixed:** the timer traces the endpoint's number |
+| 8 | A process reference leaked when the root went while a block was mapped | **Fixed:** the last release drops it. The owner's view is left to its process, which may still be using it |
+| 9 | A far epoch made the timer spin | **Fixed:** Hello refuses an epoch more than an hour from now, and the timer's wait is computed without the overflow |
+| 10 | A Hello racing the handle's clean-up left the driver greeted | **Fixed:** the open is judged and ended under the lock. Run: 300 tries, Create on the next handle refused every time |
+| 11 | Two callbacks assumed passive level | **Fixed:** the control device asks for passive-level callbacks; a stream's clean-up callback frees nothing any more (the endpoint's reference goes with the stream's packets, at passive level) |
+| 12 | A stall was counted per tick | **Fixed:** one judgement per boundary number |
+| 13 | The running flag belonged to no stream | **Fixed:** only the stream that set it clears it |
+| 14 | The owner's view is unmapped by address alone | Not changed: it can only harm the process that does it |
+| 15 | Reinstalling the root while an old handle is open fails | Not changed: the installer asks the app to quit first |
+| 16 | A second Hello silently kept the first epoch; a half-made circuit was left behind | **Fixed:** such a Hello is refused unless its epoch is the same; the circuit is deleted. The timer still runs from Hello to close, as chapter 70 §1.6 says |
+
+Could not judge by reading:
+
+1. **The pin-name request's buffer: safe.** Sent from user mode with an
+   answer buffer that has no access and with one that is read-only, on both
+   pins of a render and a capture filter, under Driver Verifier: refused each
+   time, no bug check. The bridge pin answers "CachyQ" into a good buffer.
+2. A removed child's device node: 300 more remove-and-add cycles, clean.
+3. **Sleep and hibernation: not run.** For the real PC.
+4. A child that fails after it was reported to Plug and Play: not run.
+
+After the fixes: `check` and `check-limit` 61 of 61 twice, the four guarded
+tests twice, 300 cycles, the root removed while two blocks were mapped and
+installed again, the kill test (not active after 148 to 164 ms); the driver's
+pool use 0 afterwards, no bug check, no verifier stop.
+
+**Open after the review:** exclusive mode. A program that tries it on a
+CachyQ endpoint fails, and knocks the other programs' streams on that
+endpoint off (they have to reopen). Either the endpoints have to tell Windows
+that they do not allow exclusive mode, or the driver has to serve the stream
+Windows asks for then, which the frozen contract does not describe.
+
 ## Not shown yet
 
 - The 24-hour soak (WIN-10) and every row that needs the engine: the full

@@ -36,8 +36,15 @@ VadWatchEndpoint(_In_ PVAD_ENDPOINT Endpoint, _In_ LONGLONG Now, _In_ ULONGLONG 
         Endpoint->StalledPeriods = 0;
         Endpoint->FreeRunning = FALSE;
         Endpoint->LastEngineFrames = control->EngineFrames;
+        Endpoint->LastBoundary = Boundary;
         return;
     }
+    // One judgement per period: a tick that comes a hair before its boundary
+    // works out the same number as the tick before it.
+    if (Boundary == Endpoint->LastBoundary) {
+        return;
+    }
+    Endpoint->LastBoundary = Boundary;
 
     engine = control->EngineFrames;
     if (engine != Endpoint->LastEngineFrames) {
@@ -45,7 +52,8 @@ VadWatchEndpoint(_In_ PVAD_ENDPOINT Endpoint, _In_ LONGLONG Now, _In_ ULONGLONG 
         Endpoint->StalledPeriods = 0;
         if (Endpoint->FreeRunning) {
             Endpoint->FreeRunning = FALSE;
-            VadTrace("%ws: the engine moves again\n", Endpoint->Key);
+            // No wide strings here: this runs at dispatch level.
+            VadTrace("endpoint %lu: the engine moves again\n", Endpoint->Slot + 1);
         }
     } else if (Endpoint->StalledPeriods < MAXULONG) {
         Endpoint->StalledPeriods++;
@@ -56,7 +64,7 @@ VadWatchEndpoint(_In_ PVAD_ENDPOINT Endpoint, _In_ LONGLONG Now, _In_ ULONGLONG 
     } else if (Endpoint->StalledPeriods >= VAD_FREE_RUN_PERIODS) {
         Endpoint->FreeRunning = TRUE;
         InterlockedIncrement64(&control->FreeRuns);
-        VadTrace("%ws: free-running, the engine stands at frame %llu\n", Endpoint->Key, engine);
+        VadTrace("endpoint %lu: free-running, the engine stands at frame %llu\n", Endpoint->Slot + 1, engine);
         silent = TRUE;
     } else if (engine < due) {
         // Block (Boundary - 1) is not finished: the engine is more than a
@@ -88,6 +96,10 @@ VadEvtTimer(_In_ WDFTIMER Timer)
         KeReleaseSpinLockFromDpcLevel(&g_Vad.TableLock);
         return;
     }
+    if (g_Vad.QpcFrequency <= 0) {
+        KeReleaseSpinLockFromDpcLevel(&g_Vad.TableLock);
+        return;
+    }
     if (now >= g_Vad.EpochQpc) {
         boundary = VadStreamPosition(now - g_Vad.EpochQpc, g_Vad.QpcFrequency) / VAD_PERIOD_FRAMES;
         for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
@@ -101,12 +113,16 @@ VadEvtTimer(_In_ WDFTIMER Timer)
         next = g_Vad.EpochQpc;
     }
 
-    // Aim at the next boundary itself, so lateness never adds up.
-    hns = (next - now) * 10000000 / g_Vad.QpcFrequency;
-    if (hns < 1000) {
-        hns = 1000;
-    } else if (hns > 1000000) {
-        hns = 1000000;     // an epoch far ahead: look again in 100 ms
+    // Aim at the next boundary itself, so lateness never adds up. Hello
+    // keeps the epoch within an hour of now, so nothing here can overflow;
+    // a wait of more than a tenth of a second is cut to that all the same.
+    if (next - now > g_Vad.QpcFrequency / 10) {
+        hns = 1000000;
+    } else {
+        hns = (next - now) * 10000000 / g_Vad.QpcFrequency;
+        if (hns < 1000) {
+            hns = 1000;
+        }
     }
     WdfTimerStart(Timer, -hns);
     KeReleaseSpinLockFromDpcLevel(&g_Vad.TableLock);

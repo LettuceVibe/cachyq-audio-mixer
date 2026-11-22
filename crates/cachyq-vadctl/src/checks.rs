@@ -100,6 +100,11 @@ pub fn control_interface(r: &mut Report) {
     r.refused("Hello with a short output record", control.raw(code::HELLO, bytes_of(&hello_in), &mut out[..23]), ERROR_INVALID_PARAMETER);
     r.refused("Hello with a long output record", control.raw(code::HELLO, bytes_of(&hello_in), &mut out[..25]), ERROR_INVALID_PARAMETER);
     r.refused("an unknown request code", control.raw(contract::control_code(contract::DEVICE_TYPE, 0x8FF, 0, 0), &[], &mut []), 1);
+    let hour = 3600 * qpc_frequency();
+    r.refused("Hello with an epoch two hours ahead", control.hello(contract::CONTRACT_VERSION, epoch + 2 * hour).map(|_| ()), ERROR_INVALID_PARAMETER);
+    r.refused("Hello with an epoch two hours back", control.hello(contract::CONTRACT_VERSION, epoch - 2 * hour).map(|_| ()), ERROR_INVALID_PARAMETER);
+    r.refused("Hello with the largest epoch there is", control.hello(contract::CONTRACT_VERSION, i64::MAX).map(|_| ()), ERROR_INVALID_PARAMETER);
+    r.refused("Hello with the smallest epoch there is", control.hello(contract::CONTRACT_VERSION, i64::MIN).map(|_| ()), ERROR_INVALID_PARAMETER);
     match control.hello(contract::CONTRACT_VERSION, epoch) {
         Ok(h) => {
             r.check("Hello answers the contract version", h.contract_version == contract::CONTRACT_VERSION, h);
@@ -151,6 +156,10 @@ pub fn control_interface(r: &mut Report) {
     };
     r.check(&format!("create succeeds (endpoint {number}, {:.1} ms)", ms_between(t0, qpc())), number != 0, number);
     r.refused("create with a key already in use", control.create(&good), ERROR_INVALID_PARAMETER);
+    // The epoch cannot be moved under an endpoint that carries it.
+    r.refused("Hello with another epoch while an endpoint exists", control.hello(contract::CONTRACT_VERSION, epoch + 1).map(|_| ()), ERROR_INVALID_PARAMETER);
+    let same = control.hello(contract::CONTRACT_VERSION, epoch);
+    r.check("Hello with the same epoch while an endpoint exists is answered", same.is_ok(), same);
     // Windows compares device instance ids without case, so these are one device.
     r.refused(
         "create with the same key in other letter case",
@@ -248,4 +257,39 @@ pub fn endpoint_limit(r: &mut Report) {
     r.refused("the 33rd endpoint", control.create(&create_in(EndpointKind::Render, "cachyq.test.limit32", "Limit 32")), ERROR_NOT_ENOUGH_QUOTA);
     let started = control.remove_all();
     r.check("remove all starts 32 removals", started == Ok(made), started);
+}
+
+/// A Hello that is in flight while the handle closes must not leave the
+/// driver "greeted" for the next handle: Create on a fresh handle is refused
+/// until that handle has sent its own Hello.
+pub fn hello_against_close(r: &mut Report) {
+    let mut leaked = 0;
+    for _ in 0..300 {
+        let Ok(control) = Control::open() else {
+            r.check("the control device opens", false, ());
+            return;
+        };
+        let control = std::sync::Arc::new(control);
+        let sender = {
+            let control = control.clone();
+            std::thread::spawn(move || {
+                for _ in 0..50 {
+                    let _ = control.hello(contract::CONTRACT_VERSION, qpc());
+                }
+            })
+        };
+        // The handle itself closes when the last clone goes, which is while
+        // the other thread is still sending.
+        drop(control);
+        let _ = sender.join();
+        let Ok(fresh) = Control::open() else {
+            r.check("the control device opens again", false, ());
+            return;
+        };
+        if !matches!(fresh.create(&create_in(EndpointKind::Render, "cachyq.test.race", "Race")), Err(ERROR_INVALID_PARAMETER)) {
+            leaked += 1;
+            let _ = fresh.remove_all();
+        }
+    }
+    r.check("create without Hello is refused on every fresh handle (300 tries)", leaked == 0, leaked);
 }

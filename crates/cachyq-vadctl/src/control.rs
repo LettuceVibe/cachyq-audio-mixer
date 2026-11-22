@@ -20,6 +20,8 @@ pub struct Control(HANDLE);
 
 // The handle is only ever used through `&self` requests the driver serialises.
 unsafe impl Send for Control {}
+// Requests may come from several threads at once: the driver takes them one at a time.
+unsafe impl Sync for Control {}
 
 fn win32(e: windows::core::Error) -> u32 {
     (e.code().0 as u32) & 0xFFFF

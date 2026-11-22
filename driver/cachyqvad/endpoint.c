@@ -8,7 +8,9 @@ VadEndpointReference(_In_ PVAD_ENDPOINT Endpoint)
     InterlockedIncrement(&Endpoint->Refs);
 }
 
-// Passive level only: the last release unmaps and closes.
+// Passive level only: the last release unmaps and closes. Every caller is a
+// request, the handle's clean-up, a device's clean-up or a stream's
+// packet-release callback, all of which run at passive level.
 VOID
 VadEndpointRelease(_In_ PVAD_ENDPOINT Endpoint)
 {
@@ -16,8 +18,16 @@ VadEndpointRelease(_In_ PVAD_ENDPOINT Endpoint)
         return;
     }
     NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
-    NT_ASSERT(Endpoint->UserView == NULL);
+    if (Endpoint->UserProcess != NULL) {
+        // The endpoint ended without a Remove (the root device went away):
+        // the owner still has its view and may be using it, so it is left to
+        // the owner's process. Only the hold on that process is dropped.
+        ObDereferenceObject(Endpoint->UserProcess);
+        Endpoint->UserProcess = NULL;
+        Endpoint->UserView = NULL;
+    }
     if (Endpoint->Mdl != NULL) {
+        // Also takes away the driver's own mapping of the pages.
         MmUnlockPages(Endpoint->Mdl);
         IoFreeMdl(Endpoint->Mdl);
     }
@@ -77,9 +87,18 @@ VadEndpointAllocateBlock(_Inout_ PVAD_ENDPOINT Endpoint)
         Endpoint->Mdl = NULL;
         return GetExceptionCode();
     }
-    RtlZeroMemory(Endpoint->View, VAD_BLOCK_BYTES);
-    Endpoint->Control = (VAD_ENDPOINT_CONTROL *)Endpoint->View;
-    Endpoint->Buffer = (PUCHAR)Endpoint->View + VAD_BLOCK_BUFFER_OFFSET;
+    // The view's address is pageable even while its pages are locked, so
+    // everything the driver does with the block goes through a mapping of the
+    // locked pages themselves, which is not.
+    Endpoint->Control = (VAD_ENDPOINT_CONTROL *)MmGetSystemAddressForMdlSafe(Endpoint->Mdl, NormalPagePriority | MdlMappingNoExecute);
+    if (Endpoint->Control == NULL) {
+        MmUnlockPages(Endpoint->Mdl);
+        IoFreeMdl(Endpoint->Mdl);
+        Endpoint->Mdl = NULL;
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    Endpoint->Buffer = (PUCHAR)Endpoint->Control + VAD_BLOCK_BUFFER_OFFSET;
+    RtlZeroMemory(Endpoint->Control, VAD_BLOCK_BYTES);
     Endpoint->Control->EpochQpc = g_Vad.EpochQpc;
     Endpoint->Control->QpcFrequency = g_Vad.QpcFrequency;
     return STATUS_SUCCESS;
@@ -442,55 +461,96 @@ fail:
 // Removal
 // ---------------------------------------------------------------------------
 
-// Lock held. Starts the removal of a live endpoint; Windows completes it
-// later, and the child device's clean-up records that.
+// Lock held. Asks Windows to remove the endpoint's child device. Windows
+// completes it later, and the child device's clean-up records that. If the
+// request cannot be made now (ACX refuses it, or the root device is stopped),
+// the endpoint stays as it is with `RemoveWanted` set and is tried again.
+static VOID
+VadEndpointTryRemoval(_In_ PVAD_ENDPOINT Endpoint, _In_z_ PCSTR Why)
+{
+    WDFDEVICE child = NULL;
+    NTSTATUS  status;
+    KIRQL     irql;
+
+    if (g_Vad.Root == NULL) {
+        return;
+    }
+    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    if (Endpoint->State == VadLive && Endpoint->Child != NULL) {
+        Endpoint->State = VadDeparting;
+        child = Endpoint->Child;
+        WdfObjectReference(child);
+    }
+    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    if (child == NULL) {
+        return;
+    }
+
+    status = AcxDeviceRemoveCircuitDevice(g_Vad.Root, child);
+    VadTrace("%ws: removal started (%s), %08lx\n", Endpoint->Key, Why, status);
+    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    if (NT_SUCCESS(status)) {
+        if (Endpoint->Child == child) {
+            Endpoint->Child = NULL;
+        }
+    } else if (Endpoint->State == VadDeparting) {
+        // Not started: the child is still there, and so is the endpoint.
+        Endpoint->State = VadLive;
+    }
+    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    WdfObjectDereference(child);
+}
+
+// Lock held. The endpoint is to go: its owner loses the mapping now, and the
+// child device's removal is started, or left to be tried again.
 VOID
 VadEndpointStartRemoval(_In_ PVAD_ENDPOINT Endpoint, _In_z_ PCSTR Why)
 {
-    WDFDEVICE child = NULL;
-    KIRQL     irql;
-
     VadEndpointUnmapUser(Endpoint);
+    Endpoint->RemoveWanted = TRUE;
+    VadEndpointTryRemoval(Endpoint, Why);
+}
+
+// Lock held. Every endpoint whose removal was asked for but has not started
+// is tried again: called whenever the handle is opened or cleaned up, on
+// Create and Remove all, and when the root device starts.
+VOID
+VadEndpointsRetryRemovals(VOID)
+{
+    PVAD_ENDPOINT again[2 * VAD_MAX_ENDPOINTS];
+    ULONG         count = 0;
+    PLIST_ENTRY   entry;
+    KIRQL         irql;
 
     KeAcquireSpinLock(&g_Vad.TableLock, &irql);
-    if (Endpoint->State == VadLive) {
-        Endpoint->State = VadDeparting;
-        child = Endpoint->Child;
-        Endpoint->Child = NULL;
-        if (child != NULL) {
-            WdfObjectReference(child);
+    for (entry = g_Vad.Endpoints.Flink; entry != &g_Vad.Endpoints && count < ARRAYSIZE(again); entry = entry->Flink) {
+        PVAD_ENDPOINT endpoint = CONTAINING_RECORD(entry, VAD_ENDPOINT, Link);
+        // An endpoint of a closed handle is wanted gone whatever its flag says.
+        if (endpoint->State == VadLive && (endpoint->RemoveWanted || endpoint->Slot == VAD_NO_SLOT) && endpoint->Child != NULL) {
+            VadEndpointReference(endpoint);
+            again[count++] = endpoint;
         }
     }
     KeReleaseSpinLock(&g_Vad.TableLock, irql);
-
-    if (child != NULL) {
-        NTSTATUS status = STATUS_DEVICE_NOT_READY;
-        if (g_Vad.Root != NULL) {
-            status = AcxDeviceRemoveCircuitDevice(g_Vad.Root, child);
-        }
-        VadTrace("%ws: removal started (%s), %08lx\n", Endpoint->Key, Why, status);
-        WdfObjectDereference(child);
+    while (count != 0) {
+        PVAD_ENDPOINT endpoint = again[--count];
+        VadEndpointTryRemoval(endpoint, "retry");
+        VadEndpointRelease(endpoint);
     }
 }
 
-// The root device is stopping or gone: Plug and Play removes every child by
-// itself. Nothing may be handed to ACX after this.
+// The root device is stopping or gone. If Windows removes the children with
+// it, their clean-up ends the endpoints; if it only stops the root, they
+// stay, and whatever was to be removed is removed when the root is back.
+// Until then nothing is handed to ACX and nothing can be created.
 VOID
 VadEndpointsRootGone(VOID)
 {
-    PLIST_ENTRY entry;
-    KIRQL       irql;
+    KIRQL irql;
 
     WdfWaitLockAcquire(g_Vad.Lock, NULL);
     KeAcquireSpinLock(&g_Vad.TableLock, &irql);
     g_Vad.Root = NULL;
-    for (entry = g_Vad.Endpoints.Flink; entry != &g_Vad.Endpoints; entry = entry->Flink) {
-        PVAD_ENDPOINT endpoint = CONTAINING_RECORD(entry, VAD_ENDPOINT, Link);
-        if (endpoint->State == VadLive) {
-            endpoint->State = VadDeparting;
-            endpoint->Child = NULL;
-        }
-    }
     KeReleaseSpinLock(&g_Vad.TableLock, irql);
     WdfWaitLockRelease(g_Vad.Lock);
 }

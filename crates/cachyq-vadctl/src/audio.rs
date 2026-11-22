@@ -6,8 +6,8 @@ use windows::core::{Result, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
-    eCapture, eRender, EDataFlow, IAudioCaptureClient, IAudioClient, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator,
-    MMDeviceEnumerator, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE, DEVICE_STATEMASK_ALL,
+    eCapture, eRender, EDataFlow, IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioRenderClient, IMMDevice,
+    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE, DEVICE_STATEMASK_ALL,
     DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATE_NOTPRESENT, DEVICE_STATE_UNPLUGGED,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
@@ -155,7 +155,10 @@ fn code(e: &windows::core::Error) -> u32 {
 /// Plays a 1 kHz sine of `amplitude` to every channel for `run`, in shared
 /// mode. The shared mix format is 32-bit float on every endpoint seen.
 pub fn play(device: &IMMDevice, run: Duration, amplitude: f32) -> Result<StreamReport> {
-    let opened = open(device)?;
+    render_loop(open(device)?, run, amplitude)
+}
+
+fn render_loop(opened: Opened, run: Duration, amplitude: f32) -> Result<StreamReport> {
     let mut report = StreamReport { sample_rate: opened.rate, channels: opened.channels, ..Default::default() };
     unsafe {
         let render: IAudioRenderClient = opened.client.GetService()?;
@@ -280,5 +283,73 @@ pub fn someone_is_logged_on() -> bool {
         let logged_on = !name.is_null() && *name.0 != 0;
         WTSFreeMemory(name.0 as *mut _);
         logged_on
+    }
+}
+
+/// The shared-mode periods the endpoint offers, in frames: default,
+/// fundamental, smallest, largest.
+pub fn shared_periods(device: &IMMDevice) -> Result<(u32, u32, u32, u32)> {
+    unsafe {
+        let client: IAudioClient3 = device.Activate(CLSCTX_ALL, None)?;
+        let format = client.GetMixFormat()?;
+        let (mut default, mut fundamental, mut least, mut most) = (0u32, 0u32, 0u32, 0u32);
+        let got = client.GetSharedModeEnginePeriod(format, &mut default, &mut fundamental, &mut least, &mut most);
+        CoTaskMemFree(Some(format as *const _));
+        got.map(|_| (default, fundamental, least, most))
+    }
+}
+
+/// Plays like `play`, but asks for the smallest shared period the endpoint
+/// offers, as a low-latency program would.
+pub fn play_small_period(device: &IMMDevice, run: Duration, amplitude: f32) -> Result<StreamReport> {
+    unsafe {
+        let client3: IAudioClient3 = device.Activate(CLSCTX_ALL, None)?;
+        let format = client3.GetMixFormat()?;
+        let (channels, rate) = ((*format).nChannels, (*format).nSamplesPerSec);
+        let (mut default, mut fundamental, mut least, mut most) = (0u32, 0u32, 0u32, 0u32);
+        client3.GetSharedModeEnginePeriod(format, &mut default, &mut fundamental, &mut least, &mut most)?;
+        let started = client3.InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, least, format, None);
+        CoTaskMemFree(Some(format as *const _));
+        started?;
+        let client: IAudioClient = windows::core::Interface::cast(&client3)?;
+        let event = CreateEventW(None, false, false, PCWSTR::null())?;
+        client.SetEventHandle(event)?;
+        let buffer_frames = client.GetBufferSize()?;
+        render_loop(Opened { client, event, channels, rate, buffer_frames }, run, amplitude)
+    }
+}
+
+/// Tries to open the endpoint in exclusive mode with its own format
+/// (48 kHz, stereo, 32-bit integer) and its smallest period. Returns the
+/// result of the open; a refusal is an answer, not a fault.
+pub fn try_exclusive(device: &IMMDevice) -> Result<()> {
+    use windows::Win32::Media::Audio::{WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0};
+    const KSDATAFORMAT_SUBTYPE_PCM: windows::core::GUID = windows::core::GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+    unsafe {
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let (mut default, mut least) = (0i64, 0i64);
+        client.GetDevicePeriod(Some(&mut default), Some(&mut least))?;
+        let format = WAVEFORMATEXTENSIBLE {
+            Format: WAVEFORMATEX {
+                wFormatTag: 0xFFFE,
+                nChannels: 2,
+                nSamplesPerSec: 48_000,
+                nAvgBytesPerSec: 48_000 * 8,
+                nBlockAlign: 8,
+                wBitsPerSample: 32,
+                cbSize: 22,
+            },
+            Samples: WAVEFORMATEXTENSIBLE_0 { wValidBitsPerSample: 32 },
+            dwChannelMask: 3,
+            SubFormat: KSDATAFORMAT_SUBTYPE_PCM,
+        };
+        client.Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, least, least, &format.Format, None)?;
+        let event = CreateEventW(None, false, false, PCWSTR::null())?;
+        client.SetEventHandle(event)?;
+        let started = client.Start();
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = client.Stop();
+        let _ = CloseHandle(event);
+        started
     }
 }
