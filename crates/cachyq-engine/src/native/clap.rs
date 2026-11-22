@@ -10,10 +10,13 @@
 //! change alters them.
 //!
 //! Every lifecycle call (create, init, activate, deactivate, destroy) is
-//! made on the control thread; `start_processing` and `process` on the
-//! audio thread. A stage that has left the audio thread is stopped where it
-//! is dropped, on the control thread, because the graph's slot gives the
-//! audio thread no hook at that moment (see the hand-over note of W4).
+//! made on the control thread; `start_processing`, `process` and
+//! `stop_processing` on the audio thread. The graph tells a stage when the
+//! audio thread is done with it (`Stage::retire`), and the instance is
+//! stopped there, before it travels back to the control thread to be
+//! deactivated and destroyed. Only an instance the audio thread never got
+//! to retire, because that thread died in a panic, is stopped where it is
+//! dropped.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -707,8 +710,8 @@ struct Plugin {
 }
 
 // SAFETY: the instance is used by one thread at a time: the control thread
-// until the stage reaches the graph, then the audio thread, then the
-// control thread again when it is dropped.
+// until the stage reaches the graph, then the audio thread until it has
+// retired the stage, then the control thread again when it is dropped.
 unsafe impl Send for Plugin {}
 
 impl Plugin {
@@ -786,20 +789,33 @@ impl Plugin {
         self.active = true;
         Ok(())
     }
+
+    /// Ends processing, if it began. On the audio thread, except for an
+    /// instance that thread can no longer reach.
+    fn stop_processing(&mut self) {
+        if !self.processing {
+            return;
+        }
+        // SAFETY: the instance is alive, and the one thread that uses it
+        // now is this one.
+        unsafe {
+            if let Some(stop) = (*self.raw).stop_processing {
+                stop(self.raw);
+            }
+        }
+        self.processing = false;
+    }
 }
 
 impl Drop for Plugin {
     fn drop(&mut self) {
+        // The audio thread stops an instance when it retires the stage. One
+        // still processing here was never retired: that thread is gone, so
+        // stopping it on this one races with nothing.
+        self.stop_processing();
         // SAFETY: nothing else uses the instance any more.
         unsafe {
             let p = &*self.raw;
-            if self.processing {
-                // The stage has left the audio thread, which never runs it
-                // again, so stopping it here races with nothing.
-                if let Some(stop) = p.stop_processing {
-                    stop(self.raw);
-                }
-            }
             if self.active {
                 if let Some(deactivate) = p.deactivate {
                     deactivate(self.raw);
@@ -896,8 +912,8 @@ impl Ports {
     }
 }
 
-/// A plug-in in a stage slot. Made on the control thread; `process` runs on
-/// the audio thread.
+/// A plug-in in a stage slot. Made on the control thread; `process` and
+/// `retire` run on the audio thread.
 pub struct ClapStage {
     plugin: Plugin,
     table: Arc<Table>,
@@ -1025,6 +1041,10 @@ impl super::graph::Stage for ClapStage {
             }
         }
         self.steady += frames as i64;
+    }
+
+    fn retire(&mut self) {
+        self.plugin.stop_processing();
     }
 }
 
@@ -1254,7 +1274,8 @@ impl Processing {
         for b in buses {
             wanted.push((TargetKey::Bus(b.id), StageSlot::Limiter, Written::Limiter(b.limiter)));
         }
-        // Stages of strips and buses that are gone left with their channel.
+        // Stages of strips and buses that are gone left with their channel;
+        // the audio thread stops them when it takes the plan without it.
         self.stages.retain(|(t, n), _| wanted.iter().any(|(wt, ws, _)| wt == t && slot_number(*ws) == *n));
         let Some(bundle) = self.bundle() else { return };
         for (t, slot, params) in wanted {

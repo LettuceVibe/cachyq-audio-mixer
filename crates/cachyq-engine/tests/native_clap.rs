@@ -15,9 +15,9 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use cachyq_engine::native::clap::{param_id, written_symbols, Encoding, Processing};
-use cachyq_engine::native::clap_fake::FakeClap;
+use cachyq_engine::native::clap_fake::{FakeClap, InstanceStats};
 use cachyq_engine::native::graph::StageSlot;
-use cachyq_engine::native::seams::AudioLink;
+use cachyq_engine::native::seams::{AudioChange, AudioLink};
 use cachyq_protocol::{BandKind, BusId, Target};
 use fixtures::band;
 use native_rig::{logged_count, Rig, B1, STRIP1};
@@ -161,8 +161,8 @@ fn every_call_is_made_on_its_thread() {
         assert_eq!(st.processed_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
         assert!(st.blocks.load(Ordering::Relaxed) >= 5);
     }
-    // Removing the strip retires its stages; they are freed on the control
-    // thread, and stopped once.
+    // Removing the strip retires its stages: the audio thread stops them
+    // once, and they are freed on the control thread.
     rig.mixer(&[], &buses);
     rig.sys.run_periods(2);
     rig.link.housekeeping();
@@ -170,11 +170,64 @@ fn every_call_is_made_on_its_thread() {
         let st = &fake.instances(slot)[0];
         assert!(st.destroyed.load(Ordering::Acquire), "{slot:?} destroyed");
         assert_eq!(st.lifecycle_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}: destroyed on the control thread");
-        let stops = st.stopped_on_audio_thread.load(Ordering::Relaxed) + st.stopped_elsewhere.load(Ordering::Relaxed);
-        assert_eq!(stops, 1, "{slot:?} stopped once");
+        assert_stopped_on_the_audio_thread(st, &format!("{slot:?}"));
     }
-    assert!(!fake.instances(StageSlot::Limiter)[0].destroyed.load(Ordering::Acquire));
+    let limiter = &fake.instances(StageSlot::Limiter)[0];
+    assert!(!limiter.destroyed.load(Ordering::Acquire));
+    assert_eq!(limiter.stopped_on_audio_thread.load(Ordering::Relaxed), 0, "the bus is still there");
+
+    // The same for a bus that goes.
+    rig.mixer(&[], &[]);
+    rig.sys.run_periods(2);
+    rig.link.housekeeping();
+    assert!(limiter.destroyed.load(Ordering::Acquire));
+    assert_eq!(limiter.lifecycle_elsewhere.load(Ordering::Relaxed), 0, "destroyed on the control thread");
+    assert_stopped_on_the_audio_thread(limiter, "the limiter of a removed bus");
     drop(strips);
+}
+
+#[track_caller]
+fn assert_stopped_on_the_audio_thread(st: &InstanceStats, what: &str) {
+    assert_eq!(st.stopped_on_audio_thread.load(Ordering::Relaxed), 1, "{what}: stopped once, by the audio thread");
+    assert_eq!(st.stopped_elsewhere.load(Ordering::Relaxed), 0, "{what}: never stopped on another thread");
+}
+
+#[test]
+fn the_audio_thread_stops_every_stage_when_it_ends() {
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    rig.reference_chain();
+    rig.sys.run_periods(3);
+    rig.link.send(AudioChange::Stop);
+    let all = [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser, StageSlot::Limiter];
+    for slot in all {
+        assert_stopped_on_the_audio_thread(&fake.instances(slot)[0], &format!("{slot:?} at the stop"));
+    }
+    drop(rig);
+    for slot in all {
+        let st = &fake.instances(slot)[0];
+        assert!(st.destroyed.load(Ordering::Acquire), "{slot:?} destroyed");
+        assert_eq!(st.lifecycle_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}: destroyed on the control thread");
+        assert_stopped_on_the_audio_thread(st, &format!("{slot:?} after the stop"));
+    }
+}
+
+#[test]
+fn a_stage_that_never_ran_is_never_stopped() {
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    // The strip comes and goes before the audio thread runs a block.
+    let (_, buses) = rig.reference_chain();
+    rig.mixer(&[], &buses);
+    rig.sys.run_periods(2);
+    rig.link.housekeeping();
+    for slot in [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser] {
+        let st = &fake.instances(slot)[0];
+        assert!(st.destroyed.load(Ordering::Acquire), "{slot:?} destroyed");
+        assert_eq!(st.started_on_audio_thread.load(Ordering::Relaxed), 0, "{slot:?} never started");
+        assert_eq!(st.stopped_on_audio_thread.load(Ordering::Relaxed), 0, "{slot:?}");
+        assert_eq!(st.stopped_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
+    }
 }
 
 #[test]
@@ -195,6 +248,13 @@ fn a_restart_request_puts_a_fresh_instance_with_the_same_values_in_place() {
     rig.sys.run_periods(2);
     rig.link.housekeeping();
     assert!(old.destroyed.load(Ordering::Acquire));
+    // The audio thread stopped the instance it swapped out; the control
+    // thread only deactivated and destroyed it.
+    assert_stopped_on_the_audio_thread(old, "the replaced compressor");
+    assert_eq!(old.lifecycle_elsewhere.load(Ordering::Relaxed), 0);
+    let fresh = &fake.instances(StageSlot::Compressor)[1];
+    assert_eq!(fresh.started_on_audio_thread.load(Ordering::Relaxed), 1);
+    assert_eq!(fresh.stopped_on_audio_thread.load(Ordering::Relaxed), 0);
     about(value(&rig, Target::Strip(1), StageSlot::Compressor, "cr"), 7.5);
     about(value(&rig, Target::Strip(1), StageSlot::Compressor, "enabled"), 1.0);
     // The other stages are untouched.
