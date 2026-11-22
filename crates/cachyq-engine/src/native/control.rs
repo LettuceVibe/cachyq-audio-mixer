@@ -1105,12 +1105,14 @@ impl Control {
             .map(|r| (r.id, self.target_of(r)))
             .filter(|(_, t)| leaving.contains(t))
             .collect();
+        // Held whether or not the change parks: either way nothing can send
+        // the program back.
+        self.hold_removed(&leaving);
         // Parking works only by making the hold endpoint the default.
         if parked.is_empty() || !self.policy.takeover_available() {
             self.rebuild(layout, keep_nothing, Vec::new());
             return;
         }
-        self.hold_parked(&leaving);
         let hold = hold_sink();
         if !self.create_endpoint(&hold, EndpointKind::Render, &format!("{APP_NAME} (switching profile)")) {
             self.rebuild(layout, keep_nothing, Vec::new());
@@ -1120,12 +1122,13 @@ impl Control {
         self.next_change_poll = Instant::now() + self.timing.change_poll;
     }
 
-    /// Before parking, the app-level key of every program with a settled
-    /// session on an endpoint the change removes is held, in each direction
-    /// it has sessions in, so that learning does not forget where it belongs
-    /// once it ends on the new default (chapter 70 §2.6). The first such
-    /// parking of a launch is told as a routing command is.
-    fn hold_parked(&mut self, leaving: &[String]) {
+    /// At every whole-mixer change, before any parking, the app-level key of
+    /// every program with a settled session on an endpoint the change
+    /// removes is held, in each direction it has sessions in, so that
+    /// learning does not forget where it belongs once it ends elsewhere
+    /// (chapter 70 §2.6; owner decision, 2026-11-22: "Hold every time"). The
+    /// first such change of a launch is told as a routing command is.
+    fn hold_removed(&mut self, leaving: &[String]) {
         if self.policy.routing_available() {
             return;
         }
@@ -1146,7 +1149,7 @@ impl Control {
             }
         }
         for key in &held {
-            log::info!("parking holds {key}: its program is on an endpoint the change removes and cannot be moved back");
+            log::info!("the change holds {key}: its program is on an endpoint the change removes and cannot be moved back");
         }
         if !programs.is_empty() {
             self.policy.routing_asked();

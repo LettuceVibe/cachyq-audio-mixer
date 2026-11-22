@@ -44,7 +44,7 @@ fn logs() -> &'static Mutex<Vec<String>> {
                 true
             }
             fn log(&self, r: &log::Record) {
-                logs().lock().unwrap().push(format!("{} {}", r.level(), r.args()));
+                logs().lock().unwrap_or_else(|e| e.into_inner()).push(format!("{} {}", r.level(), r.args()));
             }
             fn flush(&self) {}
         }
@@ -55,11 +55,11 @@ fn logs() -> &'static Mutex<Vec<String>> {
 }
 
 fn logged(needle: &str) -> bool {
-    logs().lock().unwrap().iter().any(|l| l.contains(needle))
+    logs().lock().unwrap_or_else(|e| e.into_inner()).iter().any(|l| l.contains(needle))
 }
 
 fn logged_count(needle: &str) -> usize {
-    logs().lock().unwrap().iter().filter(|l| l.contains(needle)).count()
+    logs().lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|l| l.contains(needle)).count()
 }
 
 /// A machine with speakers, a headset and a microphone; speakers are the
@@ -291,7 +291,7 @@ fn win02_another_contract_version_ends_the_engine_without_a_snapshot() {
     sys.answer_version(2);
     let h = start(&sys, &scratch("native-win02-version"));
     wait_end(&h, Duration::from_secs(5), true);
-    assert!(logged("contract version mismatch: the driver has 2, this engine 1"), "{:?}", logs().lock().unwrap());
+    assert!(logged("contract version mismatch: the driver has 2, this engine 1"), "{:?}", logs().lock().unwrap_or_else(|e| e.into_inner()));
     assert_eq!(h.steps.read().0, StartStep::OpeningDriver);
     assert_eq!(h.steps.failure(), Some(StartFailure::DriverVersion));
     assert!(!sys.handle_open(), "the handle is closed again");
@@ -865,15 +865,15 @@ fn win24_a_program_parked_off_its_strip_is_held_until_it_is_back() {
         std::thread::sleep(Duration::from_millis(25));
     }
     // Held before the hold endpoint became the default.
-    let lines = logs().lock().unwrap().clone();
-    let held_at = lines.iter().position(|l| l.contains("parking holds") && l.contains(TUNES)).expect("the key was held");
+    let lines = logs().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let held_at = lines.iter().position(|l| l.contains("the change holds") && l.contains(TUNES)).expect("the key was held");
     let default_at = lines.iter().position(|l| l.contains("parking for profile \"Q\": the hold endpoint is now the default")).expect("parked");
     assert!(held_at < default_at, "held first");
     // On the System strip now; the move back is dropped with one line.
     assert_eq!(sys.sessions_now().iter().find(|s| s.token == 60).unwrap().endpoint, ep("cachyq.strip.1"));
     let dropped = |l: &String| l.contains("pending move") && l.contains("cachyq.strip.4") && l.contains("dropped");
     let deadline = Instant::now() + Duration::from_secs(3);
-    while logs().lock().unwrap().iter().filter(|l| dropped(l)).count() == 0 {
+    while logs().lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|l| dropped(l)).count() == 0 {
         assert!(Instant::now() < deadline, "the pending move was not dropped");
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -884,7 +884,7 @@ fn win24_a_program_parked_off_its_strip_is_held_until_it_is_back() {
     std::thread::sleep(2 * quick().slow + Duration::from_millis(100));
     let (r, _) = poll_saved(&dir, "Q", "the held key", |_, held| held.contains(TUNES));
     assert_eq!(r.get(TUNES).map(String::as_str), Some("cachyq.strip.4"));
-    assert_eq!(logs().lock().unwrap().iter().filter(|l| dropped(l)).count(), 1, "one log line");
+    assert_eq!(logs().lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|l| dropped(l)).count(), 1, "one log line");
 
     // Windows' own per-app setting puts it back on Music: released, and
     // learning follows it again.
@@ -899,5 +899,48 @@ fn win24_a_program_parked_off_its_strip_is_held_until_it_is_back() {
     h.cmd_tx.send(EngineCommand::LoadProfile { name: "P".into() }).unwrap();
     state_where(&h, "profile P", |s| s.profile_name == "P");
     assert!(!h.policy.routing_notice_due(&latch), "once per launch");
+    shutdown(h);
+}
+
+/// With the takeover unavailable nobody is parked, yet a program on a strip
+/// the change removes is held all the same, and it counts for the routing
+/// notice (owner decision, 2026-11-22: "Hold every time").
+#[test]
+fn win24_without_the_takeover_a_program_on_a_removed_strip_is_held_too() {
+    const KEY: &str = "Output/Audio:bin:quietplayer";
+    let sys = machine();
+    sys.script_policy(PolicyScript::Missing);
+    let dir = scratch("native-win24-no-takeover");
+    let no_source = Devices { sources: vec![], default_source: None, ..devices_now() };
+    let (strips, buses) = starter_layout(Shape::Full, &no_source);
+    let routes = |key: &str| AppRoutes::from([(KEY.to_string(), key.to_string())]);
+    let p = Profile {
+        take_default_output: false,
+        mini_mode: false,
+        strips: strips.clone(),
+        buses,
+        order: RackOrder::default(),
+        app_routes: routes("cachyq.strip.2"),
+    };
+    let mut q_strips = strips;
+    q_strips[1].id = 5;
+    let q = Profile { strips: q_strips, app_routes: routes("cachyq.strip.5"), ..p.clone() };
+    save_profile(&dir, "Q", &q);
+    save_profile(&dir, "P", &p);
+
+    let h = start_with(&sys, &dir, quick(), false);
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    assert_eq!(h.policy.takeover(), Availability::Unavailable);
+    sys.add_session(session(70, 700, "QuietPlayer.exe", &ep("cachyq.strip.2"), Flow::Render));
+    std::thread::sleep(quick().young + 2 * quick().slow + Duration::from_millis(100)); // settled
+    let latch = NoticeLatch::new();
+    assert!(!h.policy.routing_notice_due(&latch));
+
+    h.cmd_tx.send(EngineCommand::LoadProfile { name: "Q".into() }).unwrap();
+    state_where(&h, "profile Q", |s| s.profile_name == "Q" && s.strips.iter().any(|x| x.id == 5));
+    assert!(!creates(&sys.calls()).iter().any(|c| c.1 == "cachyq.hold"), "nobody parked");
+    let (r, _) = poll_saved(&dir, "Q", "the held key", |_, held| held.contains(KEY));
+    assert_eq!(r.get(KEY).map(String::as_str), Some("cachyq.strip.5"));
+    assert!(h.policy.routing_notice_due(&latch), "the routing notice is due");
     shutdown(h);
 }
