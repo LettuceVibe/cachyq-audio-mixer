@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cachyq-protocol", "crates/cachyq-engine", "crates/cachyq-vad-contract", "src-tauri"]
+members = ["crates/cachyq-protocol", "crates/cachyq-engine", "crates/cachyq-vad-contract", "crates/cachyq-vadctl", "src-tauri"]
 
 [workspace.package]
 edition = "2021"

@@ -1,0 +1,19 @@
+[package]
+name = "cachyq-vadctl"
+version = "0.1.0"
+description = "Test tool for the virtual audio driver: the control-interface checks, and a test player and recorder. Not shipped."
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+cachyq-vad-contract.workspace = true
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+] }
