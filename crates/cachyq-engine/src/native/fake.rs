@@ -1241,6 +1241,11 @@ impl BlockClock for FakeClock {
         FAKE_QPC_HZ
     }
 
+    /// The waits below spin until the test steps the counter.
+    fn sleeps(&self) -> bool {
+        false
+    }
+
     /// Waits until the test has stepped the counter far enough.
     fn wait_until(&mut self, due: i64, cancel: &AtomicBool) {
         self.cell.store(due, Ordering::Release);

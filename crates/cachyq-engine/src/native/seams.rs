@@ -98,6 +98,13 @@ pub trait BlockClock: Send {
     fn wait_until(&mut self, due: i64, cancel: &AtomicBool);
     /// Another handle on the same counter, for another thread.
     fn another(&self) -> Box<dyn BlockClock>;
+    /// Whether a thread that waits on this clock should ask the system for
+    /// real-time priority. A clock that sleeps in its waits says yes. One
+    /// whose waits spin (the tests' stepped counter) says no: a scheduler
+    /// that grants the priority also throttles a thread that never sleeps.
+    fn sleeps(&self) -> bool {
+        true
+    }
 }
 
 // ---------------------------------------------------------------------------

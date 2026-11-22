@@ -503,7 +503,7 @@ impl AudioThread {
 
     fn run(mut self) {
         let _leaving = Leaving(self.stats.clone());
-        let _priority = priority::join_pro_audio();
+        let _priority = priority::join_pro_audio(self.clock.sleeps());
         rt::flush_denormals();
         rt::mark_realtime(true);
         let stats = self.stats.clone();

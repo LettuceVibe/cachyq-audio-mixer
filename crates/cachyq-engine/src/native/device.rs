@@ -238,7 +238,7 @@ fn io_thread(
     }
     drop(tx);
 
-    let _priority = super::priority::join_pro_audio();
+    let _priority = super::priority::join_pro_audio(clock.sleeps());
     let ended = run(&mut *stream, &*clock, format, mine, &shared);
     stream.stop();
     shared.ended.store(true, Ordering::Release);

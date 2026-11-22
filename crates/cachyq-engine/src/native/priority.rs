@@ -9,10 +9,14 @@ pub struct ProAudio {
 }
 
 /// Registers the calling thread under the "Pro Audio" task. A refusal is
-/// logged and the thread runs at its ordinary priority.
-pub fn join_pro_audio() -> ProAudio {
+/// logged and the thread runs at its ordinary priority. With `wanted`
+/// false nothing is asked for: a thread on a clock that spins instead of
+/// sleeping would be throttled by the scheduler, not helped.
+pub fn join_pro_audio(wanted: bool) -> ProAudio {
+    #[cfg(not(windows))]
+    let _ = wanted;
     ProAudio {
         #[cfg(windows)]
-        _registration: super::win::clock::Registration::pro_audio(),
+        _registration: if wanted { super::win::clock::Registration::pro_audio() } else { None },
     }
 }
