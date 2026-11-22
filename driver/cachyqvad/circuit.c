@@ -19,6 +19,11 @@ VadStreamFrames(_In_ PSTREAM_CONTEXT Stream, _Out_opt_ LONGLONG *Now)
     if (Now != NULL) {
         *Now = now;
     }
+    // A stream that is not running stands where it stopped, at 0 before its
+    // first run: Windows may ask before it starts a stream.
+    if (Stream->Running == 0) {
+        return Stream->PausedFrames;
+    }
     return VadStreamPosition(now - Stream->RunQpc, frequency.QuadPart);
 }
 
@@ -179,7 +184,18 @@ VadEvtStreamRun(_In_ ACXSTREAM Stream)
         return STATUS_INVALID_DEVICE_STATE;     // no buffer was ever allocated
     }
     control = endpoint->Control;
-    stream->RunQpc = VadQpc();
+    {
+        // Carry on from where the stream stood: the start is put as far
+        // back as its position is long, rounded so that the position never
+        // steps backwards.
+        LARGE_INTEGER frequency;
+        LONGLONG      now = KeQueryPerformanceCounter(&frequency).QuadPart;
+        ULONGLONG     f = (ULONGLONG)frequency.QuadPart;
+        ULONGLONG     back = (stream->PausedFrames / VAD_SAMPLE_RATE) * f
+            + ((stream->PausedFrames % VAD_SAMPLE_RATE) * f + VAD_SAMPLE_RATE - 1) / VAD_SAMPLE_RATE;
+        stream->RunQpc = now - (LONGLONG)back;
+    }
+    InterlockedExchange(&stream->Running, 1);
     // The engine reads these when it sees the generation change and the
     // running flag on, so they are written first.
     InterlockedExchange64(&control->StreamRunQpc, stream->RunQpc);
@@ -193,8 +209,13 @@ static EVT_ACX_STREAM_PAUSE VadEvtStreamPause;
 static NTSTATUS
 VadEvtStreamPause(_In_ ACXSTREAM Stream)
 {
-    PVAD_ENDPOINT endpoint = VadStreamContext(Stream)->PacketOwner;
+    PSTREAM_CONTEXT stream = VadStreamContext(Stream);
+    PVAD_ENDPOINT   endpoint = stream->PacketOwner;
 
+    if (stream->Running != 0) {
+        stream->PausedFrames = VadStreamFrames(stream, NULL);
+        InterlockedExchange(&stream->Running, 0);
+    }
     if (endpoint != NULL) {
         InterlockedExchange(&endpoint->Control->Running, 0);
     }

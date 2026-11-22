@@ -117,7 +117,11 @@ typedef struct _STREAM_CONTEXT {
     PVAD_ENDPOINT Endpoint;                // dropped in the object's clean-up
     PVAD_ENDPOINT PacketOwner;             // held from allocation to free of the packets
     PMDL          PacketMdl;
+    // The position is the counter since RunQpc while the stream runs, and
+    // stands still at PausedFrames while it does not.
+    LONG          Running;
     LONGLONG      RunQpc;
+    ULONGLONG     PausedFrames;
 } STREAM_CONTEXT, *PSTREAM_CONTEXT;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(STREAM_CONTEXT, VadStreamContext)
 

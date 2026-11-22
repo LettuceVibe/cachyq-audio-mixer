@@ -25,12 +25,14 @@ mod windows_main {
   hello                 send Hello with the epoch 100 ms from now
   create r|c KEY NAME   create an endpoint, print its number
   map N | remove N | status N | remove-all
+  clock N               compare the driver's clock with this process's, on mapped endpoint N
   engine N r|c MS [AT LEN]  stand in for the engine on mapped endpoint N for MS ms,
                         standing still for LEN ms after AT ms if given
   cycle KEY NAME N GAP  create and remove one render endpoint N times, GAP ms apart
   list                  every audio endpoint Windows knows, in every state
   wait-active NAME MS   wait until an endpoint whose id is NAME or whose name contains it is active
   wait-inactive NAME MS wait until none is
+  volume NAME           the endpoint's own volume and mute switch
   play NAME MS          play a 1 kHz sine at 0.5 into it, shared mode
   rec NAME MS           record from it and measure what arrives
   wait MS               sleep
@@ -45,6 +47,12 @@ mod windows_main {
         if let Err(e) = cachyq_vadctl::require_test_machine() {
             eprintln!("{e}");
             return 2;
+        }
+        // Windows carries no audio for a program started outside a desktop
+        // session (over SSH, say) unless a user is logged on at the desktop:
+        // streams run, and only silence passes.
+        if args.iter().any(|a| matches!(a.as_str(), "play" | "rec" | "engine")) && !cachyq_vadctl::audio::someone_is_logged_on() {
+            println!("WARNING: nobody is logged on at the desktop; Windows will pass only silence");
         }
         let mut report = Report::new();
         let mut control: Option<Control> = None;
@@ -73,6 +81,13 @@ mod windows_main {
                     }
                     Err(e) => println!("list failed: {e}"),
                 },
+                "volume" if !rest.is_empty() => {
+                    match cachyq_vadctl::audio::find_active(&rest[0]) {
+                        Ok(Some((info, device))) => println!("volume {}: {:?}", info.name, cachyq_vadctl::audio::volume(&device)),
+                        other => println!("volume: no active endpoint like {} ({other:?})", rest[0]),
+                    }
+                    used = 1;
+                }
                 "wait-active" | "wait-inactive" if rest.len() >= 2 => {
                     let limit = Duration::from_millis(number(&rest[1]) as u64);
                     let took = if args[i] == "wait-active" {
@@ -128,6 +143,54 @@ mod windows_main {
                             if let Ok(m) = mapped {
                                 blocks.insert(number(n), m.address as usize);
                             }
+                            used = 1;
+                        }
+                        // Compares the driver's clock with this process's: clock N
+                        ("clock", [n, ..]) => {
+                            let Some(&block) = blocks.get(&number(n)) else {
+                                println!("clock: map endpoint {n} first");
+                                return 2;
+                            };
+                            let control = unsafe { &*(block as *const contract::EndpointControl) };
+                            use std::sync::atomic::Ordering::Relaxed;
+                            let (epoch, frequency) = (control.epoch_qpc.load(Relaxed), control.qpc_frequency.load(Relaxed));
+                            for _ in 0..3 {
+                                // Catch the driver's frame count just as it changes.
+                                let before = control.driver_frames.load(Relaxed);
+                                let mut seen = before;
+                                while seen == before {
+                                    seen = control.driver_frames.load(Relaxed);
+                                    std::hint::spin_loop();
+                                }
+                                let mine = contract::stream_position(qpc() - epoch, frequency);
+                                println!(
+                                    "clock {n}: the driver is at frame {seen}, this process at frame {mine}: {:+} frames apart",
+                                    mine as i64 - seen as i64
+                                );
+                                std::thread::sleep(Duration::from_millis(333));
+                            }
+                            let frames = control.buffer_frames.load(Relaxed).max(1);
+                            let position = contract::stream_position(qpc() - control.stream_run_qpc.load(Relaxed), frequency);
+                            let (mut loud, mut peak, mut first_loud) = (0u32, 0i64, None);
+                            for i in 0..contract::BUFFER_FRAMES {
+                                let at = block + contract::EndpointLayout::frame(i as u64, contract::BUFFER_FRAMES);
+                                let sample = unsafe { std::ptr::read_volatile(at as *const i32) } as i64;
+                                if sample != 0 {
+                                    loud += 1;
+                                    first_loud.get_or_insert(i);
+                                }
+                                peak = peak.max(sample.abs());
+                            }
+                            println!(
+                                "clock {n}: buffer of {frames} frames, {loud} not silent (first at {first_loud:?}), peak {:.4}, position slot {}",
+                                peak as f64 / 2_147_483_648.0,
+                                position % frames as u64
+                            );
+                            println!(
+                                "clock {n}: stream running {}, started {:.1} ms ago by this process's counter",
+                                control.running.load(Relaxed),
+                                ms_between(control.stream_run_qpc.load(Relaxed), qpc())
+                            );
                             used = 1;
                         }
                         // The engine's stand-in on a mapped endpoint: engine N r|c RUN_MS [STALL_AT_MS STALL_MS]

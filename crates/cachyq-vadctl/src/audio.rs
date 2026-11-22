@@ -249,3 +249,36 @@ pub fn record(device: &IMMDevice, run: Duration) -> Result<StreamReport> {
     }
     Ok(report)
 }
+
+/// The endpoint's own volume (0 to 1) and mute switch, as Windows' Sound
+/// settings show them. Both act on everything played to or recorded from it.
+pub fn volume(device: &IMMDevice) -> Result<(f32, bool)> {
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+    unsafe {
+        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+        Ok((volume.GetMasterVolumeLevelScalar()?, volume.GetMute()?.as_bool()))
+    }
+}
+
+/// Whether a user is logged on at the machine's desktop. With nobody logged
+/// on, a stream opened from outside a desktop session runs and reports its
+/// position, but Windows passes only silence through it, both ways.
+pub fn someone_is_logged_on() -> bool {
+    use windows::Win32::System::RemoteDesktop::{
+        WTSFreeMemory, WTSGetActiveConsoleSessionId, WTSQuerySessionInformationW, WTSUserName, WTS_CURRENT_SERVER_HANDLE,
+    };
+    unsafe {
+        let session = WTSGetActiveConsoleSessionId();
+        if session == u32::MAX {
+            return false;
+        }
+        let mut name = windows::core::PWSTR::null();
+        let mut bytes = 0u32;
+        if WTSQuerySessionInformationW(Some(WTS_CURRENT_SERVER_HANDLE), session, WTSUserName, &mut name, &mut bytes).is_err() {
+            return false;
+        }
+        let logged_on = !name.is_null() && *name.0 != 0;
+        WTSFreeMemory(name.0 as *mut _);
+        logged_on
+    }
+}

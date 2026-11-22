@@ -52,6 +52,12 @@ cargo test -p cachyq-vadctl --test win_driver -- --ignored --test-threads=1
 
 Take a snapshot before the first install and restore it afterwards.
 
+**Someone must be logged on at the VM's desktop for every test with audio.**
+With nobody logged on (the state after a snapshot is restored), a stream
+opened from an SSH session runs and reports its position, but Windows passes
+only silence through it, both ways, with any driver. `cachyq-vadctl` prints a
+warning then, and the guarded tests refuse to start.
+
 ## Results, 2026-11-22
 
 Test VM: Windows 11 Home 10.0.26300, test signing on, **Driver Verifier on
@@ -87,14 +93,25 @@ Also seen:
   behind the position, and a recorder gets a clean 1 kHz tone from what it
   writes one period ahead (largest step between samples 0.0652).
 
+## Without Driver Verifier, and with memory integrity
+
+- **Driver Verifier off** (same VM, a user logged on): the four guarded tests
+  pass twice; after a kill of the owner no endpoint is active after 51 to
+  69 ms; 200 remove-and-add cycles take 13 s.
+- **Memory integrity on** (snapshot `tools-wdk-hvci`; virtualisation-based
+  security running, the hypervisor-enforced code integrity service running,
+  test signing on): **the driver loads and starts.** The control checks (52)
+  and the endpoint limit pass. With memory integrity alone the times are as
+  without it.
+- **Memory integrity and Driver Verifier together** make this VM too slow for
+  the timing limits: under load an endpoint took 11 to 28 s to become active
+  and a removal more than 1 s. Nothing failed otherwise, and there was no bug
+  check or verifier stop.
+- The audio tests have not yet been repeated with memory integrity on and a
+  user logged on.
+
 ## Not shown yet
 
-- **Memory integrity.** The VM has no virtualisation-based security (its
-  status is 0), so "the driver loads with memory integrity on" cannot be
-  shown there. What can be seen statically: no section is both writable and
-  executable, the image is NX-compatible, and every allocation is
-  non-executable pool or a section. Needs a VM with nested virtualisation or
-  the real PC.
 - The 24-hour soak (WIN-10) and every row that needs the engine: the full
   WIN-04 to WIN-07, WIN-06's hold-open cases, sign-out, a crash of the app.
 - How close to the position Windows reads a capture buffer. The engine

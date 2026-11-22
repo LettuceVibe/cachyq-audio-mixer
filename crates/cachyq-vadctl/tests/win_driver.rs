@@ -36,6 +36,7 @@ fn win_03_the_endpoint_limit_holds() {
 
 
 fn opened() -> Control {
+    assert!(audio::someone_is_logged_on(), "nobody is logged on at the desktop: Windows would pass only silence");
     let control = Control::open().expect("the control device opens");
     control.hello(contract::CONTRACT_VERSION, qpc() + qpc_frequency() / 10).expect("Hello");
     control
