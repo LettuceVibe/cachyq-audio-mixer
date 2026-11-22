@@ -22,8 +22,8 @@ fn main() {
             Ok(params) => {
                 for p in params {
                     println!(
-                        "  id {:>10}  flags {:#07x}  symbol {:<12} name {:<40} module {:<20} {} … {}  default {}",
-                        p.id, p.flags, p.symbol, p.name, p.module, p.min, p.max, p.default
+                        "  id {:>10}  flags {:#07x}  name {:<40} module {:<20} {} … {}  default {}",
+                        p.id, p.flags, p.name, p.module, p.min, p.max, p.default
                     );
                 }
             }

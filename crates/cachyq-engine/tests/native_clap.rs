@@ -14,7 +14,7 @@ mod native_rig;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-use cachyq_engine::native::clap::{written_symbols, Processing};
+use cachyq_engine::native::clap::{param_id, written_symbols, Encoding, Processing};
 use cachyq_engine::native::clap_fake::FakeClap;
 use cachyq_engine::native::graph::StageSlot;
 use cachyq_engine::native::seams::AudioLink;
@@ -24,6 +24,17 @@ use native_rig::{logged_count, Rig, B1, STRIP1};
 
 fn fake_rig(fake: &FakeClap) -> Rig {
     Rig::new(|engine| Processing::with_bundle(engine, fake.bundle().expect("fake bundle")))
+}
+
+fn raw(rig: &Rig, target: Target, slot: StageSlot, symbol: &str) -> f64 {
+    let handle = rig.link.handle(target, slot).unwrap_or_else(|| panic!("no {slot:?} on {target:?}"));
+    let id = param_id(symbol);
+    handle.read_raw().into_iter().find(|(i, _)| *i == id).unwrap_or_else(|| panic!("no {symbol}")).1
+}
+
+#[track_caller]
+fn about(actual: f64, expected: f64) {
+    assert!((actual - expected).abs() <= 1e-9 * expected.abs().max(1.0), "{actual} is not {expected}");
 }
 
 fn value(rig: &Rig, target: Target, slot: StageSlot, symbol: &str) -> f64 {
@@ -46,8 +57,8 @@ fn every_strip_gets_three_stages_and_every_bus_a_limiter_with_all_keys_written()
 
     // Before the first block the plug-ins still hold their defaults: the
     // values arrive as events at the start of the next block.
-    assert_eq!(value(&rig, strip, StageSlot::Gate, "gt"), 0.01);
-    assert_eq!(value(&rig, b1, StageSlot::Limiter, "boost"), 1.0);
+    assert!((value(&rig, strip, StageSlot::Gate, "gt") - 0.0631).abs() < 1e-6);
+    about(value(&rig, b1, StageSlot::Limiter, "boost"), 1.0);
     rig.sys.run_periods(1);
     let gate = &fake.instances(StageSlot::Gate)[0];
     assert_eq!(gate.blocks_with_events.load(Ordering::Relaxed), 1);
@@ -57,17 +68,23 @@ fn every_strip_gets_three_stages_and_every_bus_a_limiter_with_all_keys_written()
 
     // Plain values, as chapter 40 §2.2 writes them.
     assert!((value(&rig, strip, StageSlot::Gate, "gt") - 0.01).abs() < 1e-6, "-40 dB");
-    assert_eq!(value(&rig, strip, StageSlot::Gate, "hold"), 50.0);
-    assert_eq!(value(&rig, strip, StageSlot::Compressor, "cr"), 4.0);
-    assert_eq!(value(&rig, strip, StageSlot::Equaliser, "ft_0"), 5.0, "low shelf");
-    assert_eq!(value(&rig, strip, StageSlot::Equaliser, "ft_1"), 1.0, "bell");
-    assert_eq!(value(&rig, strip, StageSlot::Equaliser, "ft_3"), 3.0, "high shelf");
-    assert_eq!(value(&rig, strip, StageSlot::Equaliser, "ft_8"), 0.0, "off");
-    assert_eq!(value(&rig, b1, StageSlot::Limiter, "boost"), 0.0);
-    assert_eq!(value(&rig, b1, StageSlot::Limiter, "alr"), 0.0);
+    assert!((value(&rig, strip, StageSlot::Gate, "at") - 20.0).abs() < 1e-6);
+    about(value(&rig, strip, StageSlot::Gate, "hold"), 50.0);
+    about(value(&rig, strip, StageSlot::Compressor, "cr"), 4.0);
+    about(value(&rig, strip, StageSlot::Equaliser, "ft_0"), 5.0);
+    about(value(&rig, strip, StageSlot::Equaliser, "ft_1"), 1.0);
+    about(value(&rig, strip, StageSlot::Equaliser, "ft_3"), 3.0);
+    about(value(&rig, strip, StageSlot::Equaliser, "ft_8"), 0.0);
+    about(value(&rig, b1, StageSlot::Limiter, "boost"), 0.0);
+    about(value(&rig, b1, StageSlot::Limiter, "alr"), 0.0);
     // What the engine never writes keeps the plug-in's default.
-    assert_eq!(value(&rig, strip, StageSlot::Gate, "gr"), 0.0631);
-    assert_eq!(value(&rig, b1, StageSlot::Limiter, "knee"), 1.0);
+    assert!((raw(&rig, strip, StageSlot::Gate, "gr") - Encoding::Db.to_clap(0.0631)).abs() < 1e-9);
+    assert_eq!(raw(&rig, b1, StageSlot::Limiter, "knee"), 0.0);
+    // On the wire the values are in the plug-in's encoding: the threshold
+    // in dB, the attack normalised, the switch as bypass.
+    assert!((raw(&rig, strip, StageSlot::Gate, "gt") + 40.0).abs() < 1e-4);
+    assert_eq!(raw(&rig, strip, StageSlot::Gate, "enabled"), 1.0, "off is bypass 1");
+    assert!(raw(&rig, strip, StageSlot::Gate, "at") > 0.0 && raw(&rig, strip, StageSlot::Gate, "at") < 1.0);
 
     // A change of one stage writes all of that stage's keys, and only
     // that stage's.
@@ -82,7 +99,7 @@ fn every_strip_gets_three_stages_and_every_bus_a_limiter_with_all_keys_written()
     buses[0].limiter.release_ms = 50.0;
     rig.mixer(&strips, &buses);
     rig.sys.run_periods(1);
-    assert_eq!(value(&rig, b1, StageSlot::Limiter, "rt"), 20.0);
+    about(value(&rig, b1, StageSlot::Limiter, "rt"), 20.0);
     // A mixer change that alters no parameter writes nothing.
     strips[0].gain_db = -3.0;
     rig.mixer(&strips, &buses);
@@ -178,8 +195,8 @@ fn a_restart_request_puts_a_fresh_instance_with_the_same_values_in_place() {
     rig.sys.run_periods(2);
     rig.link.housekeeping();
     assert!(old.destroyed.load(Ordering::Acquire));
-    assert_eq!(value(&rig, Target::Strip(1), StageSlot::Compressor, "cr"), 7.5);
-    assert_eq!(value(&rig, Target::Strip(1), StageSlot::Compressor, "enabled"), 1.0);
+    about(value(&rig, Target::Strip(1), StageSlot::Compressor, "cr"), 7.5);
+    about(value(&rig, Target::Strip(1), StageSlot::Compressor, "enabled"), 1.0);
     // The other stages are untouched.
     assert_eq!(fake.instances(StageSlot::Gate).len(), 1);
 }
@@ -242,6 +259,41 @@ fn the_audio_thread_allocates_nothing_while_parameters_change() {
     }
     // The rig's drop checks the counting allocator.
     assert!(fake.instances(StageSlot::Equaliser)[0].events.load(Ordering::Relaxed) >= 41 * 40);
+}
+
+#[test]
+fn parameter_ids_are_lsps_hash_of_the_port_name() {
+    // Ids read from LSP's CLAP build (lsp-plugins 1.2.37, gate_stereo).
+    assert_eq!(param_id("at"), 1_494_745_332);
+    assert_eq!(param_id("gt"), 1_520_180_724);
+    assert_eq!(param_id("gr"), 1_520_108_402);
+    assert_eq!(param_id("hold"), 28_332_920);
+    assert_eq!(param_id("enabled"), 490_312_032, "LV2's enabled is the bypass port");
+}
+
+#[test]
+fn plain_values_are_encoded_as_lsps_clap_build_carries_them() {
+    let gate = |s| Encoding::of(StageSlot::Gate, s).unwrap();
+    // Defaults read from the bundle against their LV2 values.
+    assert!((gate("gt").to_clap(0.0631) + 24.0).abs() < 0.01);
+    // LSP computes in single precision: agreement to 1e-5 of the scale.
+    assert!((gate("at").to_clap(20.0) - 0.726_070_1).abs() < 1e-5);
+    assert!((gate("rt").to_clap(100.0) - 0.779_328_2).abs() < 1e-5);
+    let comp = |s| Encoding::of(StageSlot::Compressor, s).unwrap();
+    assert!((comp("cr").to_clap(4.0) - std::f64::consts::LOG10_2).abs() < 1e-5, "ln 4 / ln 100");
+    let lim = |s| Encoding::of(StageSlot::Limiter, s).unwrap();
+    assert!((lim("rt").to_clap(5.0) - 0.683_640_8).abs() < 1e-5);
+    assert_eq!(lim("rt").to_clap(50.0), 1.0, "beyond the range: the top");
+    let eq = |s| Encoding::of(StageSlot::Equaliser, s).unwrap();
+    assert!((eq("f_0").to_clap(16.0) - 0.060_386_75).abs() < 1e-5);
+    assert!((eq("f_15").to_clap(16_000.0) - (1600f64.ln() / 2400f64.ln())).abs() < 1e-9);
+    assert_eq!(eq("ft_3").to_clap(3.0), 3.0);
+    assert_eq!(gate("enabled").to_clap(1.0), 0.0);
+    // And back.
+    for (e, v) in [(gate("gt"), 0.01), (gate("at"), 1.0), (gate("hold"), 50.0), (comp("cr"), 7.5), (eq("q_2"), 0.7)] {
+        assert!((e.from_clap(e.to_clap(v)) - v).abs() < 1e-9 * v.max(1.0), "{e:?} {v}");
+    }
+    assert_eq!(gate("at").from_clap(gate("at").to_clap(0.0)), 0.0);
 }
 
 #[test]

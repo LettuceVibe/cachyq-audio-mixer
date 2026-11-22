@@ -130,12 +130,11 @@ fn slot_number(slot: StageSlot) -> usize {
 // Parameters
 // ---------------------------------------------------------------------------
 
-/// One parameter of a plug-in as it describes itself.
+/// One parameter of a plug-in as it describes itself, in CLAP's terms: its
+/// range and default are in the plug-in's own encoding (see [`Encoding`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParamInfo {
     pub id: clap_id,
-    /// The LV2 port symbol the parameter stands for.
-    pub symbol: String,
     pub name: String,
     pub module: String,
     pub flags: u32,
@@ -144,9 +143,132 @@ pub struct ParamInfo {
     pub default: f64,
 }
 
-/// The port symbol a parameter carries (chapter 70 §2.5, UNKNOWN 5).
-fn symbol_of(info: &clap_param_info) -> String {
-    c_text(&info.name)
+impl ParamInfo {
+    /// The plug-in reports this parameter (an output such as a meter); the
+    /// host never writes it.
+    pub fn read_only(&self) -> bool {
+        self.flags & clap_sys::ext::params::CLAP_PARAM_IS_READONLY != 0
+    }
+}
+
+/// The name LSP's plug-in framework gives the port behind an LV2 symbol.
+/// LV2's `enabled` switch is the framework's `bypass` port, shown the other
+/// way round (UNKNOWN 5, read from LSP's sources and its LV2 description).
+pub fn port_name(symbol: &str) -> &str {
+    if symbol == "enabled" {
+        "bypass"
+    } else {
+        symbol
+    }
+}
+
+/// The CLAP parameter id LSP's framework gives the port behind `symbol`: a
+/// hash of the port's name (UNKNOWN 5). The length seeds it; each byte is
+/// added, times one of eight primes in turn, after a 7-bit rotation.
+pub fn param_id(symbol: &str) -> clap_id {
+    const PRIMES: [u32; 8] = [0x80ab, 0x815f, 0x8d41, 0x9161, 0x9463, 0x9b77, 0xabc1, 0xb567];
+    let name = port_name(symbol).as_bytes();
+    let mut h = (name.len() as u32).wrapping_mul(PRIMES[0]);
+    for (i, b) in name.iter().enumerate() {
+        h = h.rotate_left(7).wrapping_add(u32::from(*b).wrapping_mul(PRIMES[(i + 1) % 8]));
+    }
+    h
+}
+
+/// How LSP's CLAP build carries a port's plain (LV2) value. The engine
+/// works in chapter 40's plain values throughout; only the host converts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Encoding {
+    /// Switches, filter-type codes: the plain value.
+    Plain,
+    /// The `enabled` switch as the `bypass` port: 1 − value.
+    Bypass,
+    /// A gain: in dB.
+    Db,
+    /// A logarithmic port: 0 … 1 over ln(min) … ln(max), below a floor.
+    Log { min: f64, max: f64 },
+    /// Any other port: 0 … 1 over min … max.
+    Linear { min: f64, max: f64 },
+}
+
+/// Logarithmic ports and gains treat anything below this as this.
+const LOG_FLOOR: f64 = 1e-4;
+/// The lowest gain the framework shows, in dB.
+const DB_FLOOR: f64 = -140.0;
+
+impl Encoding {
+    /// The encoding of a port the engine writes, from the port's LV2
+    /// description (unit, range, logarithmic or not).
+    pub fn of(slot: StageSlot, symbol: &str) -> Option<Encoding> {
+        use Encoding::*;
+        let ms = |max| Log { min: 0.0, max };
+        let slotted = symbol.split_once('_').map(|(head, _)| head);
+        Some(match (slot, symbol, slotted) {
+            (_, "enabled", _) => Bypass,
+            (StageSlot::Gate, "gt", _) => Db,
+            (StageSlot::Gate, "at", _) | (StageSlot::Compressor, "at", _) => ms(2000.0),
+            (StageSlot::Gate, "rt", _) | (StageSlot::Compressor, "rt", _) => ms(5000.0),
+            (StageSlot::Gate, "hold", _) => Linear { min: 0.0, max: 1000.0 },
+            (StageSlot::Compressor, "al" | "mk", _) => Db,
+            (StageSlot::Compressor, "cr", _) => Log { min: 1.0, max: 100.0 },
+            (StageSlot::Limiter, "th", _) => Db,
+            (StageSlot::Limiter, "rt", _) => Log { min: 0.25, max: 20.0 },
+            (StageSlot::Limiter, "boost" | "alr", _) => Plain,
+            (StageSlot::Equaliser, _, Some("ft")) => Plain,
+            (StageSlot::Equaliser, _, Some("f")) => Log { min: 10.0, max: 24_000.0 },
+            (StageSlot::Equaliser, _, Some("g")) => Db,
+            (StageSlot::Equaliser, _, Some("q")) => Linear { min: 0.0, max: 100.0 },
+            _ => return None,
+        })
+    }
+
+    pub fn to_clap(self, plain: f64) -> f64 {
+        match self {
+            Encoding::Plain => plain,
+            Encoding::Bypass => 1.0 - plain,
+            Encoding::Db => {
+                if plain <= 0.0 {
+                    DB_FLOOR
+                } else {
+                    (20.0 * plain.log10()).max(DB_FLOOR)
+                }
+            }
+            Encoding::Log { min, max } => {
+                let (lo, hi) = (min.max(LOG_FLOOR).ln(), max.ln());
+                ((plain.max(LOG_FLOOR).ln() - lo) / (hi - lo)).clamp(0.0, 1.0)
+            }
+            Encoding::Linear { min, max } => ((plain - min) / (max - min)).clamp(0.0, 1.0),
+        }
+    }
+
+    pub fn from_clap(self, value: f64) -> f64 {
+        match self {
+            Encoding::Plain => value,
+            Encoding::Bypass => 1.0 - value,
+            Encoding::Db => 10f64.powf(value / 20.0),
+            Encoding::Log { min, max } => {
+                let (lo, hi) = (min.max(LOG_FLOOR).ln(), max.ln());
+                let v = (value * (hi - lo) + lo).exp();
+                if min < LOG_FLOOR && v <= LOG_FLOOR * 1.000_001 {
+                    min
+                } else {
+                    v
+                }
+            }
+            Encoding::Linear { min, max } => min + value * (max - min),
+        }
+    }
+
+    /// Whether a parameter's CLAP range fits this encoding; a bundle that
+    /// encodes a port otherwise would be written wrong values.
+    fn fits(self, p: &ParamInfo) -> bool {
+        match self {
+            Encoding::Log { .. } | Encoding::Linear { .. } => p.min == 0.0 && p.max == 1.0,
+            Encoding::Bypass => p.min == 0.0 && p.max == 1.0,
+            Encoding::Db => p.max <= 61.0 && p.min < -20.0,
+            Encoding::Plain => p.min >= 0.0 && p.max >= 1.0 && p.max.fract() == 0.0,
+        }
+    }
 }
 
 /// A plug-in's symbol-to-parameter table, built once per plug-in from its
@@ -155,22 +277,39 @@ fn symbol_of(info: &clap_param_info) -> String {
 pub struct Table {
     slot: StageSlot,
     params: Vec<ParamInfo>,
-    /// Write position → index into `params`.
-    written: Vec<usize>,
+    /// Write position → index into `params`, and how its value is carried.
+    written: Vec<(usize, Encoding)>,
     /// `gate:gt` → write position.
     by_key: HashMap<String, usize>,
 }
 
 impl Table {
     fn build(slot: StageSlot, params: Vec<ParamInfo>) -> Result<Table, String> {
-        let by_symbol: HashMap<&str, usize> = params.iter().enumerate().map(|(i, p)| (p.symbol.as_str(), i)).collect();
+        let by_id: HashMap<clap_id, usize> = params.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
         let symbols = written_symbols(slot);
-        let missing: Vec<&str> =
-            symbols.iter().map(String::as_str).filter(|s| !by_symbol.contains_key(s)).collect();
+        let mut missing = Vec::new();
+        let mut odd = Vec::new();
+        let mut written = Vec::new();
+        for s in &symbols {
+            let Some(&at) = by_id.get(&param_id(s)) else {
+                missing.push(s.as_str());
+                continue;
+            };
+            let Some(enc) = Encoding::of(slot, s) else {
+                missing.push(s.as_str());
+                continue;
+            };
+            if !enc.fits(&params[at]) {
+                odd.push(format!("{s} ({} … {})", params[at].min, params[at].max));
+            }
+            written.push((at, enc));
+        }
         if !missing.is_empty() {
             return Err(format!("its parameters lack {}", missing.join(", ")));
         }
-        let written: Vec<usize> = symbols.iter().map(|s| by_symbol[s.as_str()]).collect();
+        if !odd.is_empty() {
+            return Err(format!("these parameters are not carried as expected: {}", odd.join(", ")));
+        }
         let prefix = key_prefix(slot);
         let by_key = symbols.iter().enumerate().map(|(i, s)| (format!("{prefix}:{s}"), i)).collect();
         Ok(Table { slot, params, written, by_key })
@@ -180,21 +319,25 @@ impl Table {
         &self.params
     }
 
+    /// The parameter behind an LV2 port symbol, if the plug-in has it.
     pub fn param(&self, symbol: &str) -> Option<&ParamInfo> {
-        self.params.iter().find(|p| p.symbol == symbol)
+        let id = param_id(symbol);
+        self.params.iter().find(|p| p.id == id)
     }
 
-    /// Lays out one write of the stage: every key in `controls`, clamped to
-    /// its parameter's range as the Linux host clamps a port (chapter 40
-    /// §2.4); positions not written are NaN. A key the stage does not have
-    /// is an error in the caller and is left out with a log line.
+    /// Lays out one write of the stage: every key in `controls`, encoded as
+    /// the plug-in carries it and clamped to the parameter's range, as the
+    /// Linux host clamps a port (chapter 40 §2.4); positions not written
+    /// are NaN. A key the stage does not have is an error in the caller and
+    /// is left out with a log line.
     fn layout(&self, controls: &[Control]) -> Write {
         let mut w = Write::EMPTY;
         for (key, value) in controls {
             match self.by_key.get(key) {
                 Some(&at) => {
-                    let p = &self.params[self.written[at]];
-                    w.values[at] = f64::from(*value).clamp(p.min.min(p.max), p.max.max(p.min));
+                    let (index, enc) = self.written[at];
+                    let p = &self.params[index];
+                    w.values[at] = enc.to_clap(f64::from(*value)).clamp(p.min.min(p.max), p.max.max(p.min));
                 }
                 None => log::warn!("{:?}: no parameter for {key}", self.slot),
             }
@@ -682,7 +825,6 @@ fn read_params(plugin: *const clap_plugin, params: *const clap_plugin_params) ->
             }
             out.push(ParamInfo {
                 id: info.id,
-                symbol: symbol_of(&info),
                 name: c_text(&info.name),
                 module: c_text(&info.module),
                 flags: info.flags,
@@ -801,7 +943,7 @@ impl ClapStage {
                 if value.is_nan() {
                     continue;
                 }
-                let p = &self.table.params[self.table.written[at]];
+                let p = &self.table.params[self.table.written[at].0];
                 list.push(clap_event_param_value {
                     header: clap_event_header {
                         size: std::mem::size_of::<clap_event_param_value>() as u32,
@@ -931,9 +1073,9 @@ impl StageHandle {
         }
     }
 
-    /// Every parameter's current value, as the plug-in reports it. On the
-    /// control thread (chapter 90 WIN-14's read-back).
-    pub fn read_back(&self) -> Vec<(String, f64)> {
+    /// Every parameter's current value as the plug-in reports it, in its
+    /// own encoding, by parameter id. On the control thread.
+    pub fn read_raw(&self) -> Vec<(clap_id, f64)> {
         // SAFETY: `get_value` is a main-thread call; the instance is alive
         // while its handle is.
         unsafe {
@@ -944,10 +1086,21 @@ impl StageHandle {
                 .iter()
                 .filter_map(|p| {
                     let mut v = 0.0;
-                    get(self.plugin, p.id, &mut v).then(|| (p.symbol.clone(), v))
+                    get(self.plugin, p.id, &mut v).then_some((p.id, v))
                 })
                 .collect()
         }
+    }
+
+    /// The current value of every port the engine writes, back in chapter
+    /// 40's plain terms, by LV2 symbol (chapter 90 WIN-14's read-back).
+    pub fn read_back(&self) -> Vec<(String, f64)> {
+        let raw: HashMap<clap_id, f64> = self.read_raw().into_iter().collect();
+        written_symbols(self.slot)
+            .into_iter()
+            .zip(&self.table.written)
+            .filter_map(|(s, (at, enc))| raw.get(&self.table.params[*at].id).map(|v| (s, enc.from_clap(*v))))
+            .collect()
     }
 
     /// Answers what the plug-in asked for since the last call. A callback

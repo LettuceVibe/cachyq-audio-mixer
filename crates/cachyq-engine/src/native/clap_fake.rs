@@ -31,49 +31,80 @@ use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::process::{clap_process, clap_process_status, CLAP_PROCESS_CONTINUE};
 use clap_sys::version::CLAP_VERSION;
 
-use super::clap::{plugin_id, written_symbols, Bundle, ClapError};
+use super::clap::{param_id, plugin_id, written_symbols, Bundle, ClapError, Encoding};
 use super::graph::StageSlot;
 
 const SLOTS: [StageSlot; 4] = [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser, StageSlot::Limiter];
 
-/// One parameter of a fake plug-in.
+/// One parameter of a fake plug-in, in the encoding LSP's CLAP build uses
+/// (`clap::Encoding`): ids hashed from the port name, gains in dB, times
+/// and frequencies normalised, `enabled` as `bypass`.
 #[derive(Debug, Clone)]
 struct Def {
     symbol: String,
+    id: clap_id,
+    encoding: Encoding,
     min: f64,
     max: f64,
     default: f64,
+    read_only: bool,
 }
 
-fn def(symbol: &str, min: f64, max: f64, default: f64) -> Def {
-    Def { symbol: symbol.into(), min, max, default }
+fn range(e: Encoding) -> (f64, f64) {
+    match e {
+        Encoding::Db => (-96.0, 60.0),
+        Encoding::Plain => (0.0, 11.0),
+        _ => (0.0, 1.0),
+    }
 }
 
-/// The parameters of `slot`'s fake: ranges and defaults as chapter 40 §2.3
-/// and §2.4 give them where they say, wide otherwise.
+fn def(slot: StageSlot, symbol: &str, plain_default: f64) -> Def {
+    let encoding = Encoding::of(slot, symbol).unwrap_or(Encoding::Db);
+    let (min, max) = range(encoding);
+    Def {
+        symbol: symbol.into(),
+        id: param_id(symbol),
+        encoding,
+        min,
+        max,
+        default: encoding.to_clap(plain_default),
+        read_only: false,
+    }
+}
+
+/// The parameters of `slot`'s fake, with chapter 40 §2.3's defaults where
+/// it gives them.
 fn defs(slot: StageSlot) -> Vec<Def> {
     let mut out: Vec<Def> = written_symbols(slot)
         .iter()
-        .map(|s| match (slot, s.as_str()) {
-            (_, "enabled") => def(s, 0.0, 1.0, if slot == StageSlot::Limiter { 1.0 } else { 0.0 }),
-            (StageSlot::Gate, "gt") => def(s, 0.000016, 1.0, 0.01),
-            (StageSlot::Compressor, "mk") => def(s, 0.001, 1000.0, 1.0),
-            (StageSlot::Limiter, "th") => def(s, 0.003981, 1.0, 0.891251),
-            (StageSlot::Limiter, "rt") => def(s, 0.25, 20.0, 20.0),
-            (StageSlot::Limiter, "boost" | "alr") => def(s, 0.0, 1.0, 1.0),
-            (StageSlot::Equaliser, g) if g.starts_with("g_") => def(s, 0.01585, 63.1, 1.0),
-            _ => def(s, 0.0, 24_000.0, 0.0),
+        .map(|s| {
+            let plain = match (slot, s.as_str()) {
+                (_, "enabled") => 1.0,
+                (StageSlot::Gate, "gt") => 0.0631,
+                (StageSlot::Limiter, "th") => 1.0,
+                (StageSlot::Limiter, "rt") => 5.0,
+                (StageSlot::Limiter, "boost" | "alr") => 1.0,
+                (StageSlot::Compressor, "mk") => 1.0,
+                (StageSlot::Compressor, "cr") => 4.0,
+                (StageSlot::Equaliser, g) if g.starts_with("g_") => 1.0,
+                (StageSlot::Equaliser, f) if f.starts_with("f_") => 1000.0,
+                _ => 0.0,
+            };
+            def(slot, s, plain)
         })
         .collect();
-    // Ports the engine leaves at their defaults.
-    match slot {
-        StageSlot::Gate => out.push(def("gr", 0.0, 1.0, 0.0631)),
-        StageSlot::Compressor => out.push(def("kn", 0.0631, 1.0, 0.50118)),
-        StageSlot::Equaliser => out.push(def("mode", 0.0, 3.0, 0.0)),
-        StageSlot::Limiter => out.push(def("knee", 0.25, 4.0, 1.0)),
-    }
+    // Ports the engine leaves at their defaults: gains, so in dB.
+    let extra = match slot {
+        StageSlot::Gate => ("gr", 0.0631),
+        StageSlot::Compressor => ("kn", 0.50118),
+        StageSlot::Equaliser => ("g_in", 1.0),
+        StageSlot::Limiter => ("knee", 1.0),
+    };
+    out.push(def(slot, extra.0, extra.1));
     // Something only a plug-in has: an output meter, read-only.
-    out.push(def("meter_out", 0.0, 1.0, 0.0));
+    let mut meter = def(slot, "meter_out", 0.0);
+    meter.read_only = true;
+    out.push(meter);
     out
 }
 
@@ -292,8 +323,9 @@ impl Instance {
         &mut *((*p).plugin_data as *mut Instance)
     }
 
+    /// A port's value in plain terms.
     fn value(&self, symbol: &str) -> f64 {
-        self.params.iter().position(|d| d.symbol == symbol).map_or(0.0, |i| self.values[i])
+        self.params.iter().position(|d| d.symbol == symbol).map_or(0.0, |i| self.params[i].encoding.from_clap(self.values[i]))
     }
 
     unsafe fn thread_check(&self) -> Option<&clap_host_thread_check> {
@@ -411,10 +443,8 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
     CLAP_PROCESS_CONTINUE
 }
 
-/// Parameter ids are the index plus 1000, so an id is never an index.
 fn param_index(i: &Instance, id: clap_id) -> Option<usize> {
-    let at = id.checked_sub(1000)? as usize;
-    (at < i.params.len()).then_some(at)
+    i.params.iter().position(|d| d.id == id)
 }
 
 static PARAMS: clap_plugin_params = clap_plugin_params {
@@ -447,7 +477,10 @@ unsafe extern "C" fn params_info(p: *const clap_plugin, index: u32, out: *mut cl
     let i = Instance::from(p);
     let Some(d) = i.params.get(index as usize) else { return false };
     let mut info: clap_param_info = std::mem::zeroed();
-    info.id = 1000 + index;
+    info.id = d.id;
+    if d.read_only {
+        info.flags = clap_sys::ext::params::CLAP_PARAM_IS_READONLY;
+    }
     for (to, from) in info.name.iter_mut().zip(d.symbol.bytes()) {
         *to = from as c_char;
     }
