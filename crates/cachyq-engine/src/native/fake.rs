@@ -79,7 +79,10 @@ pub struct FakeEndpoint {
     pub key: String,
     pub name: String,
     pub mapped: bool,
+    /// Its removal was asked for (or the handle closed).
     pub removed: bool,
+    /// Its removal has completed: Status says `removed = 1`.
+    pub completed: bool,
 }
 
 /// A block of zeroed, page-aligned memory standing in for the driver's.
@@ -123,7 +126,10 @@ struct DriverEndpoint {
     /// The sample format the driver said in Hello.
     format: SampleFormat,
     mapped: bool,
+    /// The removal was asked for: since when (numbers are reused oldest
+    /// first). When it completes is in `World::going`.
     removed: bool,
+    removed_at: Option<Instant>,
     // ---- the driver's timer
     /// The engine's frame counter at the last boundary, and for how many
     /// boundaries it has stood still.
@@ -311,8 +317,17 @@ struct World {
     handle_open: bool,
     hello_done: bool,
     epoch: i64,
+    /// By number, `1..=MAX_SLOTS`, as the driver's slots.
     endpoints: BTreeMap<u32, DriverEndpoint>,
-    next_number: u32,
+    /// Device nodes on their way out, by instance id (the folded key), and
+    /// when each removal completes.
+    going: BTreeMap<String, Instant>,
+    /// How long a removal takes to complete.
+    removal_takes: Duration,
+    /// Hello is refused (as for an epoch more than an hour away).
+    refuse_hello: bool,
+    /// The driver's root device has gone.
+    root_gone: bool,
     /// Endpoints Windows has not listed yet (by key), for settling tests.
     unlisted: BTreeSet<String>,
     hold_listing: bool,
@@ -427,6 +442,38 @@ impl FakeSystem {
         self.w().refuse_keys.insert(key.to_owned());
     }
 
+    /// Removals complete this long after they are asked for (at once by
+    /// default). Until then Create refuses the key as busy.
+    pub fn removal_takes(&self, d: Duration) {
+        self.w().removal_takes = d;
+    }
+
+    /// Hello is refused with invalid-parameter, as the driver refuses an
+    /// epoch more than an hour from now.
+    pub fn refuse_hello(&self, on: bool) {
+        self.w().refuse_hello = on;
+    }
+
+    /// The driver's root device goes while the handle is open: every
+    /// endpoint reports its removal complete, Windows lists none of them,
+    /// and Create is refused as not ready.
+    pub fn lose_root_device(&self) {
+        let mut w = self.w();
+        w.root_gone = true;
+        let now = Instant::now();
+        let mut keys = Vec::new();
+        for e in w.endpoints.values_mut().filter(|e| !e.removed) {
+            e.removed = true;
+            e.removed_at = Some(now);
+            keys.push(e.key.clone());
+        }
+        w.going.clear();
+        w.hardware.retain(|h| !h.driver_key.as_ref().is_some_and(|k| keys.contains(k)));
+        orphans_to_default(&mut w, &keys);
+        drop(w);
+        self.notify(DeviceEvent::ListChanged);
+    }
+
     /// While on, created endpoints are not listed by "Windows" until
     /// `release_listing` is called.
     pub fn hold_listing(&self, on: bool) {
@@ -451,8 +498,8 @@ impl FakeSystem {
 
     /// Every endpoint the driver holds or held on the current handle.
     pub fn driver_endpoints(&self) -> Vec<FakeEndpoint> {
-        self.w()
-            .endpoints
+        let w = self.w();
+        w.endpoints
             .iter()
             .map(|(n, e)| FakeEndpoint {
                 number: *n,
@@ -461,6 +508,7 @@ impl FakeSystem {
                 name: e.name.clone(),
                 mapped: e.mapped,
                 removed: e.removed,
+                completed: e.removed && FakeDriver::completed(&w, e),
             })
             .collect()
     }
@@ -1111,15 +1159,64 @@ fn orphans_to_default(w: &mut World, keys: &[String]) {
 
 struct FakeDriver(FakeSystem);
 
+/// The driver's endpoint slots: numbers run from 1 to this.
+const MAX_SLOTS: u32 = 32;
+
+/// A key as the device instance id the driver makes of it: what an
+/// instance id may not hold becomes `_`, and letters are folded, because
+/// Windows compares instance ids without case. Two keys with the same
+/// result are one device node.
+pub fn instance_of(key: &str) -> String {
+    key.chars()
+        .map(|c| match c {
+            c if (c as u32) <= 0x20 || (c as u32) > 0x7E || c == ',' || c == '\\' || c == '/' => '_',
+            c => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+/// The name Windows lists a driver endpoint by: the product's short name,
+/// then the label the engine sent, in brackets (owner decision,
+/// 2026-11-22).
+pub fn listed_name(label: &str) -> String {
+    format!("{} ({label})", cachyq_protocol::product::DEVICE_PREFIX.trim_end())
+}
+
 impl FakeDriver {
     fn need_hello(w: &World) -> Result<(), DriverError> {
         if !w.handle_open {
             return Err(DriverError::Failed("no handle".into()));
         }
         if !w.hello_done {
-            return Err(DriverError::Refused("Hello not sent".into()));
+            return Err(DriverError::Refused("Hello not sent (Win32 87)".into()));
         }
         Ok(())
+    }
+
+    /// Whether a removed endpoint's removal has completed.
+    fn completed(w: &World, e: &DriverEndpoint) -> bool {
+        w.root_gone || e.removed_at.is_some_and(|t| t + w.removal_takes <= Instant::now())
+    }
+
+    /// Marks an endpoint removed now; its device node is on its way out.
+    fn start_removal(w: &mut World, number: u32) -> Option<String> {
+        let now = Instant::now();
+        let takes = w.removal_takes;
+        let e = w.endpoints.get_mut(&number).filter(|e| !e.removed)?;
+        e.removed = true;
+        e.removed_at = Some(now);
+        let key = e.key.clone();
+        w.going.insert(instance_of(&key), now + takes);
+        Some(key)
+    }
+
+    /// A number for a new endpoint: a slot never used, else the one whose
+    /// endpoint was removed longest ago.
+    fn free_number(w: &World) -> Option<u32> {
+        let slots = MAX_SLOTS.max(w.max_endpoints.unwrap_or(MIN_ENDPOINTS));
+        (1..=slots).find(|n| !w.endpoints.contains_key(n)).or_else(|| {
+            w.endpoints.iter().filter(|(_, e)| e.removed).min_by_key(|(_, e)| e.removed_at).map(|(n, _)| *n)
+        })
     }
 }
 
@@ -1145,6 +1242,13 @@ impl DriverPort for FakeDriver {
         if !w.handle_open {
             return Err(DriverError::Failed("no handle".into()));
         }
+        if w.refuse_hello {
+            return Err(DriverError::Refused("the epoch is more than an hour from now (Win32 87)".into()));
+        }
+        // Endpoints made carry the first epoch; it cannot be moved under them.
+        if w.endpoints.values().any(|e| !e.removed) && req.epoch_qpc != w.epoch {
+            return Err(DriverError::Refused("another epoch while endpoints exist (Win32 87)".into()));
+        }
         w.hello_done = true;
         w.epoch = req.epoch_qpc;
         Ok(HelloOut {
@@ -1164,22 +1268,32 @@ impl DriverPort for FakeDriver {
         let kind = EndpointKind::from_u32(req.kind);
         w.calls.push(DriverCall::Create { kind: kind.unwrap_or(EndpointKind::Render), key: key.clone(), name: name.clone() });
         Self::need_hello(&w)?;
-        let Some(kind) = kind else { return Err(DriverError::Refused("unknown kind".into())) };
-        if req.key.check().is_err() || req.name.check().is_err() {
-            return Err(DriverError::Refused("bad string".into()));
+        if w.root_gone {
+            return Err(DriverError::Refused("the driver's device is gone (Win32 21)".into()));
         }
-        if w.endpoints.values().any(|e| e.key == key && !e.removed) {
-            return Err(DriverError::Refused("key in use".into()));
+        let Some(kind) = kind else { return Err(DriverError::Refused("unknown kind (Win32 87)".into())) };
+        if req.key.check().is_err() || req.name.check().is_err() {
+            return Err(DriverError::Refused("bad string (Win32 87)".into()));
+        }
+        let instance = instance_of(&key);
+        if w.endpoints.values().any(|e| !e.removed && instance_of(&e.key) == instance) {
+            return Err(DriverError::Refused("key in use (Win32 87)".into()));
+        }
+        let now = Instant::now();
+        w.going.retain(|_, until| *until > now);
+        if w.going.contains_key(&instance) {
+            return Err(DriverError::Busy);
         }
         let live = w.endpoints.values().filter(|e| !e.removed).count() as u32;
         if live >= w.max_endpoints.unwrap_or(MIN_ENDPOINTS) {
-            return Err(DriverError::Refused("endpoint limit".into()));
+            return Err(DriverError::Refused("the endpoint limit is reached (Win32 1816)".into()));
         }
         if w.refuse_keys.contains(&key) {
             return Err(DriverError::Refused("scripted refusal".into()));
         }
-        w.next_number += 1;
-        let number = w.next_number;
+        let Some(number) = Self::free_number(&w) else {
+            return Err(DriverError::Refused("the endpoint limit is reached (Win32 1816)".into()));
+        };
         let block = Arc::new(Block::new(EndpointLayout::LEN));
         let c = block.control();
         c.epoch_qpc.store(w.epoch, Ordering::Release);
@@ -1195,6 +1309,7 @@ impl DriverPort for FakeDriver {
                 format,
                 mapped: false,
                 removed: false,
+                removed_at: None,
                 engine_frames: 0,
                 stood_still: 0,
                 free_running: false,
@@ -1213,7 +1328,7 @@ impl DriverPort for FakeDriver {
         w.hardware.retain(|e| e.driver_key.as_deref() != Some(key.as_str()));
         w.hardware.push(Endpoint {
             id: FakeSystem::endpoint_id_of(&key),
-            name,
+            name: listed_name(&name),
             flow,
             active: true,
             driver_key: Some(key),
@@ -1228,10 +1343,10 @@ impl DriverPort for FakeDriver {
         w.calls.push(DriverCall::Map(endpoint));
         Self::need_hello(&w)?;
         let Some(e) = w.endpoints.get_mut(&endpoint).filter(|e| !e.removed) else {
-            return Err(DriverError::Refused("unknown endpoint".into()));
+            return Err(DriverError::Refused("unknown endpoint (Win32 87)".into()));
         };
         if e.mapped {
-            return Err(DriverError::Refused("already mapped".into()));
+            return Err(DriverError::Refused("already mapped (Win32 87)".into()));
         }
         e.mapped = true;
         Ok(Mapping { base: e.block.ptr, len: e.block.layout.size() })
@@ -1241,11 +1356,13 @@ impl DriverPort for FakeDriver {
         let mut w = self.0.w();
         w.calls.push(DriverCall::Remove(endpoint));
         Self::need_hello(&w)?;
-        let Some(e) = w.endpoints.get_mut(&endpoint).filter(|e| !e.removed) else {
-            return Err(DriverError::Refused("unknown endpoint".into()));
-        };
-        e.removed = true;
-        let key = e.key.clone();
+        match w.endpoints.get(&endpoint) {
+            None => return Err(DriverError::Refused("unknown endpoint (Win32 87)".into())),
+            // Asked again: the removal is already on its way.
+            Some(e) if e.removed => return Ok(()),
+            Some(_) => {}
+        }
+        let key = Self::start_removal(&mut w, endpoint).expect("a live endpoint");
         w.hardware.retain(|h| h.driver_key.as_deref() != Some(key.as_str()));
         orphans_to_default(&mut w, &[key]);
         drop(w);
@@ -1259,29 +1376,26 @@ impl DriverPort for FakeDriver {
         if !w.handle_open {
             return Err(DriverError::Failed("no handle".into()));
         }
-        let mut n = 0;
-        let mut keys = Vec::new();
-        for e in w.endpoints.values_mut().filter(|e| !e.removed) {
-            e.removed = true;
-            keys.push(e.key.clone());
-            n += 1;
-        }
+        let live: Vec<u32> = w.endpoints.iter().filter(|(_, e)| !e.removed).map(|(n, _)| *n).collect();
+        let keys: Vec<String> = live.iter().filter_map(|n| Self::start_removal(&mut w, *n)).collect();
         w.hardware.retain(|h| !h.driver_key.as_ref().is_some_and(|k| keys.contains(k)));
         orphans_to_default(&mut w, &keys);
         drop(w);
         self.0.notify(DeviceEvent::ListChanged);
-        Ok(n)
+        Ok(keys.len() as u32)
     }
 
     fn status(&mut self, endpoint: u32) -> Result<StatusOut, DriverError> {
         let mut w = self.0.w();
         w.calls.push(DriverCall::Status(endpoint));
         Self::need_hello(&w)?;
-        let Some(e) = w.endpoints.get(&endpoint) else { return Err(DriverError::Refused("unknown endpoint".into())) };
+        let Some(e) = w.endpoints.get(&endpoint) else {
+            return Err(DriverError::Refused("unknown endpoint (Win32 87)".into()));
+        };
         let c = e.block.control();
         Ok(StatusOut {
             running: c.running.load(Ordering::Acquire),
-            removed: u32::from(e.removed),
+            removed: u32::from(e.removed && Self::completed(&w, e)),
             counters: cachyq_vad_contract::Counters {
                 free_runs: c.free_runs.load(Ordering::Acquire),
                 missed_periods: c.missed_periods.load(Ordering::Acquire),
@@ -1295,11 +1409,10 @@ impl DriverPort for FakeDriver {
         w.calls.push(DriverCall::Close);
         w.handle_open = false;
         w.hello_done = false;
-        // The handle's clean-up removes whatever is left.
-        let keys: Vec<String> = w.endpoints.values().filter(|e| !e.removed).map(|e| e.key.clone()).collect();
-        for e in w.endpoints.values_mut() {
-            e.removed = true;
-        }
+        // The handle's clean-up removes whatever is left; the numbers end
+        // with the handle.
+        let live: Vec<u32> = w.endpoints.iter().filter(|(_, e)| !e.removed).map(|(n, _)| *n).collect();
+        let keys: Vec<String> = live.iter().filter_map(|n| Self::start_removal(&mut w, *n)).collect();
         w.hardware.retain(|h| !h.driver_key.as_ref().is_some_and(|k| keys.contains(k)));
     }
 }
@@ -1522,6 +1635,91 @@ mod tests {
         assert!(sys.driver_endpoints().iter().all(|e| e.removed), "clean-up on close");
         assert!(sys.live_keys().is_empty());
         let _ = a;
+    }
+
+    #[test]
+    fn a_key_on_its_way_out_is_busy_and_keys_ignore_case() {
+        let sys = FakeSystem::new();
+        let mut seams = sys.seams("/nonexistent");
+        let d = &mut seams.driver;
+        d.open().unwrap();
+        d.hello(&hello()).unwrap();
+        let n = d.create(&create_in(EndpointKind::Render, "cachyq.strip.1", "Music")).unwrap().endpoint;
+        let upper = create_in(EndpointKind::Render, "CachyQ.Strip.1", "Music");
+        assert!(matches!(d.create(&upper), Err(DriverError::Refused(_))), "the same instance id is in use");
+        // Windows lists the label in brackets after the short name.
+        assert_eq!(seams.hardware.endpoints()[0].name, "CachyQ (Music)");
+
+        sys.removal_takes(Duration::from_millis(150));
+        d.remove(n).unwrap();
+        assert_eq!(d.status(n).unwrap().removed, 0, "still on its way out");
+        let again = create_in(EndpointKind::Render, "cachyq.strip.1", "Tunes");
+        assert_eq!(d.create(&again), Err(DriverError::Busy));
+        assert_eq!(d.create(&upper), Err(DriverError::Busy), "busy whatever the case");
+        let other = d.create(&create_in(EndpointKind::Render, "cachyq.strip.2", "Chat")).unwrap().endpoint;
+        assert_ne!(other, n, "a never-used slot first");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(d.status(n).unwrap().removed, 1);
+        let n2 = d.create(&again).unwrap().endpoint;
+        assert_ne!(n2, n);
+        assert_eq!(d.status(n).unwrap().removed, 1, "a removed number answers until it is reused");
+        assert!(d.remove(n).is_ok(), "removing a removed number again is harmless");
+    }
+
+    #[test]
+    fn numbers_are_reused_oldest_first() {
+        let sys = FakeSystem::new();
+        let mut seams = sys.seams("/nonexistent");
+        let d = &mut seams.driver;
+        d.open().unwrap();
+        d.hello(&hello()).unwrap();
+        let mut numbers = Vec::new();
+        for i in 0..MAX_SLOTS {
+            numbers.push(d.create(&create_in(EndpointKind::Render, &format!("k.{i}"), "X")).unwrap().endpoint);
+        }
+        assert_eq!(numbers, (1..=MAX_SLOTS).collect::<Vec<_>>());
+        assert_eq!(
+            d.create(&create_in(EndpointKind::Render, "k.over", "X")),
+            Err(DriverError::Refused("the endpoint limit is reached (Win32 1816)".into()))
+        );
+        d.remove(7).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        d.remove(3).unwrap();
+        assert_eq!(d.create(&create_in(EndpointKind::Render, "k.a", "X")).unwrap().endpoint, 7);
+        assert_eq!(d.create(&create_in(EndpointKind::Render, "k.b", "X")).unwrap().endpoint, 3);
+        assert_eq!(d.status(3).unwrap().removed, 0, "the number belongs to the new endpoint now");
+    }
+
+    #[test]
+    fn hello_is_refused_for_a_far_epoch_or_a_new_one_under_endpoints() {
+        let sys = FakeSystem::new();
+        let mut seams = sys.seams("/nonexistent");
+        let d = &mut seams.driver;
+        d.open().unwrap();
+        sys.refuse_hello(true);
+        assert!(matches!(d.hello(&hello()), Err(DriverError::Refused(_))));
+        sys.refuse_hello(false);
+        d.hello(&hello()).unwrap();
+        d.create(&create_in(EndpointKind::Capture, "cachyq.bus.b1", "B1")).unwrap();
+        assert!(d.hello(&hello()).is_ok(), "the same epoch again");
+        let moved = HelloIn { epoch_qpc: 6, ..hello() };
+        assert!(matches!(d.hello(&moved), Err(DriverError::Refused(_))));
+    }
+
+    #[test]
+    fn a_lost_root_device_removes_everything_and_refuses_creation() {
+        let sys = FakeSystem::new();
+        let mut seams = sys.seams("/nonexistent");
+        seams.driver.open().unwrap();
+        seams.driver.hello(&hello()).unwrap();
+        let n = seams.driver.create(&create_in(EndpointKind::Render, "cachyq.strip.1", "Music")).unwrap().endpoint;
+        sys.lose_root_device();
+        assert_eq!(seams.driver.status(n).unwrap().removed, 1);
+        assert!(seams.hardware.endpoints().is_empty());
+        assert_eq!(
+            seams.driver.create(&create_in(EndpointKind::Render, "cachyq.strip.2", "Chat")),
+            Err(DriverError::Refused("the driver's device is gone (Win32 21)".into()))
+        );
     }
 
     #[test]
