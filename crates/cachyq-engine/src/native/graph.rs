@@ -28,19 +28,19 @@ use std::time::{Duration, Instant};
 
 use cachyq_protocol::{BusId, BusState, Levels, StripKind, StripState, Target};
 use cachyq_vad_contract::{
-    boundary_qpc, capture_write_start, render_read_start, stream_position, EndpointControl, EndpointKind,
-    EndpointLayout, SampleFormat, FRAME_BYTES, PERIOD_FRAMES, SAMPLE_RATE,
+    boundary_qpc, stream_position, EndpointControl, EndpointKind, EndpointLayout, SampleFormat,
+    CAPTURE_WRITE_AHEAD_PERIODS, FRAME_BYTES, PERIOD_FRAMES, SAMPLE_RATE,
 };
 
 use crate::meter::{to_dbfs, FLOOR_DB};
 use crate::names::{bus_nodes, strip_nodes};
 use crate::params::volume_gain;
 
-use super::device::{self, StreamOpener, StreamShared};
+use super::device::{self, OpenedStream, StreamOpener, StreamShared};
 use super::priority;
 use super::resample::{CaptureFeed, FeedCounters, RenderFeed};
 use super::rt::{self, Consumer, Producer, RtCell};
-use super::seams::{AudioChange, AudioLink, BlockClock, Mapping};
+use super::seams::{AudioChange, AudioLink, BlockClock, Flow, Mapping};
 
 /// Frames per block: one period.
 pub const BLOCK: usize = PERIOD_FRAMES as usize;
@@ -53,8 +53,14 @@ const RETIRED_QUEUE: usize = 1024;
 /// and buses, two seconds of blocks. When it is full the newest records are
 /// lost, which only happens while nobody reads the meters.
 const METER_QUEUE: usize = 8192;
-/// How long the control thread waits for a hardware stream to open.
-const OPEN_PATIENCE: Duration = Duration::from_secs(2);
+/// How long a change of the mixer waits for a hardware stream it newly
+/// asks for. A stream that takes longer is taken in when it has opened;
+/// one that is opened again after it ended is never waited for.
+const OPEN_PATIENCE: Duration = Duration::from_millis(500);
+/// An audio thread that dies within this long of its start died quickly;
+/// after `QUICK_DEATHS` such deaths in a row it is not started again.
+const QUICK_DEATH: Duration = Duration::from_secs(10);
+const QUICK_DEATHS: u32 = 3;
 /// The least time between two log lines about the same thing, and between
 /// two tries to reopen a stream.
 const QUIET: Duration = Duration::from_secs(1);
@@ -134,6 +140,12 @@ pub struct Probe(Arc<Stats>);
 impl Probe {
     pub fn blocks(&self) -> u64 {
         self.0.blocks.load(Ordering::Acquire)
+    }
+
+    /// The audio thread is not running: it never started, was stopped,
+    /// or died.
+    pub fn ended(&self) -> bool {
+        self.0.ended.load(Ordering::SeqCst)
     }
 
     pub fn late_blocks(&self) -> u64 {
@@ -226,9 +238,29 @@ impl MeterRecord {
 // A driver endpoint's memory (chapter 70 §1.6; contract version 1)
 // ---------------------------------------------------------------------------
 
-/// The shortest cyclic buffer the engine works on: the period it reads or
-/// writes, the one Windows is in, and one of slack on either side.
-const LEAST_BUFFER_FRAMES: u32 = 4 * PERIOD_FRAMES;
+/// How far ahead of a render stream's position the Windows audio engine may
+/// be writing, as the engine reckons with it: three periods. (The driver
+/// spike saw its writes end 960 to 1 100 frames ahead.) Frames that far
+/// ahead, one buffer length back, may be new audio already.
+const WRITE_AHEAD_FRAMES: u64 = 3 * PERIOD_FRAMES as u64;
+/// The shortest cyclic buffer the engine works on: the period it reads,
+/// the one the position is in, and Windows' writing ahead.
+const LEAST_BUFFER_FRAMES: u32 = 5 * PERIOD_FRAMES;
+/// A stream's run is followed from the first boundary at or after its
+/// start; a start further ahead than this many blocks is left for later.
+const ANCHOR_REACH: u64 = 4;
+
+/// When a block runs.
+struct BlockTime {
+    /// The block's number, and how many periods after its own it runs.
+    block: u64,
+    late: u64,
+    /// The counter at block 0's boundary, its frequency, and its value as
+    /// the block begins.
+    epoch: i64,
+    hz: i64,
+    now: i64,
+}
 
 /// One endpoint's block as the audio thread sees it: a control page and a
 /// cyclic buffer that the Windows audio engine fills (render) or empties
@@ -255,11 +287,26 @@ struct EndpointPort {
 struct PortRt {
     /// The last run of a stream that was counted as unusable.
     odd_generation: Option<u32>,
+    /// The run being followed, and its position at one block's boundary.
+    anchor: Option<Anchor>,
+    /// A capture endpoint's buffer holds nothing but silence.
+    clean: bool,
 }
 
-/// A running stream: when it started and how long its buffer is.
+/// Where a run's position stood at block `block`'s boundary. Every other
+/// block's position follows from it in whole periods.
+#[derive(Clone, Copy)]
+struct Anchor {
+    generation: u32,
+    block: u64,
+    position: u64,
+}
+
+/// A running stream: which run it is, when it started and how long its
+/// buffer is.
 #[derive(Clone, Copy)]
 struct Running {
+    generation: u32,
     run_qpc: i64,
     buffer_frames: u32,
 }
@@ -316,9 +363,36 @@ impl EndpointPort {
                 }
                 return None;
             }
-            return Some(Running { run_qpc, buffer_frames });
+            return Some(Running { generation, run_qpc, buffer_frames });
         }
         None
+    }
+
+    /// The run's position at block `n`'s boundary, in frames; negative for
+    /// a block whose boundary came before the run did.
+    ///
+    /// The position is taken from the counter once per run, at the first
+    /// boundary at or after the run's start, and moves by one period per
+    /// block from there. Taken afresh at every boundary it would step by
+    /// 479 or 481 frames now and then on a counter whose frequency is not a
+    /// multiple of 100, because every boundary is rounded to a whole tick
+    /// by itself. Audio thread only.
+    fn position(&self, run: &Running, n: u64, epoch: i64, hz: i64) -> Option<i64> {
+        // SAFETY: called on the audio thread, one port at a time.
+        let rt = unsafe { self.rt.get() };
+        let anchor = match rt.anchor {
+            Some(a) if a.generation == run.generation => a,
+            _ => {
+                let block = (n..n + ANCHOR_REACH).find(|m| boundary_qpc(epoch, hz, *m) >= run.run_qpc)?;
+                let position = stream_position(boundary_qpc(epoch, hz, block) - run.run_qpc, hz);
+                let a = Anchor { generation: run.generation, block, position };
+                rt.anchor = Some(a);
+                a
+            }
+        };
+        let period = i64::from(PERIOD_FRAMES);
+        let blocks = i64::try_from(n).ok()?.checked_sub(i64::try_from(anchor.block).ok()?)?;
+        i64::try_from(anchor.position).ok()?.checked_add(blocks.checked_mul(period)?)
     }
 
     /// Where one period that starts at stream frame `first` lies in the
@@ -329,24 +403,29 @@ impl EndpointPort {
         (EndpointLayout::frame(first, buffer_frames), BLOCK.min(buffer_frames as usize - at))
     }
 
-    /// A render endpoint's audio for block `n`, whose boundary is at
-    /// counter value `boundary`: the period a program played just before
-    /// it, or silence. Everything behind a stream's position is complete,
-    /// as on hardware, and stays in the buffer for some periods more, so a
-    /// block that runs `late` periods after its own still finds its frames.
-    fn read(&self, boundary: i64, hz: i64, late: u64, scratch: &mut [f32], left: &mut [f32], right: &mut [f32]) {
+    /// A render endpoint's audio for block `n`: the period a program played
+    /// just before the block's boundary, or silence. Everything behind a
+    /// stream's position is complete, as on hardware, and stays in the
+    /// buffer until Windows, writing ahead of the position, comes round to
+    /// it again. A block that runs more than a period after its time does
+    /// no endpoint work (chapter 70 §2.4): it reads silence. Any other
+    /// block reads only while Windows' writing is still some way off its
+    /// frames at `now`, which a buffer of the contract's length always
+    /// gives it.
+    fn read(&self, at: &BlockTime, scratch: &mut [f32], left: &mut [f32], right: &mut [f32]) {
         left.fill(0.0);
         right.fill(0.0);
         let Some(c) = self.control() else { return };
         let Some(run) = self.running(c) else { return };
-        // Windows writes ahead of the position and so comes round to the
-        // block's frames again: a period for where the position is now, one
-        // that it may be ahead, and one of slack.
-        if (late + 4) * u64::from(PERIOD_FRAMES) > u64::from(run.buffer_frames) {
+        let Some(position) = self.position(&run, at.block, at.epoch, at.hz) else { return };
+        if at.late > 0 {
             return;
         }
-        let position = stream_position(boundary - run.run_qpc, hz);
-        let Some(first) = render_read_start(position) else { return };
+        let Ok(first) = u64::try_from(position - i64::from(PERIOD_FRAMES)) else { return };
+        let written_to = stream_position(at.now - run.run_qpc, at.hz) + WRITE_AHEAD_FRAMES;
+        if written_to > first + u64::from(run.buffer_frames) {
+            return;
+        }
         let (offset, head) = Self::span(first, run.buffer_frames);
         // SAFETY: `running` checked that the mapping holds the whole
         // buffer; `span` keeps both pieces inside it. The other side may be
@@ -357,11 +436,13 @@ impl EndpointPort {
             std::ptr::copy_nonoverlapping(base.add(offset), dst, head * 8);
             std::ptr::copy_nonoverlapping(base.add(EndpointLayout::BUFFER), dst.add(head * 8), (BLOCK - head) * 8);
         }
+        // A sample that is no number would spread through every bus.
+        let sound = |v: f32| if v.is_finite() { v } else { 0.0 };
         for (i, pair) in scratch[..BLOCK * 2].chunks_exact(2).enumerate() {
             match self.format {
                 SampleFormat::Float32 => {
-                    left[i] = pair[0];
-                    right[i] = pair[1];
+                    left[i] = sound(pair[0]);
+                    right[i] = sound(pair[1]);
                 }
                 SampleFormat::Int32 => {
                     left[i] = (f64::from(pair[0].to_bits() as i32) / 2_147_483_648.0) as f32;
@@ -371,19 +452,46 @@ impl EndpointPort {
         }
     }
 
+    /// Makes a capture endpoint's whole buffer silence, once, so that a
+    /// stream that runs on it next never begins with audio left from an
+    /// earlier run. Audio thread only.
+    fn clean(&self) {
+        // SAFETY: called on the audio thread, one port at a time.
+        let rt = unsafe { self.rt.get() };
+        if !rt.clean {
+            // SAFETY: a usable mapping holds the contract's whole buffer.
+            unsafe {
+                std::ptr::write_bytes(self.mapping.base.as_ptr().add(EndpointLayout::BUFFER), 0, EndpointLayout::BUFFER_BYTES);
+            }
+            rt.clean = true;
+        }
+    }
+
     /// A capture endpoint's audio from block `n`: what programs will
     /// record. Windows may read everything behind the position, so the
-    /// block writes ahead of it (`capture_write_start`). Nothing is written
-    /// while no stream runs: a stream starts on a buffer of silence.
-    fn write(&self, boundary: i64, hz: i64, late: u64, scratch: &mut [f32], left: &[f32], right: &[f32]) {
+    /// block writes ahead of it. Nothing is written while no stream runs;
+    /// the buffer is made silence then, and again when a run begins that
+    /// the engine did not see the one before end (the driver makes a
+    /// buffer silence only when a stream is opened, not when it runs
+    /// again after a pause or a stop).
+    fn write(&self, at: &BlockTime, scratch: &mut [f32], left: &[f32], right: &[f32]) {
         let Some(c) = self.control() else { return };
-        let Some(run) = self.running(c) else { return };
+        let Some(run) = self.running(c) else {
+            self.clean();
+            return;
+        };
+        // SAFETY: called on the audio thread, one port at a time.
+        if unsafe { self.rt.get() }.anchor.is_none_or(|a| a.generation != run.generation) {
+            self.clean();
+        }
+        let Some(position) = self.position(&run, at.block, at.epoch, at.hz) else { return };
         // The position has reached a late block's frames already, and the
         // driver has made them silence.
-        if late > 0 {
+        if at.late > 0 {
             return;
         }
-        let first = capture_write_start(stream_position(boundary - run.run_qpc, hz));
+        let ahead = CAPTURE_WRITE_AHEAD_PERIODS as i64 * i64::from(PERIOD_FRAMES);
+        let Ok(first) = u64::try_from(position + ahead) else { return };
         let int = |v: f32| {
             let scaled = (f64::from(v) * 2_147_483_648.0).clamp(-2_147_483_648.0, 2_147_483_647.0);
             f32::from_bits(if v.is_nan() { 0 } else { scaled as i32 as u32 })
@@ -403,6 +511,7 @@ impl EndpointPort {
         let (offset, head) = Self::span(first, run.buffer_frames);
         // SAFETY: as in `read`.
         unsafe {
+            self.rt.get().clean = false;
             let base = self.mapping.base.as_ptr();
             let src = scratch.as_ptr() as *const u8;
             std::ptr::copy_nonoverlapping(src, base.add(offset), head * 8);
@@ -593,6 +702,12 @@ impl AudioThread {
         rt::flush_denormals();
         rt::mark_realtime(true);
         let stats = self.stats.clone();
+        // Blocks whose time passed before the thread existed are nobody's
+        // late blocks: it begins at the next boundary.
+        let now = self.clock.now();
+        if now > self.due(self.next) {
+            self.next = self.period_at(now) + 1;
+        }
         loop {
             self.clock.wait_until(self.due(self.next), &stats.stop);
             let stall = stats.stall.swap(0, Ordering::AcqRel);
@@ -658,7 +773,7 @@ impl AudioThread {
         self.take_changes();
         let now = self.clock.now();
         let hz = self.frequency;
-        let boundary = self.due(n);
+        let at = BlockTime { block: n, late, epoch: self.epoch, hz, now };
         let Plan { strips, buses, endpoints } = &mut *self.plan;
         let scratch = &mut self.scratch[..];
 
@@ -673,7 +788,7 @@ impl AudioThread {
                     left.fill(0.0);
                     right.fill(0.0);
                 }
-                Source::Endpoint(port) => port.read(boundary, hz, late, scratch, left, right),
+                Source::Endpoint(port) => port.read(&at, scratch, left, right),
                 // SAFETY: the audio thread; a stream belongs to one strip.
                 Source::Capture(port) => unsafe { port.feed.get() }.read(now, hz, left, right),
             }
@@ -706,7 +821,7 @@ impl AudioThread {
             rt.meter.add(left, right);
             match sink {
                 Sink::Nowhere => {}
-                Sink::Endpoint(port) => port.write(boundary, hz, late, scratch, left, right),
+                Sink::Endpoint(port) => port.write(&at, scratch, left, right),
                 // SAFETY: the audio thread; a stream belongs to one bus.
                 Sink::Render(port) => unsafe { port.feed.get() }.write(now, hz, left, right),
             }
@@ -790,6 +905,10 @@ struct LiveEndpoint {
 struct Hardware<P> {
     device: String,
     port: Option<Arc<P>>,
+    /// An open under way. While there is one, no other is started.
+    opening: Option<device::Opening>,
+    /// The open under way was said to be slow.
+    slow: bool,
     tried: Instant,
     underruns: Watched,
     resyncs: Watched,
@@ -801,12 +920,70 @@ impl<P> Hardware<P> {
         Hardware {
             device: device.to_owned(),
             port: None,
+            opening: None,
+            slow: false,
             tried: Instant::now(),
             underruns: Watched::default(),
             resyncs: Watched::default(),
             device_side: Watched::default(),
         }
     }
+}
+
+/// One side of `Engine::sync_streams`: the capture streams of hardware
+/// strips, or the render streams of A buses.
+#[allow(clippy::too_many_arguments)]
+fn sync_side<K: Ord + Copy, P>(
+    streams: &mut BTreeMap<K, Hardware<P>>,
+    wanted: BTreeMap<K, String>,
+    flow: Flow,
+    retry: bool,
+    opener: Option<&Arc<dyn StreamOpener>>,
+    clock: &dyn BlockClock,
+    ended: impl Fn(&P) -> bool,
+    make: impl Fn(&str, OpenedStream) -> Result<P, String>,
+) -> bool {
+    let what = if flow == Flow::Capture { "capture" } else { "render" };
+    let before = streams.len();
+    // An open under way for a stream no longer wanted is let go of with it.
+    streams.retain(|id, hw| wanted.get(id) == Some(&hw.device));
+    let mut changed = streams.len() != before;
+    for (id, device) in wanted {
+        let fresh = !streams.contains_key(&id);
+        let hw = streams.entry(id).or_insert_with(|| Hardware::wanted(&device));
+        let dead = hw.port.as_ref().is_none_or(|p| ended(p));
+        let due = fresh || (dead && retry && hw.tried.elapsed() >= QUIET);
+        if let (true, None, Some(opener)) = (due, &hw.opening, opener) {
+            hw.tried = Instant::now();
+            hw.slow = false;
+            match device::begin_open(opener, clock.another(), &device, flow) {
+                Ok(opening) => hw.opening = Some(opening),
+                Err(e) => log::warn!("could not open a {what} stream on {device}: {e}"),
+            }
+        }
+        let Some(opening) = &hw.opening else { continue };
+        match opening.take(if fresh { OPEN_PATIENCE } else { Duration::ZERO }) {
+            Some(opened) => {
+                hw.opening = None;
+                match opened.and_then(|stream| make(&device, stream)) {
+                    Ok(port) => {
+                        hw.port = Some(Arc::new(port));
+                        changed = true;
+                    }
+                    Err(e) => {
+                        log::warn!("could not open a {what} stream on {device}: {e}");
+                        changed |= hw.port.take().is_some();
+                    }
+                }
+            }
+            None if !hw.slow && hw.tried.elapsed() >= OPEN_PATIENCE => {
+                hw.slow = true;
+                log::warn!("the {what} stream on {device} is slow to open; it is taken in when it has");
+            }
+            None => {}
+        }
+    }
+    changed
 }
 
 /// The audio side of the engine, as the control thread holds it.
@@ -822,6 +999,11 @@ pub struct Engine {
     /// Handed to the audio thread when it starts.
     thread_ends: Option<(Consumer<Change>, Producer<Retired>, Producer<MeterRecord>)>,
     thread: Option<JoinHandle<Box<Plan>>>,
+    /// Block 0's due time, when the thread was last started, and how many
+    /// times in a row it died quickly.
+    epoch: i64,
+    started: Instant,
+    quick_deaths: u32,
     format: SampleFormat,
     endpoints: BTreeMap<String, LiveEndpoint>,
     strips: Vec<StripState>,
@@ -855,6 +1037,9 @@ impl Engine {
             meter_records,
             thread_ends: Some((change_rx, retired_tx, meter_tx)),
             thread: None,
+            epoch: 0,
+            started: Instant::now(),
+            quick_deaths: 0,
             format: SampleFormat::Float32,
             endpoints: BTreeMap::new(),
             strips: Vec::new(),
@@ -929,14 +1114,19 @@ impl Engine {
 
     fn start(&mut self, epoch: i64, format: SampleFormat) {
         self.format = format;
-        let Some((changes, retired, meters)) = self.thread_ends.take() else {
+        let Some(ends) = self.thread_ends.take() else {
             log::warn!("the audio thread was started twice");
             return;
         };
+        self.epoch = epoch;
+        self.spawn(ends);
+    }
+
+    fn spawn(&mut self, (changes, retired, meters): (Consumer<Change>, Producer<Retired>, Producer<MeterRecord>)) {
         let audio = AudioThread {
             clock: self.clock.another(),
             frequency: self.clock.frequency().max(1),
-            epoch,
+            epoch: self.epoch,
             changes,
             retired,
             meters,
@@ -945,7 +1135,9 @@ impl Engine {
             next: 0,
             scratch: vec![0.0; BLOCK * 2],
         };
+        self.stats.in_block.store(0, Ordering::SeqCst);
         self.stats.ended.store(false, Ordering::SeqCst);
+        self.started = Instant::now();
         match thread::Builder::new().name("cachyq-audio".into()).spawn(move || audio.run()) {
             Ok(handle) => self.thread = Some(handle),
             Err(e) => {
@@ -953,6 +1145,46 @@ impl Engine {
                 log::error!("could not start the audio thread: {e}");
             }
         }
+    }
+
+    /// Notices an audio thread that has died, says so, and starts another
+    /// on the mixer as it is. A thread that keeps dying is left dead: a
+    /// fault that comes back with every block would only fill the log.
+    fn revive(&mut self) {
+        let dead = self.stats.ended.load(Ordering::SeqCst) && !self.stats.stop.load(Ordering::Acquire);
+        let Some(handle) = self.thread.take_if(|_| dead) else { return };
+        let why = match handle.join() {
+            Ok(plan) => {
+                drop(plan);
+                "it ended by itself".to_owned()
+            }
+            Err(panic) => match (panic.downcast_ref::<&str>(), panic.downcast_ref::<String>()) {
+                (Some(s), _) => format!("it panicked: {s}"),
+                (_, Some(s)) => format!("it panicked: {s}"),
+                _ => "it panicked".to_owned(),
+            },
+        };
+        self.quick_deaths = if self.started.elapsed() < QUICK_DEATH { self.quick_deaths + 1 } else { 1 };
+        if self.quick_deaths >= QUICK_DEATHS {
+            log::error!(
+                "the audio thread died ({why}), the {} time in a row: it is not started again and the mixer stays silent",
+                ["first", "second", "third"][QUICK_DEATHS as usize - 1]
+            );
+            return;
+        }
+        log::error!("the audio thread died ({why}); starting it again");
+        // The old rings' other ends went with the thread, and what was
+        // still in them is freed here. The new thread gets new ones and the
+        // whole plan again.
+        self.free_retired();
+        let (changes, change_rx) = rt::ring(CHANGE_QUEUE);
+        let (retired_tx, retired) = rt::ring(RETIRED_QUEUE);
+        let (meter_tx, meter_records) = rt::ring(METER_QUEUE);
+        self.changes = changes;
+        self.retired = retired;
+        self.meter_records = meter_records;
+        self.spawn((change_rx, retired_tx, meter_tx));
+        self.rebuild();
     }
 
     fn stop(&mut self) {
@@ -975,82 +1207,61 @@ impl Engine {
 
     /// Waits until the audio thread is outside a block. An endpoint revoked
     /// before this returns is not touched after it.
+    ///
+    /// However long the block takes, this waits: going on would let the
+    /// driver unmap memory the block still uses, and that ends the whole
+    /// process. A thread that has died counts as outside.
     fn wait_out_of_block(&self) {
         let began = Instant::now();
+        let mut said = false;
         while self.stats.in_block.load(Ordering::SeqCst) != 0 && !self.stats.ended.load(Ordering::SeqCst) {
-            if began.elapsed() > Duration::from_secs(2) {
-                log::error!("the audio thread did not leave its block; going on without it");
-                return;
+            let waited = began.elapsed();
+            if waited > Duration::from_secs(2) && !said {
+                said = true;
+                log::error!("the audio thread has been in one block for 2 s; waiting for it to leave");
             }
-            std::hint::spin_loop();
+            if waited > Duration::from_millis(2) {
+                thread::sleep(Duration::from_millis(1));
+            } else {
+                std::hint::spin_loop();
+            }
         }
     }
 
     // ---- hardware streams ----------------------------------------------------------
 
-    fn open_capture(&self, device: &str) -> Option<Arc<CapturePort>> {
-        let opener = self.opener.as_ref()?;
-        let opened = device::open_capture(opener, self.clock.another(), device, OPEN_PATIENCE).and_then(|stream| {
-            let (shared, counters) = (stream.shared.clone(), Arc::new(FeedCounters::default()));
-            let format = stream.format;
-            let feed = CaptureFeed::new(stream, counters.clone())?;
-            log::info!("capturing from {device}: {format:?}, resampler delay {} frames", feed.delay_frames());
-            Ok(CapturePort { device: device.to_owned(), feed: RtCell::new(feed), shared, counters })
-        });
-        match opened {
-            Ok(port) => Some(Arc::new(port)),
-            Err(e) => {
-                log::warn!("could not open a capture stream on {device}: {e}");
-                None
-            }
-        }
-    }
-
-    fn open_render(&self, device: &str) -> Option<Arc<RenderPort>> {
-        let opener = self.opener.as_ref()?;
-        let opened = device::open_render(opener, self.clock.another(), device, OPEN_PATIENCE).and_then(|stream| {
-            let (shared, counters) = (stream.shared.clone(), Arc::new(FeedCounters::default()));
-            let format = stream.format;
-            let feed = RenderFeed::new(stream, counters.clone())?;
-            log::info!("playing to {device}: {format:?}, resampler delay {} frames", feed.delay_frames());
-            Ok(RenderPort { device: device.to_owned(), feed: RtCell::new(feed), shared, counters })
-        });
-        match opened {
-            Ok(port) => Some(Arc::new(port)),
-            Err(e) => {
-                log::warn!("could not open a render stream on {device}: {e}");
-                None
-            }
-        }
-    }
-
     /// Opens the streams the mixer now needs and lets go of the others.
     /// With `retry`, also tries again where a stream ended or never opened.
     /// True when anything changed.
+    ///
+    /// No open is waited for longer than `OPEN_PATIENCE`, and only one
+    /// that a change of the mixer newly asks for is waited for at all: a
+    /// device that is slow to open, or never answers, must not hold the
+    /// control thread. Its stream is taken in by a later call.
     fn sync_streams(&mut self, retry: bool) -> bool {
-        let mut changed = false;
-
         let wanted: BTreeMap<u32, String> = self
             .strips
             .iter()
             .filter(|s| s.kind == StripKind::Hardware && s.online)
             .filter_map(|s| Some((s.id, s.hw_key.clone()?)))
             .collect();
-        let before = self.captures.len();
-        self.captures.retain(|id, hw| wanted.get(id) == Some(&hw.device));
-        changed |= self.captures.len() != before;
-        for (id, device) in wanted {
-            let fresh = !self.captures.contains_key(&id);
-            let hw = self.captures.entry(id).or_insert_with(|| Hardware::wanted(&device));
-            let dead = hw.port.as_ref().is_none_or(|p| p.shared.ended.load(Ordering::Acquire));
-            if fresh || (dead && retry && hw.tried.elapsed() >= QUIET) {
-                let port = self.open_capture(&device);
-                let hw = self.captures.get_mut(&id).expect("just inserted");
-                hw.tried = Instant::now();
-                changed |= port.is_some() || hw.port.is_some();
-                hw.port = port;
-            }
-        }
+        let mut changed = sync_side(
+            &mut self.captures,
+            wanted,
+            Flow::Capture,
+            retry,
+            self.opener.as_ref(),
+            &*self.clock,
+            |p: &CapturePort| p.shared.ended.load(Ordering::Acquire),
+            |device, stream| {
+                let OpenedStream::Capture(stream) = stream else { return Err("it opened the wrong way round".into()) };
+                let (shared, counters) = (stream.shared.clone(), Arc::new(FeedCounters::default()));
+                let format = stream.format;
+                let feed = CaptureFeed::new(stream, counters.clone())?;
+                log::info!("capturing from {device}: {format:?}, resampler delay {} frames", feed.delay_frames());
+                Ok(CapturePort { device: device.to_owned(), feed: RtCell::new(feed), shared, counters })
+            },
+        );
 
         let wanted: BTreeMap<BusId, String> = self
             .buses
@@ -1058,21 +1269,23 @@ impl Engine {
             .filter(|b| b.id.is_a() && b.online)
             .filter_map(|b| Some((b.id, b.target_hw_key.clone()?)))
             .collect();
-        let before = self.renders.len();
-        self.renders.retain(|id, hw| wanted.get(id) == Some(&hw.device));
-        changed |= self.renders.len() != before;
-        for (id, device) in wanted {
-            let fresh = !self.renders.contains_key(&id);
-            let hw = self.renders.entry(id).or_insert_with(|| Hardware::wanted(&device));
-            let dead = hw.port.as_ref().is_none_or(|p| p.shared.ended.load(Ordering::Acquire));
-            if fresh || (dead && retry && hw.tried.elapsed() >= QUIET) {
-                let port = self.open_render(&device);
-                let hw = self.renders.get_mut(&id).expect("just inserted");
-                hw.tried = Instant::now();
-                changed |= port.is_some() || hw.port.is_some();
-                hw.port = port;
-            }
-        }
+        changed |= sync_side(
+            &mut self.renders,
+            wanted,
+            Flow::Render,
+            retry,
+            self.opener.as_ref(),
+            &*self.clock,
+            |p: &RenderPort| p.shared.ended.load(Ordering::Acquire),
+            |device, stream| {
+                let OpenedStream::Render(stream) = stream else { return Err("it opened the wrong way round".into()) };
+                let (shared, counters) = (stream.shared.clone(), Arc::new(FeedCounters::default()));
+                let format = stream.format;
+                let feed = RenderFeed::new(stream, counters.clone())?;
+                log::info!("playing to {device}: {format:?}, resampler delay {} frames", feed.delay_frames());
+                Ok(RenderPort { device: device.to_owned(), feed: RtCell::new(feed), shared, counters })
+            },
+        );
         changed
     }
 
@@ -1256,6 +1469,7 @@ impl AudioLink for Engine {
     }
 
     fn housekeeping(&mut self) {
+        self.revive();
         self.flush();
         if self.sync_streams(true) {
             self.rebuild();
@@ -1273,6 +1487,99 @@ impl Drop for Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An endpoint's block made by hand: zeroed, page-aligned, with a
+    /// running stream of the contract's buffer length.
+    struct HandBlock(Vec<u64>);
+
+    impl HandBlock {
+        fn new() -> HandBlock {
+            HandBlock(vec![0u64; EndpointLayout::LEN / 8])
+        }
+
+        fn mapping(&mut self) -> Mapping {
+            Mapping { base: std::ptr::NonNull::new(self.0.as_mut_ptr() as *mut u8).unwrap(), len: EndpointLayout::LEN }
+        }
+
+        fn control(&self) -> &EndpointControl {
+            // SAFETY: the block starts with the control page; all atomics.
+            unsafe { &*(self.0.as_ptr() as *const EndpointControl) }
+        }
+
+        fn run(&self, run_qpc: i64) {
+            let c = self.control();
+            c.running.store(0, Ordering::Release);
+            c.stream_run_qpc.store(run_qpc, Ordering::Release);
+            c.buffer_frames.store(cachyq_vad_contract::BUFFER_FRAMES, Ordering::Release);
+            c.run_generation.fetch_add(1, Ordering::AcqRel);
+            c.running.store(1, Ordering::Release);
+        }
+
+        /// Frame `frame` of the stream: its own number on the left, as an
+        /// integer sample.
+        fn sample(&mut self, frame: u64) -> &mut i32 {
+            let at = EndpointLayout::frame(frame, cachyq_vad_contract::BUFFER_FRAMES);
+            // SAFETY: inside the block, aligned for a 32-bit sample.
+            unsafe { &mut *((self.0.as_mut_ptr() as *mut u8).add(at) as *mut i32) }
+        }
+    }
+
+    /// The frame number a sample written by `HandBlock::sample` reads as.
+    fn frame_of(sample: f32) -> i64 {
+        (f64::from(sample) * 2_147_483_648.0).round() as i64
+    }
+
+    #[test]
+    fn a_streams_blocks_follow_each_other_at_any_counter_frequency() {
+        // W7's finding 1: the classic counters that are no multiple of 100.
+        for hz in [10_000_000i64, 24_000_000, 3_579_545, 14_318_180, 2_441_406] {
+            let epoch = 987_654_321i64;
+            for start in 0..400i64 {
+                let mut block = HandBlock::new();
+                let render = EndpointPort::new(EndpointKind::Render, block.mapping(), SampleFormat::Int32);
+                let mut capture_block = HandBlock::new();
+                let capture = EndpointPort::new(EndpointKind::Capture, capture_block.mapping(), SampleFormat::Int32);
+                let run_qpc = epoch + 3 * hz / 100 + start * 7_919 % (hz / 50);
+                block.run(run_qpc);
+                capture_block.run(run_qpc);
+                let (mut scratch, mut left, mut right) = (vec![0f32; BLOCK * 2], vec![0f32; BLOCK], vec![0f32; BLOCK]);
+                let (mut filled, mut last, mut last_written) = (0u64, None::<i64>, None::<i64>);
+                for n in 0..40u64 {
+                    let boundary = boundary_qpc(epoch, hz, n);
+                    let at = BlockTime { block: n, late: 0, epoch, hz, now: boundary };
+                    // Windows has written everything behind the position.
+                    let position = stream_position(boundary - run_qpc, hz);
+                    while filled < position + 2 {
+                        *block.sample(filled) = filled as i32;
+                        filled += 1;
+                    }
+                    render.read(&at, &mut scratch, &mut left, &mut right);
+                    if boundary >= run_qpc && position >= 482 {
+                        let first = frame_of(left[0]);
+                        assert_eq!(frame_of(left[BLOCK - 1]), first + 479, "{hz} Hz, start {start}, block {n}");
+                        assert!((first + 480 - position as i64).abs() <= 1, "{hz} Hz: read {first} at position {position}");
+                        if let Some(before) = last {
+                            assert_eq!(first, before + 480, "{hz} Hz, start {start}, block {n}: a frame twice or skipped");
+                        }
+                        last = Some(first);
+                    }
+                    // The capture side: each block's frames follow the last.
+                    let marks: Vec<f32> = (0..BLOCK).map(|i| (n * 480 + i as u64 + 1) as f32 / 2_147_483_648.0).collect();
+                    capture.write(&at, &mut scratch, &marks, &marks);
+                    if boundary >= run_qpc {
+                        let first =
+                            (0..2560u64).find(|f| *capture_block.sample(*f) as u64 == n * 480 + 1).map(|f| f as i64);
+                        let first = first.expect("the block was written");
+                        if let Some(before) = last_written {
+                            assert_eq!(first, (before + 480) % 2560, "{hz} Hz, start {start}, block {n}: a hole or an overwrite");
+                        }
+                        last_written = Some(first);
+                    }
+                }
+                assert!(last.is_some() && last_written.is_some());
+            }
+        }
+    }
 
     #[test]
     fn a_steady_gain_is_exact_and_a_change_is_a_ramp() {

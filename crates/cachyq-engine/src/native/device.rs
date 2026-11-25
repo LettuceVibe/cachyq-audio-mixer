@@ -24,6 +24,8 @@ use super::seams::{BlockClock, Flow};
 /// The ring between a device I/O thread and the audio thread, in device
 /// periods.
 pub const RING_PERIODS: usize = 8;
+/// A stream whose event has not fired for this long counts as lost.
+const EVENT_PATIENCE_SECONDS: i64 = 2;
 
 /// Frames converted at a time, so the thread's scratch buffer is fixed.
 const CHUNK: usize = 512;
@@ -157,54 +159,57 @@ enum RingEnd {
 
 type Opened = Result<(StreamFormat, RingEnd, Arc<StreamShared>), String>;
 
-/// Starts the I/O thread of a capture stream on endpoint `id` and waits, at
-/// most `patience`, for it to open the stream.
-pub fn open_capture(
-    opener: &Arc<dyn StreamOpener>,
-    clock: Box<dyn BlockClock>,
-    id: &str,
-    patience: Duration,
-) -> Result<CaptureStream, String> {
-    match open(opener, clock, id, Flow::Capture, patience)? {
-        (format, RingEnd::Capture(frames), shared) => Ok(CaptureStream { format, frames, shared }),
-        _ => Err("the stream opened the wrong way round".into()),
+/// A stream that has opened: the audio thread's half of it.
+pub enum OpenedStream {
+    Capture(CaptureStream),
+    Render(RenderStream),
+}
+
+/// A stream being opened on its own I/O thread. Nobody has to wait for it:
+/// a device may take seconds to open, or never answer. Dropping this
+/// before the answer came makes the thread end when the open returns.
+pub struct Opening {
+    rx: mpsc::Receiver<Opened>,
+}
+
+impl Opening {
+    /// The answer, if it has come or comes within `patience`.
+    pub fn take(&self, patience: Duration) -> Option<Result<OpenedStream, String>> {
+        let opened = if patience.is_zero() {
+            match self.rx.try_recv() {
+                Ok(opened) => opened,
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => Err("the device thread ended without an answer".into()),
+            }
+        } else {
+            match self.rx.recv_timeout(patience) {
+                Ok(opened) => opened,
+                Err(mpsc::RecvTimeoutError::Timeout) => return None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err("the device thread ended without an answer".into()),
+            }
+        };
+        Some(opened.map(|(format, end, shared)| match end {
+            RingEnd::Capture(frames) => OpenedStream::Capture(CaptureStream { format, frames, shared }),
+            RingEnd::Render(frames) => OpenedStream::Render(RenderStream { format, frames, shared }),
+        }))
     }
 }
 
-/// As [`open_capture`], for a render stream.
-pub fn open_render(
-    opener: &Arc<dyn StreamOpener>,
-    clock: Box<dyn BlockClock>,
-    id: &str,
-    patience: Duration,
-) -> Result<RenderStream, String> {
-    match open(opener, clock, id, Flow::Render, patience)? {
-        (format, RingEnd::Render(frames), shared) => Ok(RenderStream { format, frames, shared }),
-        _ => Err("the stream opened the wrong way round".into()),
-    }
-}
-
-fn open(
+/// Starts the I/O thread of a stream on endpoint `id`, which opens the
+/// stream by itself. Returns at once.
+pub fn begin_open(
     opener: &Arc<dyn StreamOpener>,
     clock: Box<dyn BlockClock>,
     id: &str,
     flow: Flow,
-    patience: Duration,
-) -> Result<(StreamFormat, RingEnd, Arc<StreamShared>), String> {
+) -> Result<Opening, String> {
     let (tx, rx) = mpsc::channel::<Opened>();
     let (opener, device) = (opener.clone(), id.to_owned());
-    let spawned = thread::Builder::new().name("cachyq-device-io".into()).spawn(move || {
-        io_thread(opener, clock, device, flow, tx);
-    });
-    if let Err(e) = spawned {
-        return Err(format!("could not start the device thread: {e}"));
-    }
-    match rx.recv_timeout(patience) {
-        Ok(opened) => opened,
-        // The thread goes on by itself; when the open comes back at last it
-        // finds nobody listening and ends.
-        Err(_) => Err(format!("the device did not open within {patience:?}")),
-    }
+    thread::Builder::new()
+        .name("cachyq-device-io".into())
+        .spawn(move || io_thread(opener, clock, device, flow, tx))
+        .map_err(|e| format!("could not start the device thread: {e}"))?;
+    Ok(Opening { rx })
 }
 
 fn io_thread(
@@ -268,16 +273,25 @@ fn run(
     if let Err(e) = stream.start() {
         return Some(e);
     }
+    let patience = clock.frequency().max(1).saturating_mul(EVENT_PATIENCE_SECONDS);
+    let mut last_event = clock.now();
     loop {
         if shared.stop.load(Ordering::Acquire) {
             return None;
         }
         match stream.wait(&shared.stop) {
             Ok(true) => {}
+            // Some devices stop signalling without invalidating their
+            // stream (after sleep and resume, for one). Such a stream is
+            // given up, so that it is opened afresh.
+            Ok(false) if clock.now().saturating_sub(last_event) > patience => {
+                return Some(StreamLost(format!("its event has not fired for {EVENT_PATIENCE_SECONDS} s")));
+            }
             Ok(false) => continue,
             Err(e) => return Some(e),
         }
         let at = clock.now();
+        last_event = at;
         let result = match &mut ring {
             Mover::Capture(producer) => stream.capture(&mut |bytes, frames, silent| {
                 let mut done = 0;
@@ -332,7 +346,8 @@ fn run(
 
 fn sample_in(kind: SampleType, b: &[u8]) -> f32 {
     match kind {
-        SampleType::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        // A sample that is no number would spread through every bus.
+        SampleType::F32 => Some(f32::from_le_bytes([b[0], b[1], b[2], b[3]])).filter(|v| v.is_finite()).unwrap_or(0.0),
         SampleType::I16 => f32::from(i16::from_le_bytes([b[0], b[1]])) / 32_768.0,
         SampleType::I24 => (i32::from_le_bytes([0, b[0], b[1], b[2]]) >> 8) as f32 / 8_388_608.0,
         SampleType::I32 => (f64::from(i32::from_le_bytes([b[0], b[1], b[2], b[3]])) / 2_147_483_648.0) as f32,

@@ -159,6 +159,21 @@ impl Rig {
         self.engine.drain_meters()
     }
 
+    /// Runs the audio side's housekeeping until `done` says so: an open
+    /// that it begins is taken in by a later call.
+    #[track_caller]
+    fn housekeep_until(&mut self, what: &str, done: impl Fn(&Rig) -> bool) {
+        let began = Instant::now();
+        loop {
+            self.engine.housekeeping();
+            if done(self) {
+                return;
+            }
+            assert!(began.elapsed() < Duration::from_secs(10), "waited 10 s for {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// The counter value of the boundary the fake driver served last.
     fn last_boundary_qpc(&self) -> i64 {
         self.sys.boundary_qpc(self.sys.next_boundary() - 1)
@@ -445,22 +460,27 @@ fn blocks_are_due_at_absolute_times_and_a_late_thread_runs_at_most_two() {
 }
 
 #[test]
-fn a_block_one_period_late_still_reads_its_own_period() {
+fn a_block_more_than_a_period_late_does_no_endpoint_work() {
+    // Chapter 70 §2.4: of the two blocks a late thread runs back to back,
+    // the older reads silence from virtual strips and writes no B bus.
     let mut rig = Rig::new();
     rig.reference_chain();
     assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
     assert!(rig.sys.record(B1));
     rig.sys.run_periods(10);
 
-    // Woken a period and a half late: two blocks back to back. The render
-    // buffer still holds the late block's period, so the strip hears no
-    // gap; the recorder loses the one period nobody wrote in time.
-    rig.probe.stall(3 * FAKE_PERIOD / 2);
+    // Woken a period and a tenth late.
+    rig.probe.stall(11 * FAKE_PERIOD / 10);
     let (strips, _) = rig.levels_over(4);
-    assert_levels(strips[0], -6.021, -9.031, 0.02, "strip 1 across the late wake-up");
     assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (1, 0));
+    // Four blocks ran in those periods and the late one was silent: three
+    // quarters of the power, the same peak.
+    assert_close(f64::from(strips[0][2]), -9.031 - 1.249, 0.02, "strip 1's RMS with one silent block");
+    assert_close(f64::from(strips[0][0]), -6.021, 0.02, "its peak");
     rig.sys.run_periods(6);
 
+    // The recorder loses one period: the late block's, which was to carry
+    // the period that block did not read.
     let tape = left(&rig.sys.recorded(B1));
     let silent: Vec<usize> = (10 * 480..tape.len()).filter(|i| tape[*i] == 0.0 && tape[*i - 1] == 0.0).collect();
     let (first, last) = (silent[0] - 1, silent[silent.len() - 1]);
@@ -906,11 +926,74 @@ fn every_endpoint_is_told_the_engines_progress_until_it_is_taken_away() {
 }
 
 #[test]
+fn a_capture_stream_that_runs_again_never_begins_with_old_audio() {
+    // W7's finding 4. The driver makes a buffer silence when a stream is
+    // opened, not when one runs again after a pause or a stop.
+    let mut rig = Rig::new();
+    let (strips, mut buses) = rig.reference_chain();
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    assert!(rig.sys.record(B1));
+    rig.sys.run_periods(10);
+    assert!(peak_db(&left(&rig.sys.recorded(B1))) > -7.0, "the tone is recorded");
+
+    // Paused. From here on the bus is muted, so every sound a recorder
+    // gets after this is old.
+    rig.sys.pause_stream(B1);
+    buses[0].mute = true;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(3);
+    assert!(rig.sys.read_frames(B1, 0, 2560).unwrap().iter().all(|s| *s == 0.0), "the idle buffer is silence");
+
+    // It runs on from where it stood.
+    let before = rig.sys.recorded(B1).len();
+    assert!(rig.sys.run_stream_again(B1, false));
+    rig.sys.run_periods(8);
+    let tape = rig.sys.recorded(B1)[before..].to_vec();
+    assert_eq!(tape.len(), 8 * 960);
+    assert!(tape.iter().all(|s| *s == 0.0), "old audio after a pause: peak {}", peak_db(&tape));
+
+    // Stopped, and run again from frame 0 a while later, with sound in
+    // between that must not come back.
+    buses[0].mute = false;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(6);
+    rig.sys.pause_stream(B1);
+    buses[0].mute = true;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(100);
+    let before = rig.sys.recorded(B1).len();
+    assert!(rig.sys.run_stream_again(B1, true));
+    rig.sys.run_periods(8);
+    let tape = rig.sys.recorded(B1)[before..].to_vec();
+    assert_eq!(tape.len(), 8 * 960);
+    assert!(tape.iter().all(|s| *s == 0.0), "old audio after a stop: peak {}", peak_db(&tape));
+
+    // Stopped and run again inside one period: the engine never saw it
+    // stand. What Windows reads before the engine's next block is beyond
+    // the engine's reach; from that block on there is nothing old.
+    buses[0].mute = false;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(6);
+    buses[0].mute = true;
+    rig.mixer(&strips, &buses);
+    // The mute's ramp and two silent periods: the buffer still holds the
+    // tone everywhere else.
+    rig.sys.run_periods(3);
+    assert!(rig.sys.read_frames(B1, 0, 2560).unwrap().iter().any(|s| s.abs() > 0.4));
+    rig.sys.pause_stream(B1);
+    let before = rig.sys.recorded(B1).len();
+    assert!(rig.sys.run_stream_again(B1, true));
+    rig.sys.run_periods(8);
+    let tape = rig.sys.recorded(B1)[before + 960..].to_vec();
+    assert!(tape.iter().all(|s| *s == 0.0), "old audio after the first period: peak {}", peak_db(&tape));
+}
+
+#[test]
 fn a_stream_with_a_buffer_the_engine_cannot_use_is_silent() {
     let mut rig = Rig::new();
     rig.reference_chain();
     // Too short to work on, none at all, and longer than the block.
-    for frames in [1440, 0, 2561, u32::MAX] {
+    for frames in [1920, 0, 2561, u32::MAX] {
         assert!(rig.sys.start_stream_shaped(STRIP1, frames));
         assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
         assert!(rig.sys.start_stream_shaped(B1, frames));
@@ -922,10 +1005,10 @@ fn a_stream_with_a_buffer_the_engine_cannot_use_is_silent() {
         rig.sys.run_periods(2);
     }
     // A shorter buffer that still has room is used.
-    assert!(rig.sys.start_stream_shaped(STRIP1, 1920));
+    assert!(rig.sys.start_stream_shaped(STRIP1, 2400));
     assert!(rig.sys.play(STRIP1, Box::new(|_, out| out.fill(0.5))));
     rig.sys.run_periods(3);
-    assert_close(f64::from(rig.levels_over(5).0[0][0]), -6.021, 0.02, "a buffer of four periods");
+    assert_close(f64::from(rig.levels_over(5).0[0][0]), -6.021, 0.02, "a buffer of five periods");
     rig.sys.stop_stream(STRIP1);
     rig.sys.run_periods(2);
     // The next ordinary stream plays.
@@ -1180,7 +1263,7 @@ fn a_capture_device_that_stalls_or_vanishes_costs_only_its_own_audio() {
     // The endpoint works again: the stream is opened again.
     rig.sys.lose_device(MIC, false);
     std::thread::sleep(Duration::from_millis(1_100));
-    rig.engine.housekeeping();
+    rig.housekeep_until("the stream to be opened again", |rig| rig.engine.stream_counters(Target::Strip(1)).is_some());
     assert_eq!(rig.sys.device_events(MIC).1, 2);
     rig.sys.run_seconds(1.0);
     assert_levels(rig.levels_over(30).0[0], -6.021, -9.031, 0.1, "after the stream was opened again");
@@ -1225,6 +1308,197 @@ fn a_render_device_that_stalls_costs_only_its_own_audio() {
     let tail = left(&played[played.len() - 100 * 960..]);
     assert_close(rms_db(&tail), -9.031, 0.1, "the tone after the stall");
     assert!(longest_silence(&tail) < 48);
+}
+
+#[test]
+fn a_device_that_is_slow_to_open_holds_nobody_up_and_gets_one_thread() {
+    // W7's finding 5.
+    let mut rig = Rig::new();
+    rig.sys.add_device(MIC, "Headset (Bluetooth)", Flow::Capture, FakeDeviceSpec::default());
+    rig.sys.device_tone(MIC, 1000.0, 0.5);
+    rig.sys.hang_device(MIC, true);
+    rig.endpoint(EndpointKind::Capture, B1);
+    let strips = [routed(hardware_strip(1, "Mic", Some(MIC)), &[BusId::b(1)])];
+    let buses = [bus(BusId::b(1), "Stream", None)];
+
+    // The change that asks for the stream waits a moment for it, no more.
+    let began = Instant::now();
+    rig.mixer(&strips, &buses);
+    assert!(began.elapsed() < Duration::from_millis(1_500), "the mixer change took {:?}", began.elapsed());
+    // The same mixer again does not wait again.
+    let began = Instant::now();
+    rig.mixer(&strips, &buses);
+    assert!(began.elapsed() < Duration::from_millis(100), "the second change took {:?}", began.elapsed());
+
+    // Housekeeping never waits, and starts no second open while the first
+    // has not answered, however long that takes.
+    for _ in 0..25 {
+        let began = Instant::now();
+        rig.engine.housekeeping();
+        assert!(began.elapsed() < Duration::from_millis(100), "housekeeping took {:?}", began.elapsed());
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(rig.sys.device_open_calls(MIC), 1, "one open, one thread");
+    rig.sys.run_periods(10);
+    assert_eq!(rig.levels_over(5).0[0], SILENT);
+    assert_eq!(rig.probe.late_blocks(), 0);
+
+    // The open comes back at last: the stream is taken in and plays.
+    rig.sys.hang_device(MIC, false);
+    rig.housekeep_until("the slow stream", |rig| rig.engine.stream_counters(Target::Strip(1)).is_some());
+    assert_eq!(rig.sys.device_open_calls(MIC), 1);
+    rig.sys.run_seconds(1.0);
+    assert_levels(rig.levels_over(30).0[0], -6.021, -9.031, 0.1, "the strip, once its device opened");
+
+    // A strip that stops wanting a device whose open hangs lets go of it,
+    // and the thread ends when the open returns.
+    rig.sys.add_device(SPEAKERS, "Speakers (Realtek)", Flow::Capture, FakeDeviceSpec::default());
+    rig.sys.hang_device(SPEAKERS, true);
+    let other = [routed(hardware_strip(1, "Mic", Some(SPEAKERS)), &[BusId::b(1)])];
+    rig.mixer(&other, &buses);
+    rig.mixer(&strips, &buses);
+    rig.housekeep_until("the first device again", |rig| rig.engine.stream_counters(Target::Strip(1)).is_some());
+    rig.sys.hang_device(SPEAKERS, false);
+    rig.sys.run_seconds(0.5);
+    assert_levels(rig.levels_over(30).0[0], -6.021, -9.031, 0.1, "back on the first device");
+}
+
+#[test]
+fn a_device_whose_event_stops_firing_is_opened_again() {
+    // W7's finding 6: no error, no invalidation, the event just stops.
+    let mut rig = capture_rig(FakeDeviceSpec::default());
+    rig.sys.run_seconds(1.0);
+    assert_levels(rig.levels_over(30).0[0], -6.021, -9.031, 0.1, "before");
+    assert_eq!(rig.sys.device_events(MIC).1, 1);
+    let first = rig.engine.stream_counters(Target::Strip(1)).unwrap();
+
+    rig.sys.stall_device(MIC, true);
+    // A short silence is waited out: the stream is kept.
+    rig.sys.run_seconds(1.0);
+    rig.engine.housekeeping();
+    assert_eq!(rig.sys.device_open_calls(MIC), 1);
+    // After two seconds without an event the stream counts as lost, and
+    // housekeeping opens another, on which the device signals again.
+    rig.sys.run_seconds(1.5);
+    thread::sleep(Duration::from_millis(1_100));
+    rig.housekeep_until("a second open", |rig| rig.sys.device_open_calls(MIC) >= 2);
+    rig.sys.stall_device(MIC, false);
+    rig.housekeep_until("the new stream", |rig| rig.sys.device_events(MIC).1 == 2);
+    rig.housekeep_until("the new stream to be taken in", |rig| {
+        rig.engine.stream_counters(Target::Strip(1)).is_some_and(|c| !Arc::ptr_eq(&c, &first))
+    });
+    rig.sys.run_seconds(1.5);
+    assert_levels(rig.levels_over(30).0[0], -6.021, -9.031, 0.1, "after the stream was opened again");
+    assert_eq!(rig.probe.late_blocks(), 0);
+}
+
+#[test]
+fn an_audio_thread_that_dies_is_noticed_and_started_again() {
+    // W7's finding 3. A stage that panics once, in its first block.
+    struct Bomb(bool);
+    impl Stage for Bomb {
+        fn process(&mut self, _: &mut [f32], _: &mut [f32]) {
+            if !std::mem::replace(&mut self.0, true) {
+                // The panic's own allocations are not the audio thread's.
+                rt::mark_realtime(false);
+                panic!("a stage went wrong (this panic is the test's)");
+            }
+        }
+    }
+    let mut rig = Rig::new();
+    rig.reference_chain();
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    assert!(rig.sys.record(B1));
+    rig.sys.run_periods(5);
+    assert_levels(rig.levels_over(10).0[0], -6.021, -9.031, 0.02, "before");
+
+    assert!(rig.engine.set_stage(Target::Strip(1), StageSlot::Gate, Some(Box::new(Bomb(false)))));
+    let blocks = rig.probe.blocks();
+    // The thread dies in its next block; the counter is stepped by hand,
+    // because nobody waits on it any more.
+    let died = Instant::now();
+    rig.sys.advance_clock(FAKE_PERIOD);
+    while rig.probe.blocks() == blocks && !rig.probe.ended() {
+        assert!(died.elapsed() < Duration::from_secs(10), "the thread neither ran nor died");
+        thread::yield_now();
+    }
+    assert!(rig.probe.ended());
+
+    // Housekeeping notices, and the mixer plays again.
+    rig.engine.housekeeping();
+    rig.sys.await_waiters(1);
+    rig.sys.run_periods(10);
+    assert!(rig.probe.blocks() > blocks, "blocks run again");
+    assert_levels(rig.levels_over(10).0[0], -6.021, -9.031, 0.02, "strip 1 after the restart");
+    let tape = left(&rig.sys.recorded(B1));
+    assert_close(peak_db(&tape[tape.len() - 4 * 480..]), -6.021, 0.02, "the recorder after the restart");
+    // The thread that was started in the middle of things counted no late
+    // block for the periods it never had (finding 7).
+    assert_eq!(rig.probe.late_blocks(), 0);
+    // An endpoint can still be taken away: nothing waits on the dead thread.
+    rig.remove_endpoint(STRIP1);
+    rig.sys.run_periods(3);
+}
+
+#[test]
+fn an_audio_thread_that_keeps_dying_is_left_stopped() {
+    struct Dud;
+    impl Stage for Dud {
+        fn process(&mut self, _: &mut [f32], _: &mut [f32]) {
+            rt::mark_realtime(false);
+            panic!("a stage goes wrong in every block (this panic is the test's)");
+        }
+    }
+    let mut rig = Rig::new();
+    rig.reference_chain();
+    rig.sys.run_periods(3);
+    assert!(rig.engine.set_stage(Target::Strip(1), StageSlot::Gate, Some(Box::new(Dud))));
+    let die = |rig: &mut Rig| {
+        let began = Instant::now();
+        while !rig.probe.ended() {
+            rig.sys.advance_clock(FAKE_PERIOD);
+            assert!(began.elapsed() < Duration::from_secs(10), "the thread did not die");
+            thread::sleep(Duration::from_millis(1));
+        }
+    };
+    // Twice it is started again; the third quick death is the last.
+    for _ in 0..2 {
+        die(&mut rig);
+        rig.engine.housekeeping();
+        assert!(!rig.probe.ended(), "started again");
+    }
+    die(&mut rig);
+    for _ in 0..3 {
+        rig.engine.housekeeping();
+        assert!(rig.probe.ended(), "left stopped");
+    }
+    // The control thread's calls still return.
+    rig.remove_endpoint(STRIP1);
+    let _ = rig.engine.drain_meters();
+}
+
+#[test]
+fn a_thread_started_after_its_first_blocks_time_counts_none_of_them_late() {
+    // W7's finding 7: Hello, the thread's start and its registration may
+    // take longer than the time to block 0.
+    let sys = FakeSystem::new();
+    let mut driver = sys.seams("/nonexistent").driver;
+    driver.open().unwrap();
+    let epoch = sys.clock_now() + FAKE_PERIOD;
+    driver.hello(&HelloIn { contract_version: CONTRACT_VERSION, reserved: 0, epoch_qpc: epoch }).unwrap();
+    // The counter is five and a half periods on before the thread exists.
+    sys.advance_clock(FAKE_PERIOD * 13 / 2);
+    let mut engine = Engine::new(sys.block_clock(), Some(sys.stream_opener()));
+    let probe = engine.probe();
+    engine.send(AudioChange::Start { epoch_qpc: epoch, format: ENDPOINT_FORMAT });
+    sys.await_waiters(1);
+    assert_eq!(probe.blocks(), 0, "it waits for the next boundary");
+    sys.run_until(epoch + 6 * FAKE_PERIOD);
+    assert_eq!(probe.blocks(), 1);
+    sys.run_until(epoch + 20 * FAKE_PERIOD);
+    assert_eq!(probe.blocks(), 15);
+    assert_eq!((probe.late_blocks(), probe.skipped_blocks()), (0, 0));
+    engine.send(AudioChange::Stop);
 }
 
 #[test]
