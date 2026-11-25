@@ -1386,6 +1386,10 @@ impl AudioLink for Processing {
         self.graph.drain_meters()
     }
 
+    fn stream_open(&self, target: Target) -> Option<bool> {
+        Some(self.graph.stream_counters(target).is_some())
+    }
+
     fn housekeeping(&mut self) {
         self.service();
         let was_dead = self.graph.probe().ended();

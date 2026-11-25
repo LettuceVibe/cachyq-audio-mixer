@@ -370,8 +370,13 @@ struct World {
 }
 
 /// The fake performance counter, and who is waiting on it for what.
+/// The audio thread's name (graph.rs names it so).
+const AUDIO_THREAD: &str = "cachyq-audio";
+
 struct FakeTime {
     now: AtomicI64,
+    /// The test switch of WIN-30: the audio thread panics at its next wait.
+    panic_audio: AtomicBool,
     waiters: Mutex<Vec<std::sync::Weak<AtomicI64>>>,
 }
 
@@ -396,7 +401,7 @@ impl Default for FakeSystem {
 impl FakeSystem {
     pub fn new() -> Self {
         let world = World { own_pid: 4242, build: 26100, ..World::default() };
-        let time = FakeTime { now: AtomicI64::new(1_000_000), waiters: Mutex::new(Vec::new()) };
+        let time = FakeTime { now: AtomicI64::new(1_000_000), panic_audio: AtomicBool::new(false), waiters: Mutex::new(Vec::new()) };
         FakeSystem { world: Arc::new(Mutex::new(world)), time: Arc::new(time) }
     }
 
@@ -798,6 +803,12 @@ impl FakeSystem {
     }
 
     // ---- the clock ----------------------------------------------------------------
+
+    /// WIN-30's test switch: the audio thread panics at its next wait for
+    /// the counter.
+    pub fn panic_audio_thread(&self) {
+        self.time.panic_audio.store(true, Ordering::Release);
+    }
 
     pub fn advance_clock(&self, ticks: i64) {
         self.time.now.fetch_add(ticks, Ordering::AcqRel);
@@ -1496,6 +1507,11 @@ impl BlockClock for FakeClock {
 
     /// Waits until the test has stepped the counter far enough.
     fn wait_until(&mut self, due: i64, cancel: &AtomicBool) {
+        if std::thread::current().name() == Some(AUDIO_THREAD) && self.time.panic_audio.swap(false, Ordering::AcqRel) {
+            // The panic's own allocations are not the audio thread's.
+            crate::native::rt::mark_realtime(false);
+            panic!("the test switch ended the audio thread");
+        }
         self.cell.store(due, Ordering::Release);
         while self.time.now.load(Ordering::Acquire) < due {
             if cancel.load(Ordering::Acquire) {

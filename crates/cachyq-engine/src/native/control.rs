@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use cachyq_protocol::product::APP_NAME;
 use cachyq_protocol::{
     AppState, AvailableApp, BusId, BusState, Device, EngineCommand, EngineEvent, Levels, MeterFrame, ProgramStream,
-    RackOrder, StreamKind, StripKind, StripState,
+    RackOrder, StreamKind, StripKind, StripState, Target,
 };
 use cachyq_vad_contract::{
     CreateIn, EndpointKind, HelloIn, HelloOut, Name, SampleFormat, CONTRACT_VERSION, MAX_NAME_UNITS,
@@ -312,6 +312,8 @@ struct Control {
     next_meter: Instant,
     next_slow: Instant,
     next_housekeeping: Instant,
+    /// Hardware strips and A buses shown offline while their stream opens.
+    streams_waiting: std::collections::HashSet<Target>,
     next_change_poll: Instant,
     quit: bool,
 }
@@ -386,6 +388,7 @@ impl Control {
             next_meter: now + timing.meter,
             next_slow: now + timing.slow,
             next_housekeeping: now + HOUSEKEEPING,
+            streams_waiting: std::collections::HashSet::new(),
             next_change_poll: now + timing.change_poll,
             quit: false,
         }
@@ -464,6 +467,12 @@ impl Control {
         if now >= self.next_housekeeping {
             self.next_housekeeping = now + HOUSEKEEPING;
             self.audio.housekeeping();
+            // A stream that opened (or ended) changes what the strip shows.
+            let waiting = self.waiting_streams();
+            if waiting != self.streams_waiting {
+                self.streams_waiting = waiting;
+                self.full_snapshot();
+            }
         }
         if now >= self.next_slow {
             self.next_slow = now + self.timing.slow;
@@ -1661,10 +1670,33 @@ impl Control {
     // State, snapshots and saving
     // =======================================================================
 
+    /// Which hardware strips and A buses wait for their stream: listed, so
+    /// online to the audio thread (which opens streams only for those), but
+    /// shown offline until the open answers (WIN-31).
+    fn waiting_streams(&self) -> std::collections::HashSet<Target> {
+        let strips = self
+            .mixer
+            .strips
+            .iter()
+            .filter(|s| s.kind == StripKind::Hardware && s.online)
+            .map(|s| Target::Strip(s.id));
+        let buses = self.mixer.buses.iter().filter(|b| b.id.is_a() && b.online && b.target_hw_key.is_some()).map(|b| Target::Bus(b.id));
+        strips.chain(buses).filter(|t| self.audio.stream_open(*t) == Some(false)).collect()
+    }
+
     fn state(&self) -> AppState {
+        let waiting = self.waiting_streams();
+        let mut strips = self.mixer.strips.clone();
+        for s in strips.iter_mut().filter(|s| waiting.contains(&Target::Strip(s.id))) {
+            s.online = false;
+        }
+        let mut buses = self.mixer.buses.clone();
+        for b in buses.iter_mut().filter(|b| waiting.contains(&Target::Bus(b.id))) {
+            b.online = false;
+        }
         AppState {
-            strips: self.mixer.strips.clone(),
-            buses: self.mixer.buses.clone(),
+            strips,
+            buses,
             devices: self.devices_sent.clone(),
             streams: self.streams_sent.clone(),
             apps: self.apps_sent.clone(),

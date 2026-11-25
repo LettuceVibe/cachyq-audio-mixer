@@ -310,6 +310,13 @@ pub trait AudioLink: Send {
     /// side frees what the audio thread retired, logs what it counted and
     /// reopens hardware streams that ended.
     fn housekeeping(&mut self) {}
+    /// Whether the hardware stream of a hardware strip (`Target::Strip`) or
+    /// an A bus (`Target::Bus`) is open now. `None`: this link cannot tell,
+    /// and the device being listed is enough. A strip or bus whose stream
+    /// has not opened is shown offline (WIN-31).
+    fn stream_open(&self, _target: cachyq_protocol::Target) -> Option<bool> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
