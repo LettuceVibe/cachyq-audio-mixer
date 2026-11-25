@@ -52,7 +52,23 @@ windows = { version = "0.62", features = [
     "Win32_Media_Audio",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Variant",
+    # The driver's control device.
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    # The endpoint list and the device node behind an endpoint.
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Devices_Properties",
+    "Win32_UI_Shell_PropertiesSystem",
+    # Session meters, and the Windows build for the policy log line.
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Registry",
 ] }
+# The takeover's default-endpoint call (chapter 70 §2.7): the one source the
+# owner cleared (decision 9). It is built on windows 0.61, whose types its
+# calls take, so that version is named here for those calls only.
+com-policy-config = "0.6"
+windows061 = { package = "windows", version = "0.61", features = ["Win32_System_Com", "Win32_Media_Audio"] }
 
 [dev-dependencies]
 serde_json.workspace = true

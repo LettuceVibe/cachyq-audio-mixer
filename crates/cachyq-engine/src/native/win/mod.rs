@@ -1,8 +1,11 @@
-//! The Windows halves of the native backend's seams. This step holds the
-//! two that belong to the real-time path: the block clock with the
-//! scheduler registration, and the hardware streams the device I/O threads
-//! serve. The driver port, the endpoint list, the sessions and the policy
-//! interface come with the rest of the backend.
+//! The Windows halves of the native backend's seams: the block clock with
+//! the scheduler registration and the hardware streams (W3), and the
+//! driver port, the endpoint list, the sessions and the policy call (W4).
 
 pub mod clock;
+mod com;
+pub mod devices;
+pub mod driver;
+pub mod policy;
+pub mod sessions;
 pub mod wasapi;
