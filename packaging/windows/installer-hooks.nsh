@@ -85,6 +85,13 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   Call un.CQ_WaitForQuit
+  ; Tauri's template reads the "delete application data" answer only from the
+  ; uninstall page's checkbox, which a silent run skips. /DELETEAPPDATA gives
+  ; the same answer from the command line.
+  ${GetOptions} $CMDLINE "/DELETEAPPDATA" $0
+  ${IfNot} ${Errors}
+    StrCpy $DeleteAppDataCheckboxState 1
+  ${EndIf}
   ; An upgrade runs this uninstaller too; the new install updates the driver
   ; itself, so only a real uninstall removes it here.
   ${If} $UpdateMode <> 1
