@@ -94,7 +94,7 @@ impl Default for Timing {
             open_retry: Duration::from_millis(100),
             open_for: Duration::from_secs(2),
             removal_wait: Duration::from_secs(2),
-            busy_retry: Duration::from_millis(20),
+            busy_retry: Duration::from_millis(10),
             // The first creation of a key on a machine installs its device
             // node, and a removal right after a creation waits for that:
             // seconds, not the tens of milliseconds of a settled endpoint.

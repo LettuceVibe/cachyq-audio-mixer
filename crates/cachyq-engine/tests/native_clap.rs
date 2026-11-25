@@ -11,7 +11,6 @@
 mod fixtures;
 mod native_rig;
 
-use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use cachyq_engine::native::clap::{param_id, written_symbols, Encoding, Processing};
@@ -289,7 +288,10 @@ fn a_plugin_lacking_a_written_symbol_is_refused_and_passes_audio_through() {
 
 #[test]
 fn a_missing_bundle_passes_audio_through_with_one_error_line() {
-    let path = PathBuf::from("/nonexistent/cachyq-test/lsp-plugins.clap");
+    // A full path on every platform ("/nonexistent/..." has no drive on
+    // Windows, where it is refused as not a full path instead).
+    let path = std::env::temp_dir().join("cachyq-test-no-such-dir").join("lsp-plugins.clap");
+    assert!(path.is_absolute() && !path.exists());
     let mut rig = Rig::new(|engine| Processing::new(engine, Some(path.clone())));
     let (mut strips, buses) = rig.reference_chain();
     strips[0].gate.enabled = true;
@@ -302,7 +304,7 @@ fn a_missing_bundle_passes_audio_through_with_one_error_line() {
     let (s, b) = rig.levels_over(50);
     native_rig::assert_peak(s[0], -6.021, 0.02, "strip 1 unchanged");
     native_rig::assert_peak(b[0], -6.021, 0.02, "B1 unchanged");
-    assert_eq!(logged_count("/nonexistent/cachyq-test/lsp-plugins.clap is missing"), 1);
+    assert_eq!(logged_count(&format!("{} is missing", path.display())), 1);
 }
 
 #[test]
