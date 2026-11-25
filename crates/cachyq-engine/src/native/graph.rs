@@ -1530,6 +1530,41 @@ mod tests {
     }
 
     #[test]
+    fn win31_a_runs_position_stays_within_a_frame_of_the_drivers_over_10_000_blocks() {
+        let (hz, epoch) = (3_579_545i64, 55_555i64);
+        // A start that falls badly against the boundaries' rounding, and
+        // some others.
+        for start in [0i64, 1, 17, 7_919, 20_011, 33_333] {
+            let mut block = HandBlock::new();
+            let render = EndpointPort::new(EndpointKind::Render, block.mapping(), SampleFormat::Int32);
+            let run_qpc = epoch + 5 * hz / 100 + start;
+            block.run(run_qpc);
+            let (mut scratch, mut left, mut right) = (vec![0f32; BLOCK * 2], vec![0f32; BLOCK], vec![0f32; BLOCK]);
+            let (mut filled, mut last) = (0u64, None::<i64>);
+            for n in 0..10_010u64 {
+                let boundary = boundary_qpc(epoch, hz, n);
+                let at = BlockTime { block: n, late: 0, epoch, hz, now: boundary };
+                // The driver's own position at this boundary.
+                let position = stream_position(boundary - run_qpc, hz);
+                while filled < position + 2 {
+                    *block.sample(filled) = filled as i32;
+                    filled += 1;
+                }
+                render.read(&at, &mut scratch, &mut left, &mut right);
+                if boundary >= run_qpc && position >= 482 {
+                    let first = frame_of(left[0]);
+                    assert!((first + 480 - position as i64).abs() <= 1, "block {n}: {first} + 480 against {position}");
+                    if let Some(before) = last {
+                        assert_eq!(first, before + 480, "start {start}, block {n}");
+                    }
+                    last = Some(first);
+                }
+            }
+            assert!(last.is_some_and(|f| f > 4_700_000), "ten thousand blocks were read");
+        }
+    }
+
+    #[test]
     fn a_streams_blocks_follow_each_other_at_any_counter_frequency() {
         // W7's finding 1: the classic counters that are no multiple of 100.
         for hz in [10_000_000i64, 24_000_000, 3_579_545, 14_318_180, 2_441_406] {
