@@ -2,7 +2,9 @@
   "productName": "CachyQ Virtual Audio Mixer",
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "publisher": "CachyQ Virtual Audio Mixer",
     "resources": {
       "../target/release/cachyq-audio-mixer-policy.exe": "cachyq-audio-mixer-policy.exe",
@@ -18,13 +20,21 @@
       "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
     },
     "windows": {
-      "webviewInstallMode": { "type": "embedBootstrapper", "silent": true },
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
       "nsis": {
         "installMode": "perMachine",
         "installerHooks": "../packaging/windows/installer-hooks.nsh",
-        "languages": ["English"],
+        "languages": [
+          "English"
+        ],
         "displayLanguageSelector": false
       }
     }
+  },
+  "build": {
+    "beforeBuildCommand": ""
   }
 }

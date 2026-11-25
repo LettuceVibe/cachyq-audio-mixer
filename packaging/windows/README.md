@@ -9,12 +9,12 @@ VM; the checks marked "any machine" also run on Linux.
 | `verify-clap-bundle.sh`, `test-lsp-clap.sh` | the bundle check (exports `clap_entry`, imports only Windows DLLs) and its tests, any machine; `make test-lsp-clap` |
 | `installer-hooks.nsh` | what Tauri's NSIS installer does beyond its template (below) |
 | `LSP-PLUGINS-SOURCE-OFFER.txt.in` | the written source offer, filled in by the build script |
-| `../../src-tauri/tauri.windows.conf.json` | the Windows-only bundle settings: product name, files of the install folder, hooks. Not read on Linux. |
+| `../../src-tauri/tauri.installer.conf.json` | the bundle settings: product name, files of the install folder, hooks. Passed to `cargo tauri build` by `make installer` only: Tauri's build script checks every listed file whenever the app compiles, so it must not apply to plain builds. |
 
 ## The installer (chapter 70 §5.1)
 
 `make installer` builds the driver package (`make driver`), the LSP bundle,
-the app, the takeover helper (`cachyq-audio-mixer-policy.exe`, its own crate `cachyq-policy-helper`) and `cachyq-drvsetup.exe`, then lets
+the takeover helper (`cachyq-audio-mixer-policy.exe`, its own crate `cachyq-policy-helper`) and `cachyq-drvsetup.exe`, then lets
 Tauri's bundler make the NSIS installer. It needs `cargo install tauri-cli`
 and `dist/` from `pnpm build`.
 
