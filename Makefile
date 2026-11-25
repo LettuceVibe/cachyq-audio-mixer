@@ -78,7 +78,7 @@ driver:
 installer: driver lsp-clap-windows
 	@test "$$OS" = Windows_NT || { echo "make installer runs on Windows (the test VM) only"; exit 2; }
 	@test -f dist/index.html || { echo "dist/ is missing: run pnpm build first"; exit 2; }
-	cargo build --release --bins -p cachyq-audio-mixer -p cachyq-drvsetup
+	cargo build --release -p cachyq-audio-mixer -p cachyq-policy-helper -p cachyq-drvsetup
 	cargo tauri build --bundles nsis --config '{"build":{"beforeBuildCommand":""}}'
 
 test-ui: node_modules

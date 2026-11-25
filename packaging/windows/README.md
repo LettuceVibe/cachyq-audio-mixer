@@ -14,7 +14,7 @@ VM; the checks marked "any machine" also run on Linux.
 ## The installer (chapter 70 §5.1)
 
 `make installer` builds the driver package (`make driver`), the LSP bundle,
-the app, `cachyq-audio-mixer-policy.exe` and `cachyq-drvsetup.exe`, then lets
+the app, the takeover helper (`cachyq-audio-mixer-policy.exe`, its own crate `cachyq-policy-helper`) and `cachyq-drvsetup.exe`, then lets
 Tauri's bundler make the NSIS installer. It needs `cargo install tauri-cli`
 and `dist/` from `pnpm build`.
 
