@@ -555,8 +555,10 @@ impl Control {
             }
         }
         self.handle_open = true;
-        // Block 0 is due one period from now.
-        let epoch = self.clock.now() + self.clock.frequency() / 100;
+        // Block 0 is due 100 ms from now: room for Hello, the audio thread's
+        // start and its scheduler registration, so the first block is not
+        // counted late at every start (W7's review, finding 7).
+        let epoch = self.clock.now() + self.clock.frequency() / 10;
         let req = HelloIn { contract_version: CONTRACT_VERSION, reserved: 0, epoch_qpc: epoch };
         match self.driver.hello(&req) {
             Ok(out) if out.contract_version == CONTRACT_VERSION => {

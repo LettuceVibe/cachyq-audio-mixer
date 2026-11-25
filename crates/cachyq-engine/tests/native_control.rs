@@ -1052,3 +1052,17 @@ fn the_shutdown_command_stops_the_audio_thread_before_the_handle_closes() {
     shutdown(h);
     assert_eq!(sys.audio_stopped_before_close(), Some(true));
 }
+
+#[test]
+fn block_0_is_due_a_tenth_of_a_second_after_hello() {
+    // W7's review, finding 7: with block 0 one period away, Hello, the audio
+    // thread's start and its scheduler registration easily make the first
+    // block late on every start.
+    let sys = machine();
+    let before = sys.clock_now();
+    let h = start(&sys, &scratch("native-epoch"));
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    let (epoch, hz) = sys.block_epoch("cachyq.strip.2").expect("an endpoint");
+    assert_eq!(epoch - before, hz / 10, "the fake counter stood still; block 0 is 100 ms after Hello");
+    shutdown(h);
+}
