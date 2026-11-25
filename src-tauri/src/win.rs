@@ -60,22 +60,23 @@ fn attach_parent_console() -> bool {
 
 /// Logging for the Windows shell: one file per launch in the logs folder,
 /// five kept, filtered by `RUST_LOG` (default `info`), and standard error
-/// too when started from a console.
-pub fn init_logging() {
+/// too when started from a console. A plain second launch writes no file, so
+/// it does not rotate the running instance's log away (`log_file::writes_file`).
+pub fn init_logging(restarted: bool) {
     let console = attach_parent_console();
     let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
-    let opened = log_file::local_app_data()
-        .map(|base| log_file::logs_dir_under(&base))
-        .ok_or_else(|| "the Local AppData folder cannot be found".to_string())
-        .and_then(|dir| log_file::open_launch_log(&dir, APP, log_file::KEEP).map_err(|e| format!("{}: {e}", dir.display())));
-    match opened {
-        Ok(file) => {
-            builder.target(env_logger::Target::Pipe(Box::new(TeeWriter(Arc::new(Tee::new(file, console))))));
-            builder.write_style(env_logger::WriteStyle::Never);
-        }
-        Err(e) => {
+    if log_file::writes_file(crate::restart::claim_owned(), restarted) {
+        let opened = log_file::local_app_data()
+            .map(|base| log_file::logs_dir_under(&base))
+            .ok_or_else(|| "the Local AppData folder cannot be found".to_string())
+            .and_then(|dir| log_file::open_launch_log(&dir, APP, log_file::KEEP).map_err(|e| format!("{}: {e}", dir.display())));
+        match opened {
+            Ok(file) => {
+                builder.target(env_logger::Target::Pipe(Box::new(TeeWriter(Arc::new(Tee::new(file, console))))));
+                builder.write_style(env_logger::WriteStyle::Never);
+            }
             // Without a file the log goes to standard error, if there is one.
-            eprintln!("{APP}: cannot open the log file ({e})");
+            Err(e) => eprintln!("{APP}: cannot open the log file ({e})"),
         }
     }
     builder.init();

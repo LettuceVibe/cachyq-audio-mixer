@@ -102,6 +102,16 @@ impl Write for TeeWriter {
     }
 }
 
+/// Whether this launch writes the log file. A plain second launch (the
+/// single-instance claim is held and the process is not a restart) hands its
+/// arguments over and ends at once; it must not rotate the running instance's
+/// live log away, which Windows allows because Rust opens files with
+/// delete sharing. A restarted process still rotates: it replaces a process
+/// that is about to go, and its predecessor's log is the one to keep as `.1`.
+pub fn writes_file(claim_held: bool, restarted: bool) -> bool {
+    !claim_held || restarted
+}
+
 /// The logs folder: `<Local AppData>\<app>\logs` (chapter 70 §4.1).
 pub fn logs_dir_under(local_app_data: &Path) -> PathBuf {
     local_app_data.join(APP).join("logs")
@@ -202,6 +212,14 @@ mod tests {
         let dir = scratch("made").join("a").join("logs");
         launch(&dir, "x");
         assert_eq!(read(&dir, 0), "x");
+    }
+
+    #[test]
+    fn a_plain_second_launch_leaves_the_running_log_alone() {
+        assert!(writes_file(false, false), "the first launch");
+        assert!(!writes_file(true, false), "a second launch");
+        assert!(writes_file(true, true), "a restart replacing the old process");
+        assert!(writes_file(false, true));
     }
 
     #[test]

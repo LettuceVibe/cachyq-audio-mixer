@@ -108,6 +108,30 @@ mod registry {
         }
     }
 
+    impl RegistryRun {
+        /// The string value's data, or `None` when it is not there. Used by the
+        /// test that checks the real key; the shell itself only asks whether
+        /// the value exists.
+        pub fn read(&self, name: &str) -> Result<Option<String>, String> {
+            let key = Key::open(KEY_QUERY_VALUE)?;
+            let name = HSTRING::from(name);
+            let mut bytes = 0u32;
+            // SAFETY: the first call only asks for the size.
+            let code = unsafe { RegQueryValueExW(key.0, &name, None, None, None, Some(&mut bytes)) };
+            if code == ERROR_FILE_NOT_FOUND {
+                return Ok(None);
+            }
+            check(code, "reading the Run value")?;
+            let mut buf = vec![0u8; bytes as usize];
+            // SAFETY: `buf` holds `bytes` bytes, and `bytes` says so.
+            let code = unsafe { RegQueryValueExW(key.0, &name, None, None, Some(buf.as_mut_ptr()), Some(&mut bytes)) };
+            check(code, "reading the Run value")?;
+            let units: Vec<u16> = buf[..bytes as usize].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+            let text = String::from_utf16_lossy(&units);
+            Ok(Some(text.trim_end_matches('\0').to_string()))
+        }
+    }
+
     impl RunStore for RegistryRun {
         fn exists(&self, name: &str) -> Result<bool, String> {
             let key = Key::open(KEY_QUERY_VALUE)?;
@@ -234,5 +258,31 @@ mod tests {
         assert!(get(&store).is_err());
         assert!(set(&store, EXE, true).is_err());
         assert!(set(&store, EXE, false).is_err());
+    }
+}
+
+/// WIN-18's shell part against the real current-user Run key. Uses a value
+/// name of its own, so the app's real autostart value is never touched.
+#[cfg(all(test, windows))]
+mod registry_tests {
+    use super::*;
+
+    #[test]
+    fn the_real_run_key_round_trips() {
+        let store = RegistryRun;
+        let name = "cachyq-shell-test-run-value";
+        let _ = store.delete(name);
+        assert_eq!(store.exists(name), Ok(false));
+        let data = value_data(r"C:\Program Files\CachyQ Virtual Audio Mixer\cachyq-audio-mixer.exe").unwrap();
+        store.write(name, &data).unwrap();
+        assert_eq!(store.exists(name), Ok(true));
+        assert_eq!(store.read(name), Ok(Some(data.clone())));
+        // Writing again replaces it.
+        store.write(name, &value_data(r"C:\b.exe").unwrap()).unwrap();
+        assert_eq!(store.read(name), Ok(Some(r#""C:\b.exe" --minimized"#.to_string())));
+        assert_eq!(store.delete(name), Ok(true));
+        assert_eq!(store.exists(name), Ok(false));
+        // A value already gone is not an error.
+        assert_eq!(store.delete(name), Ok(false));
     }
 }

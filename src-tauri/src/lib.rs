@@ -68,7 +68,7 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     init_linux_logging();
     #[cfg(windows)]
-    win::init_logging();
+    win::init_logging(restart::is_marked(std::env::var_os(restart::marker_name()).as_deref()));
 
     let config_dir = match cachyq_engine::persist::env_config_dir() {
         Ok(dir) => dir,
