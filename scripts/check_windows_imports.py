@@ -7,9 +7,9 @@
 Imports: each shipped PE file may import only DLLs that Windows itself
 provides, and no GPL-only library; a MinGW runtime import means the build was
 not linked statically, and the file would not load from the install folder.
-Loaded modules: the listing (one module path per line, as `tasklist /m`
-or the process module list prints them) may name only Windows' own DLLs and
-files of the install folder.
+Loaded modules: the listing (one module path per line, as a process's module
+list prints them) may name only files under the Windows directory, the
+WebView2 runtime's folder, and the install folder (INSTALL_DIR).
 
 Uses GNU objdump or llvm-objdump (OBJDUMP overrides). Exit 0 when clean.
 """
@@ -86,19 +86,37 @@ def check_imports(paths):
     return problems
 
 
+def norm(path):
+    """A Windows path in one comparable form, on any host."""
+    return path.strip().strip('"').replace("/", "\\").lower()
+
+
+# Where modules that are not ours may legitimately come from: Windows itself,
+# and the WebView2 runtime the app loads from the system (chapter 70 §6: not
+# linked into the app, run from the machine's own copy).
+SYSTEM_DIRS = ("c:\\windows\\",)
+WEBVIEW2_DIRS = (
+    "c:\\program files (x86)\\microsoft\\edgewebview\\",
+    "c:\\program files\\microsoft\\edgewebview\\",
+)
+
+
 def check_loaded(listing, install_dir):
+    """Modules a running app loaded: each must come from Windows, from the
+    WebView2 runtime or from the install folder."""
     problems = []
-    install = Path(install_dir).resolve() if install_dir else None
+    install = norm(install_dir).rstrip("\\") + "\\" if install_dir else None
     for line in Path(listing).read_text(encoding="utf-8", errors="replace").splitlines():
-        entry = line.strip().strip('"')
-        if not entry or not re.search(r"\.(dll|exe|clap)$", entry, re.I):
+        entry = norm(line)
+        if not entry or not re.search(r"\.(dll|exe|clap|node|pyd)$", entry):
             continue
-        base = re.split(r"[\\/]", entry)[-1].lower()  # Windows paths on any host
-        if is_system(base):
+        if entry.startswith(SYSTEM_DIRS) or entry.startswith(WEBVIEW2_DIRS):
             continue
-        if install and Path(entry).resolve().is_relative_to(install):
-            continue  # a file of the install folder
-        problems.append(f"loaded {entry}: not a Windows DLL and not in the install folder")
+        if install and entry.startswith(install):
+            continue
+        if "\\" not in entry and is_system(entry):
+            continue  # a bare module name, as some listings give
+        problems.append(f"loaded {line.strip()}: not from Windows, the WebView2 runtime or the install folder")
     return problems
 
 

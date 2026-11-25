@@ -58,18 +58,19 @@ check("libwinpthread is refused (not a Windows DLL)", len(p) == 1 and "libwinpth
 (work / "x.txt").write_text("text")
 check("a file that is not PE is refused", c.check_imports([str(work / "x.txt")]) != [])
 
-inst = work / "install"; inst.mkdir()
-(inst / "cachyq-audio-mixer.exe").write_bytes(b"MZ")
+inst = r"C:\Program Files\CachyQ Virtual Audio Mixer"
 ok_list = work / "ok.txt"
 ok_list.write_text("\n".join([
-    r"C:\WINDOWS\System32\kernel32.dll", r"C:\WINDOWS\System32\ucrtbase.dll",
-    str(inst / "cachyq-audio-mixer.exe"), str(inst / "clap" / "lsp-plugins.clap"),
+    r"C:\WINDOWS\System32\kernel32.dll", r"C:\Windows\SYSTEM32\ucrtbase.dll",
+    r"C:\Windows\WinSxS\amd64_microsoft.windows.common-controls_x\comctl32.dll",
+    inst + r"\cachyq-audio-mixer.exe", inst + r"\clap\lsp-plugins.clap",
+    r"C:\Program Files (x86)\Microsoft\EdgeWebView\Application\1.2\EmbeddedBrowserWebView.dll",
+    "", r"C:\Windows\System32\notamodule.txt",
 ]))
-os.environ["INSTALL_DIR"] = str(inst)
-check("loaded: Windows DLLs and install-folder files are clean", c.check_loaded(str(ok_list), str(inst)) == [])
+check("loaded: Windows, WebView2 and install-folder modules are clean", c.check_loaded(str(ok_list), inst) == [])
 bad_list = work / "bad.txt"
-bad_list.write_text(r"C:\Users\x\AppData\Local\Temp\libwinpthread-1.dll" + "\n" + r"C:\Other\thing.dll")
-check("loaded: a DLL from outside the install folder is refused", len(c.check_loaded(str(bad_list), str(inst))) == 2)
+bad_list.write_text(r"C:\Users\x\AppData\Local\Temp\libwinpthread-1.dll" + "\n" + r"C:\Other\thing.dll" + "\n" + r"C:\Program Files\CachyQ Virtual Audio Mixer-evil\x.dll")
+check("loaded: DLLs from elsewhere (even a look-alike folder) are refused", len(c.check_loaded(str(bad_list), inst)) == 3)
 
 shutil.rmtree(work, ignore_errors=True)
 print("ok" if not fails else f"{len(fails)} failing")
