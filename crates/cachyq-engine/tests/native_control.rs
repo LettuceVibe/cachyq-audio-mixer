@@ -1032,3 +1032,23 @@ fn a_lost_root_device_takes_the_strips_offline() {
     assert!(logged("(Win32 21)"));
     shutdown(h);
 }
+
+#[test]
+fn a_panic_on_the_control_thread_stops_the_audio_thread_before_the_handle_closes() {
+    let sys = machine();
+    let h = start_with(&sys, &scratch("native-panic"), quick(), false);
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    sys.panic_on_next_session_read();
+    wait_end(&h, Duration::from_secs(5), false);
+    assert!(!sys.handle_open(), "the handle is closed on the way out");
+    assert_eq!(sys.audio_stopped_before_close(), Some(true), "the audio thread let go first");
+}
+
+#[test]
+fn the_shutdown_command_stops_the_audio_thread_before_the_handle_closes() {
+    let sys = machine();
+    let h = start(&sys, &scratch("native-stop-order"));
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    shutdown(h);
+    assert_eq!(sys.audio_stopped_before_close(), Some(true));
+}

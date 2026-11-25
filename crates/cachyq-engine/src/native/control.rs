@@ -302,6 +302,8 @@ struct Control {
     pending_moves: BTreeMap<u32, String>,
 
     built: bool,
+    /// The audio side was told to stop (it is told once).
+    audio_stopped: bool,
     change: Option<Change>,
     meters_enabled: bool,
     frames: FrameCounter,
@@ -310,6 +312,15 @@ struct Control {
     next_housekeeping: Instant,
     next_change_poll: Instant,
     quit: bool,
+}
+
+impl Drop for Control {
+    /// A panic on the control thread drops `Control` field by field, the
+    /// driver first; this runs before that and stops the audio thread before
+    /// the handle closes (W7's review, finding 2).
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 impl Control {
@@ -365,6 +376,7 @@ impl Control {
             next_session: 1,
             pending_moves: BTreeMap::new(),
             built: false,
+            audio_stopped: false,
             change: None,
             meters_enabled: true,
             frames: FrameCounter::default(),
@@ -456,14 +468,27 @@ impl Control {
         }
     }
 
-    /// Closes the handle if it is still open, and hands back the event
-    /// sender, which the caller drops last.
-    fn finish(mut self) -> Sender<EngineEvent> {
+    /// Lets go of the outside world in the only safe order: the audio
+    /// thread stops (and stops touching the endpoints' memory), then the
+    /// handle closes, which unmaps that memory. Every way out comes here:
+    /// the shutdown command, `finish`, and a panic (through `Drop`).
+    fn release(&mut self) {
+        if !self.audio_stopped {
+            self.audio_stopped = true;
+            self.audio.send(AudioChange::Stop);
+        }
         if self.handle_open {
             self.driver.close();
             self.handle_open = false;
         }
-        self.evt_tx
+    }
+
+    /// Stops the audio thread, closes the handle if it is still open, and
+    /// hands back the event sender, which the caller drops last.
+    fn finish(mut self) -> Sender<EngineEvent> {
+        self.release();
+        let (spare, _) = mpsc::channel();
+        std::mem::replace(&mut self.evt_tx, spare)
     }
 
     fn send(&self, ev: EngineEvent) {
@@ -2049,6 +2074,7 @@ impl Control {
                 }
             }
         }
+        self.audio_stopped = true;
         self.audio.send(AudioChange::Stop);
         self.change = None;
         self.waiting.clear();

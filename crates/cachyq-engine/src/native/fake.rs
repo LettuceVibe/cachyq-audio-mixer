@@ -351,6 +351,11 @@ struct World {
     build: u32,
     // ---- the audio thread ----
     audio: Vec<AudioChange>,
+    /// Whether the handle was still open when the audio side was told to
+    /// stop (it must be: the stop comes first on every way out).
+    stopped_with_handle_open: Option<bool>,
+    /// The next session read panics, as a bug on the control thread would.
+    panic_on_sessions: bool,
     meter_sizes: (usize, usize),
     // ---- the driver's timer ----
     /// The next period boundary the fake driver has to serve.
@@ -440,6 +445,17 @@ impl FakeSystem {
     /// Creating an endpoint with this key is refused.
     pub fn refuse_key(&self, key: &str) {
         self.w().refuse_keys.insert(key.to_owned());
+    }
+
+    /// The control thread's next session read panics.
+    pub fn panic_on_next_session_read(&self) {
+        self.w().panic_on_sessions = true;
+    }
+
+    /// Whether the audio side was told to stop while the driver's handle
+    /// was still open (`None`: never told).
+    pub fn audio_stopped_before_close(&self) -> Option<bool> {
+        self.w().stopped_with_handle_open
     }
 
     /// Removals complete this long after they are asked for (at once by
@@ -1501,7 +1517,12 @@ struct FakeSessions(FakeSystem);
 
 impl SessionSource for FakeSessions {
     fn sessions(&mut self) -> Vec<Session> {
-        self.0.w().sessions.clone()
+        let mut w = self.0.w();
+        if std::mem::take(&mut w.panic_on_sessions) {
+            drop(w);
+            panic!("a scripted bug on the control thread");
+        }
+        w.sessions.clone()
     }
 
     fn set_volume(&mut self, token: u64, volume: f32) -> bool {
@@ -1581,6 +1602,9 @@ impl AudioLink for FakeAudio {
         let mut w = self.0.w();
         if let AudioChange::Mixer { strips, buses } = &change {
             w.meter_sizes = (strips.len(), buses.len());
+        }
+        if matches!(change, AudioChange::Stop) && w.stopped_with_handle_open.is_none() {
+            w.stopped_with_handle_open = Some(w.handle_open);
         }
         w.audio.push(change);
     }
