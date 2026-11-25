@@ -1387,7 +1387,7 @@ impl AudioLink for Processing {
     }
 
     fn stream_open(&self, target: Target) -> Option<bool> {
-        Some(self.graph.stream_counters(target).is_some())
+        self.graph.stream_open(target)
     }
 
     fn housekeeping(&mut self) {

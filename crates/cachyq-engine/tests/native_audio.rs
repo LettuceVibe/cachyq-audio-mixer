@@ -1340,13 +1340,14 @@ fn a_device_that_is_slow_to_open_holds_nobody_up_and_gets_one_thread() {
         thread::sleep(Duration::from_millis(100));
     }
     assert_eq!(rig.sys.device_open_calls(MIC), 1, "one open, one thread");
+    assert_eq!(rig.engine.stream_open(Target::Strip(1)), Some(false), "the strip waits for its stream (WIN-31)");
     rig.sys.run_periods(10);
     assert_eq!(rig.levels_over(5).0[0], SILENT);
     assert_eq!(rig.probe.late_blocks(), 0);
 
     // The open comes back at last: the stream is taken in and plays.
     rig.sys.hang_device(MIC, false);
-    rig.housekeep_until("the slow stream", |rig| rig.engine.stream_counters(Target::Strip(1)).is_some());
+    rig.housekeep_until("the slow stream", |rig| rig.engine.stream_open(Target::Strip(1)) == Some(true));
     assert_eq!(rig.sys.device_open_calls(MIC), 1);
     rig.sys.run_seconds(1.0);
     assert_levels(rig.levels_over(30).0[0], -6.021, -9.031, 0.1, "the strip, once its device opened");

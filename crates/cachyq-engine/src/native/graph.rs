@@ -1468,6 +1468,10 @@ impl AudioLink for Engine {
         (strips, buses)
     }
 
+    fn stream_open(&self, target: Target) -> Option<bool> {
+        Some(self.stream_counters(target).is_some())
+    }
+
     fn housekeeping(&mut self) {
         self.revive();
         self.flush();
