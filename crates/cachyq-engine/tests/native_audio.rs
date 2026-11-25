@@ -993,7 +993,8 @@ fn a_stream_with_a_buffer_the_engine_cannot_use_is_silent() {
     let mut rig = Rig::new();
     rig.reference_chain();
     // Too short to work on, none at all, and longer than the block.
-    for frames in [1920, 0, 2561, u32::MAX] {
+    // (WIN-31 names 2 000 frames.)
+    for frames in [2000, 1920, 0, 2561, u32::MAX] {
         assert!(rig.sys.start_stream_shaped(STRIP1, frames));
         assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
         assert!(rig.sys.start_stream_shaped(B1, frames));
@@ -1475,6 +1476,56 @@ fn an_audio_thread_that_keeps_dying_is_left_stopped() {
     // The control thread's calls still return.
     rig.remove_endpoint(STRIP1);
     let _ = rig.engine.drain_meters();
+}
+
+#[test]
+fn win31_an_endpoint_is_not_removed_under_a_running_block() {
+    // A stage that holds the audio thread inside a block until it is let go.
+    struct Hold(Arc<AtomicU32>);
+    impl Stage for Hold {
+        fn process(&mut self, _: &mut [f32], _: &mut [f32]) {
+            if self.0.swap(1, Ordering::SeqCst) == 0 {
+                while self.0.load(Ordering::SeqCst) != 2 {
+                    thread::sleep(Duration::from_millis(1));
+                }
+            }
+        }
+    }
+    let mut rig = Rig::new();
+    rig.reference_chain();
+    rig.sys.run_periods(3);
+    let state = Arc::new(AtomicU32::new(0));
+    assert!(rig.engine.set_stage(Target::Strip(1), StageSlot::Gate, Some(Box::new(Hold(state.clone())))));
+    // The next block begins and stays in the stage.
+    rig.sys.advance_clock(FAKE_PERIOD);
+    let began = Instant::now();
+    while state.load(Ordering::SeqCst) != 1 {
+        assert!(began.elapsed() < Duration::from_secs(10), "the block did not begin");
+        thread::yield_now();
+    }
+    let blocks = rig.probe.blocks();
+    // Let go after three seconds, from another thread.
+    let release = state.clone();
+    let releaser = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(3));
+        release.store(2, Ordering::SeqCst);
+    });
+    // The removal waits for the block, however long it takes.
+    let began = Instant::now();
+    rig.engine.send(AudioChange::EndpointDown { key: B1.into() });
+    let waited = began.elapsed();
+    assert!(waited >= Duration::from_millis(2_900), "the endpoint went after {waited:?}, under the block");
+    assert_eq!(state.load(Ordering::SeqCst), 2, "the block was let go before the removal went on");
+    releaser.join().unwrap();
+    // The block ended; the endpoint's memory is not touched from here on.
+    let began = Instant::now();
+    while rig.probe.blocks() == blocks {
+        assert!(began.elapsed() < Duration::from_secs(10), "the block did not end");
+        thread::yield_now();
+    }
+    rig.remove_endpoint(B1);
+    rig.sys.run_periods(5);
+    assert!(rig.probe.blocks() > blocks + 1, "blocks run again");
 }
 
 #[test]
