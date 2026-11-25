@@ -136,7 +136,11 @@ static EXIT: OnceLock<Exit> = OnceLock::new();
 /// Window procedure of the subclass on the main window: answers Windows'
 /// end-of-session query and runs the exit path on the end-of-session message.
 unsafe extern "system" fn session_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
-    match on_window_message(msg, wparam.0) {
+    let reply = on_window_message(msg, wparam.0);
+    if reply != Reply::PassOn {
+        log::debug!("session message {msg:#x} (wparam {}): {reply:?}", wparam.0);
+    }
+    match reply {
         Reply::PassOn => DefSubclassProc(hwnd, msg, wparam, lparam),
         Reply::Answer(v) => LRESULT(v),
         Reply::LeaveThenAnswer(v) => {
