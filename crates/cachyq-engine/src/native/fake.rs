@@ -290,6 +290,10 @@ struct FakeDevice {
     stalled: bool,
     /// Opening a stream fails.
     refuses: bool,
+    /// Opening a stream does not return while this is set.
+    hangs: bool,
+    /// Times a stream's opening was begun.
+    open_calls: u32,
     opens: u32,
     events: u64,
 }
@@ -876,6 +880,8 @@ impl FakeSystem {
             lost: false,
             stalled: false,
             refuses: false,
+            hangs: false,
+            open_calls: 0,
             opens: 0,
             events: 0,
         };
@@ -902,6 +908,17 @@ impl FakeSystem {
     /// Events a device's streams have served, and streams opened on it.
     pub fn device_events(&self, id: &str) -> (u64, u32) {
         self.device(id, |d| (d.events, d.opens)).unwrap_or((0, 0))
+    }
+
+    /// Times the opening of a stream on the device was begun, whether or
+    /// not it came back.
+    pub fn device_open_calls(&self, id: &str) -> u32 {
+        self.device(id, |d| d.open_calls).unwrap_or(0)
+    }
+
+    /// While set, opening a stream on the device does not return.
+    pub fn hang_device(&self, id: &str, hangs: bool) {
+        self.device(id, |d| d.hangs = hangs);
     }
 
     /// The device's streams fail from now on, as when it is invalidated.
@@ -933,6 +950,10 @@ impl StreamOpener for FakeOpener {
         let Some(device) = self.0.w().devices.get(id).cloned() else {
             return Err("no such endpoint".into());
         };
+        device.lock().unwrap_or_else(|e| e.into_inner()).open_calls += 1;
+        while device.lock().unwrap_or_else(|e| e.into_inner()).hangs {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let spec = {
             let mut d = device.lock().unwrap_or_else(|e| e.into_inner());
             if d.flow != flow || d.refuses || d.lost {
@@ -1000,9 +1021,15 @@ impl DeviceStream for FakeStream {
                 return Err(Self::lost());
             }
             let due = self.next_event.ceil() as i64;
-            // A stalled device is nobody the counter needs to wait for.
-            self.clock.cell.store(if stalled { IDLE } else { due }, Ordering::Release);
-            if !stalled && self.clock.now() >= due {
+            // A stalled device is nobody the counter needs to wait for. Its
+            // wait gives up, as a real one does after its time-out.
+            if stalled {
+                self.clock.cell.store(IDLE, Ordering::Release);
+                std::thread::yield_now();
+                return Ok(false);
+            }
+            self.clock.cell.store(due, Ordering::Release);
+            if self.clock.now() >= due {
                 self.clock.cell.store(BUSY, Ordering::Release);
                 self.next_event += self.period_ticks;
                 return Ok(true);

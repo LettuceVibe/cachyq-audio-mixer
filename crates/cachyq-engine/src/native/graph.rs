@@ -36,11 +36,11 @@ use crate::meter::{to_dbfs, FLOOR_DB};
 use crate::names::{bus_nodes, strip_nodes};
 use crate::params::volume_gain;
 
-use super::device::{self, StreamOpener, StreamShared};
+use super::device::{self, OpenedStream, StreamOpener, StreamShared};
 use super::priority;
 use super::resample::{CaptureFeed, FeedCounters, RenderFeed};
 use super::rt::{self, Consumer, Producer, RtCell};
-use super::seams::{AudioChange, AudioLink, BlockClock, Mapping};
+use super::seams::{AudioChange, AudioLink, BlockClock, Flow, Mapping};
 
 /// Frames per block: one period.
 pub const BLOCK: usize = PERIOD_FRAMES as usize;
@@ -53,8 +53,14 @@ const RETIRED_QUEUE: usize = 1024;
 /// and buses, two seconds of blocks. When it is full the newest records are
 /// lost, which only happens while nobody reads the meters.
 const METER_QUEUE: usize = 8192;
-/// How long the control thread waits for a hardware stream to open.
-const OPEN_PATIENCE: Duration = Duration::from_secs(2);
+/// How long a change of the mixer waits for a hardware stream it newly
+/// asks for. A stream that takes longer is taken in when it has opened;
+/// one that is opened again after it ended is never waited for.
+const OPEN_PATIENCE: Duration = Duration::from_millis(500);
+/// An audio thread that dies within this long of its start died quickly;
+/// after `QUICK_DEATHS` such deaths in a row it is not started again.
+const QUICK_DEATH: Duration = Duration::from_secs(10);
+const QUICK_DEATHS: u32 = 3;
 /// The least time between two log lines about the same thing, and between
 /// two tries to reopen a stream.
 const QUIET: Duration = Duration::from_secs(1);
@@ -134,6 +140,12 @@ pub struct Probe(Arc<Stats>);
 impl Probe {
     pub fn blocks(&self) -> u64 {
         self.0.blocks.load(Ordering::Acquire)
+    }
+
+    /// The audio thread is not running: it never started, was stopped,
+    /// or died.
+    pub fn ended(&self) -> bool {
+        self.0.ended.load(Ordering::SeqCst)
     }
 
     pub fn late_blocks(&self) -> u64 {
@@ -684,6 +696,12 @@ impl AudioThread {
         rt::flush_denormals();
         rt::mark_realtime(true);
         let stats = self.stats.clone();
+        // Blocks whose time passed before the thread existed are nobody's
+        // late blocks: it begins at the next boundary.
+        let now = self.clock.now();
+        if now > self.due(self.next) {
+            self.next = self.period_at(now) + 1;
+        }
         loop {
             self.clock.wait_until(self.due(self.next), &stats.stop);
             let stall = stats.stall.swap(0, Ordering::AcqRel);
@@ -881,6 +899,10 @@ struct LiveEndpoint {
 struct Hardware<P> {
     device: String,
     port: Option<Arc<P>>,
+    /// An open under way. While there is one, no other is started.
+    opening: Option<device::Opening>,
+    /// The open under way was said to be slow.
+    slow: bool,
     tried: Instant,
     underruns: Watched,
     resyncs: Watched,
@@ -892,12 +914,70 @@ impl<P> Hardware<P> {
         Hardware {
             device: device.to_owned(),
             port: None,
+            opening: None,
+            slow: false,
             tried: Instant::now(),
             underruns: Watched::default(),
             resyncs: Watched::default(),
             device_side: Watched::default(),
         }
     }
+}
+
+/// One side of `Engine::sync_streams`: the capture streams of hardware
+/// strips, or the render streams of A buses.
+#[allow(clippy::too_many_arguments)]
+fn sync_side<K: Ord + Copy, P>(
+    streams: &mut BTreeMap<K, Hardware<P>>,
+    wanted: BTreeMap<K, String>,
+    flow: Flow,
+    retry: bool,
+    opener: Option<&Arc<dyn StreamOpener>>,
+    clock: &dyn BlockClock,
+    ended: impl Fn(&P) -> bool,
+    make: impl Fn(&str, OpenedStream) -> Result<P, String>,
+) -> bool {
+    let what = if flow == Flow::Capture { "capture" } else { "render" };
+    let before = streams.len();
+    // An open under way for a stream no longer wanted is let go of with it.
+    streams.retain(|id, hw| wanted.get(id) == Some(&hw.device));
+    let mut changed = streams.len() != before;
+    for (id, device) in wanted {
+        let fresh = !streams.contains_key(&id);
+        let hw = streams.entry(id).or_insert_with(|| Hardware::wanted(&device));
+        let dead = hw.port.as_ref().is_none_or(|p| ended(p));
+        let due = fresh || (dead && retry && hw.tried.elapsed() >= QUIET);
+        if let (true, None, Some(opener)) = (due, &hw.opening, opener) {
+            hw.tried = Instant::now();
+            hw.slow = false;
+            match device::begin_open(opener, clock.another(), &device, flow) {
+                Ok(opening) => hw.opening = Some(opening),
+                Err(e) => log::warn!("could not open a {what} stream on {device}: {e}"),
+            }
+        }
+        let Some(opening) = &hw.opening else { continue };
+        match opening.take(if fresh { OPEN_PATIENCE } else { Duration::ZERO }) {
+            Some(opened) => {
+                hw.opening = None;
+                match opened.and_then(|stream| make(&device, stream)) {
+                    Ok(port) => {
+                        hw.port = Some(Arc::new(port));
+                        changed = true;
+                    }
+                    Err(e) => {
+                        log::warn!("could not open a {what} stream on {device}: {e}");
+                        changed |= hw.port.take().is_some();
+                    }
+                }
+            }
+            None if !hw.slow && hw.tried.elapsed() >= OPEN_PATIENCE => {
+                hw.slow = true;
+                log::warn!("the {what} stream on {device} is slow to open; it is taken in when it has");
+            }
+            None => {}
+        }
+    }
+    changed
 }
 
 /// The audio side of the engine, as the control thread holds it.
@@ -913,6 +993,11 @@ pub struct Engine {
     /// Handed to the audio thread when it starts.
     thread_ends: Option<(Consumer<Change>, Producer<Retired>, Producer<MeterRecord>)>,
     thread: Option<JoinHandle<Box<Plan>>>,
+    /// Block 0's due time, when the thread was last started, and how many
+    /// times in a row it died quickly.
+    epoch: i64,
+    started: Instant,
+    quick_deaths: u32,
     format: SampleFormat,
     endpoints: BTreeMap<String, LiveEndpoint>,
     strips: Vec<StripState>,
@@ -946,6 +1031,9 @@ impl Engine {
             meter_records,
             thread_ends: Some((change_rx, retired_tx, meter_tx)),
             thread: None,
+            epoch: 0,
+            started: Instant::now(),
+            quick_deaths: 0,
             format: SampleFormat::Float32,
             endpoints: BTreeMap::new(),
             strips: Vec::new(),
@@ -1020,14 +1108,19 @@ impl Engine {
 
     fn start(&mut self, epoch: i64, format: SampleFormat) {
         self.format = format;
-        let Some((changes, retired, meters)) = self.thread_ends.take() else {
+        let Some(ends) = self.thread_ends.take() else {
             log::warn!("the audio thread was started twice");
             return;
         };
+        self.epoch = epoch;
+        self.spawn(ends);
+    }
+
+    fn spawn(&mut self, (changes, retired, meters): (Consumer<Change>, Producer<Retired>, Producer<MeterRecord>)) {
         let audio = AudioThread {
             clock: self.clock.another(),
             frequency: self.clock.frequency().max(1),
-            epoch,
+            epoch: self.epoch,
             changes,
             retired,
             meters,
@@ -1036,7 +1129,9 @@ impl Engine {
             next: 0,
             scratch: vec![0.0; BLOCK * 2],
         };
+        self.stats.in_block.store(0, Ordering::SeqCst);
         self.stats.ended.store(false, Ordering::SeqCst);
+        self.started = Instant::now();
         match thread::Builder::new().name("cachyq-audio".into()).spawn(move || audio.run()) {
             Ok(handle) => self.thread = Some(handle),
             Err(e) => {
@@ -1044,6 +1139,46 @@ impl Engine {
                 log::error!("could not start the audio thread: {e}");
             }
         }
+    }
+
+    /// Notices an audio thread that has died, says so, and starts another
+    /// on the mixer as it is. A thread that keeps dying is left dead: a
+    /// fault that comes back with every block would only fill the log.
+    fn revive(&mut self) {
+        let dead = self.stats.ended.load(Ordering::SeqCst) && !self.stats.stop.load(Ordering::Acquire);
+        let Some(handle) = self.thread.take_if(|_| dead) else { return };
+        let why = match handle.join() {
+            Ok(plan) => {
+                drop(plan);
+                "it ended by itself".to_owned()
+            }
+            Err(panic) => match (panic.downcast_ref::<&str>(), panic.downcast_ref::<String>()) {
+                (Some(s), _) => format!("it panicked: {s}"),
+                (_, Some(s)) => format!("it panicked: {s}"),
+                _ => "it panicked".to_owned(),
+            },
+        };
+        self.quick_deaths = if self.started.elapsed() < QUICK_DEATH { self.quick_deaths + 1 } else { 1 };
+        if self.quick_deaths >= QUICK_DEATHS {
+            log::error!(
+                "the audio thread died ({why}), the {} time in a row: it is not started again and the mixer stays silent",
+                ["first", "second", "third"][QUICK_DEATHS as usize - 1]
+            );
+            return;
+        }
+        log::error!("the audio thread died ({why}); starting it again");
+        // The old rings' other ends went with the thread, and what was
+        // still in them is freed here. The new thread gets new ones and the
+        // whole plan again.
+        self.free_retired();
+        let (changes, change_rx) = rt::ring(CHANGE_QUEUE);
+        let (retired_tx, retired) = rt::ring(RETIRED_QUEUE);
+        let (meter_tx, meter_records) = rt::ring(METER_QUEUE);
+        self.changes = changes;
+        self.retired = retired;
+        self.meter_records = meter_records;
+        self.spawn((change_rx, retired_tx, meter_tx));
+        self.rebuild();
     }
 
     fn stop(&mut self) {
@@ -1066,82 +1201,61 @@ impl Engine {
 
     /// Waits until the audio thread is outside a block. An endpoint revoked
     /// before this returns is not touched after it.
+    ///
+    /// However long the block takes, this waits: going on would let the
+    /// driver unmap memory the block still uses, and that ends the whole
+    /// process. A thread that has died counts as outside.
     fn wait_out_of_block(&self) {
         let began = Instant::now();
+        let mut said = false;
         while self.stats.in_block.load(Ordering::SeqCst) != 0 && !self.stats.ended.load(Ordering::SeqCst) {
-            if began.elapsed() > Duration::from_secs(2) {
-                log::error!("the audio thread did not leave its block; going on without it");
-                return;
+            let waited = began.elapsed();
+            if waited > Duration::from_secs(2) && !said {
+                said = true;
+                log::error!("the audio thread has been in one block for 2 s; waiting for it to leave");
             }
-            std::hint::spin_loop();
+            if waited > Duration::from_millis(2) {
+                thread::sleep(Duration::from_millis(1));
+            } else {
+                std::hint::spin_loop();
+            }
         }
     }
 
     // ---- hardware streams ----------------------------------------------------------
 
-    fn open_capture(&self, device: &str) -> Option<Arc<CapturePort>> {
-        let opener = self.opener.as_ref()?;
-        let opened = device::open_capture(opener, self.clock.another(), device, OPEN_PATIENCE).and_then(|stream| {
-            let (shared, counters) = (stream.shared.clone(), Arc::new(FeedCounters::default()));
-            let format = stream.format;
-            let feed = CaptureFeed::new(stream, counters.clone())?;
-            log::info!("capturing from {device}: {format:?}, resampler delay {} frames", feed.delay_frames());
-            Ok(CapturePort { device: device.to_owned(), feed: RtCell::new(feed), shared, counters })
-        });
-        match opened {
-            Ok(port) => Some(Arc::new(port)),
-            Err(e) => {
-                log::warn!("could not open a capture stream on {device}: {e}");
-                None
-            }
-        }
-    }
-
-    fn open_render(&self, device: &str) -> Option<Arc<RenderPort>> {
-        let opener = self.opener.as_ref()?;
-        let opened = device::open_render(opener, self.clock.another(), device, OPEN_PATIENCE).and_then(|stream| {
-            let (shared, counters) = (stream.shared.clone(), Arc::new(FeedCounters::default()));
-            let format = stream.format;
-            let feed = RenderFeed::new(stream, counters.clone())?;
-            log::info!("playing to {device}: {format:?}, resampler delay {} frames", feed.delay_frames());
-            Ok(RenderPort { device: device.to_owned(), feed: RtCell::new(feed), shared, counters })
-        });
-        match opened {
-            Ok(port) => Some(Arc::new(port)),
-            Err(e) => {
-                log::warn!("could not open a render stream on {device}: {e}");
-                None
-            }
-        }
-    }
-
     /// Opens the streams the mixer now needs and lets go of the others.
     /// With `retry`, also tries again where a stream ended or never opened.
     /// True when anything changed.
+    ///
+    /// No open is waited for longer than `OPEN_PATIENCE`, and only one
+    /// that a change of the mixer newly asks for is waited for at all: a
+    /// device that is slow to open, or never answers, must not hold the
+    /// control thread. Its stream is taken in by a later call.
     fn sync_streams(&mut self, retry: bool) -> bool {
-        let mut changed = false;
-
         let wanted: BTreeMap<u32, String> = self
             .strips
             .iter()
             .filter(|s| s.kind == StripKind::Hardware && s.online)
             .filter_map(|s| Some((s.id, s.hw_key.clone()?)))
             .collect();
-        let before = self.captures.len();
-        self.captures.retain(|id, hw| wanted.get(id) == Some(&hw.device));
-        changed |= self.captures.len() != before;
-        for (id, device) in wanted {
-            let fresh = !self.captures.contains_key(&id);
-            let hw = self.captures.entry(id).or_insert_with(|| Hardware::wanted(&device));
-            let dead = hw.port.as_ref().is_none_or(|p| p.shared.ended.load(Ordering::Acquire));
-            if fresh || (dead && retry && hw.tried.elapsed() >= QUIET) {
-                let port = self.open_capture(&device);
-                let hw = self.captures.get_mut(&id).expect("just inserted");
-                hw.tried = Instant::now();
-                changed |= port.is_some() || hw.port.is_some();
-                hw.port = port;
-            }
-        }
+        let mut changed = sync_side(
+            &mut self.captures,
+            wanted,
+            Flow::Capture,
+            retry,
+            self.opener.as_ref(),
+            &*self.clock,
+            |p: &CapturePort| p.shared.ended.load(Ordering::Acquire),
+            |device, stream| {
+                let OpenedStream::Capture(stream) = stream else { return Err("it opened the wrong way round".into()) };
+                let (shared, counters) = (stream.shared.clone(), Arc::new(FeedCounters::default()));
+                let format = stream.format;
+                let feed = CaptureFeed::new(stream, counters.clone())?;
+                log::info!("capturing from {device}: {format:?}, resampler delay {} frames", feed.delay_frames());
+                Ok(CapturePort { device: device.to_owned(), feed: RtCell::new(feed), shared, counters })
+            },
+        );
 
         let wanted: BTreeMap<BusId, String> = self
             .buses
@@ -1149,21 +1263,23 @@ impl Engine {
             .filter(|b| b.id.is_a() && b.online)
             .filter_map(|b| Some((b.id, b.target_hw_key.clone()?)))
             .collect();
-        let before = self.renders.len();
-        self.renders.retain(|id, hw| wanted.get(id) == Some(&hw.device));
-        changed |= self.renders.len() != before;
-        for (id, device) in wanted {
-            let fresh = !self.renders.contains_key(&id);
-            let hw = self.renders.entry(id).or_insert_with(|| Hardware::wanted(&device));
-            let dead = hw.port.as_ref().is_none_or(|p| p.shared.ended.load(Ordering::Acquire));
-            if fresh || (dead && retry && hw.tried.elapsed() >= QUIET) {
-                let port = self.open_render(&device);
-                let hw = self.renders.get_mut(&id).expect("just inserted");
-                hw.tried = Instant::now();
-                changed |= port.is_some() || hw.port.is_some();
-                hw.port = port;
-            }
-        }
+        changed |= sync_side(
+            &mut self.renders,
+            wanted,
+            Flow::Render,
+            retry,
+            self.opener.as_ref(),
+            &*self.clock,
+            |p: &RenderPort| p.shared.ended.load(Ordering::Acquire),
+            |device, stream| {
+                let OpenedStream::Render(stream) = stream else { return Err("it opened the wrong way round".into()) };
+                let (shared, counters) = (stream.shared.clone(), Arc::new(FeedCounters::default()));
+                let format = stream.format;
+                let feed = RenderFeed::new(stream, counters.clone())?;
+                log::info!("playing to {device}: {format:?}, resampler delay {} frames", feed.delay_frames());
+                Ok(RenderPort { device: device.to_owned(), feed: RtCell::new(feed), shared, counters })
+            },
+        );
         changed
     }
 
@@ -1347,6 +1463,7 @@ impl AudioLink for Engine {
     }
 
     fn housekeeping(&mut self) {
+        self.revive();
         self.flush();
         if self.sync_streams(true) {
             self.rebuild();
