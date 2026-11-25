@@ -72,14 +72,14 @@ impl Policy {
         self.report.takeover() == Availability::Available
     }
 
-    /// Makes `endpoint_id` the default for `role`. False when the takeover
-    /// is unavailable or the call did not work.
-    pub fn set_default(&mut self, endpoint_id: &str, role: Role) -> bool {
+    /// Makes `endpoint_id` the default for each of `roles`. False when the
+    /// takeover is unavailable or the call did not work.
+    pub fn set_default(&mut self, endpoint_id: &str, roles: &[Role]) -> bool {
         if !self.takeover_available() {
             return false;
         }
         let port = &mut self.port;
-        match panic::catch_unwind(AssertUnwindSafe(|| port.set_default(endpoint_id, role))) {
+        match panic::catch_unwind(AssertUnwindSafe(|| port.set_default(endpoint_id, roles))) {
             Ok(Ok(())) => true,
             Ok(Err(PolicyError::Failed(why))) => {
                 self.give_up(&format!("the default-endpoint call failed ({why})"));

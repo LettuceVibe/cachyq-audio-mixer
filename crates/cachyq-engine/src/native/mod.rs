@@ -14,6 +14,7 @@ pub mod control;
 pub mod device;
 pub mod fake;
 pub mod graph;
+pub mod helper_policy;
 pub mod policy;
 mod priority;
 pub mod resample;
@@ -36,6 +37,20 @@ pub(crate) enum Inbox {
 /// device, the device enumerator, the sessions, the cleared policy call, and
 /// the audio thread on the performance counter with the LSP plug-ins as
 /// CLAP from `<install dir>\clap\lsp-plugins.clap`.
+/// The takeover's helper (chapter 70 §2.7, §5.2): beside the main
+/// executable; in a test run, whose executable sits in `deps`, one folder up.
+#[cfg(windows)]
+fn policy_helper() -> std::path::PathBuf {
+    let dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+    let beside = dir.join(helper_policy::HELPER_EXE);
+    if !beside.exists() && dir.file_name().is_some_and(|n| n == "deps") {
+        if let Some(up) = dir.parent() {
+            return up.join(helper_policy::HELPER_EXE);
+        }
+    }
+    beside
+}
+
 #[cfg(windows)]
 pub(crate) fn spawn_platform() -> crate::engine::EngineHandle {
     use std::sync::Arc;
@@ -58,7 +73,7 @@ pub(crate) fn spawn_platform() -> crate::engine::EngineHandle {
         clock: Box::new(QpcClock::new()),
         hardware: Box::new(win::devices::WinDevices::new()),
         sessions: Box::new(win::sessions::WinSessions::new()),
-        policy: Box::new(win::policy::WinPolicy::new()),
+        policy: Box::new(helper_policy::HelperPolicy::new(policy_helper(), win::policy::windows_build())),
         audio: Box::new(clap::Processing::new(graph, bundle)),
         config_dir,
         no_policy: std::env::var("CACHYQ_NO_POLICY").as_deref() == Ok("1"),

@@ -1,0 +1,18 @@
+[package]
+name = "cachyq-policy-helper"
+version = "0.1.0"
+description = "The takeover's helper process (chapter 70 §2.7): makes the one undocumented default-endpoint call, so a fault in it ends only this process."
+edition.workspace = true
+rust-version.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "cachyq-audio-mixer-policy"
+path = "src/main.rs"
+
+# The only crate in the workspace that may depend on `com-policy-config`
+# (chapter 70 §2.7; WIN-21 checks that cachyq-audio-mixer.exe does not).
+[target.'cfg(windows)'.dependencies]
+com-policy-config = "0.6"
+windows = { version = "0.61", features = ["Win32_System_Com", "Win32_Media_Audio"] }

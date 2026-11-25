@@ -1590,7 +1590,7 @@ impl PolicyPort for FakePolicy {
         !matches!(self.0.w().policy, Some(PolicyScript::Missing))
     }
 
-    fn set_default(&mut self, endpoint_id: &str, role: Role) -> Result<(), PolicyError> {
+    fn set_default(&mut self, endpoint_id: &str, roles: &[Role]) -> Result<(), PolicyError> {
         let mut w = self.0.w();
         let n = w.policy_calls;
         w.policy_calls += 1;
@@ -1604,18 +1604,22 @@ impl PolicyPort for FakePolicy {
             }
             _ => {}
         }
-        w.default_writes.push((endpoint_id.to_owned(), role));
-        w.defaults.insert((Flow::Render, role), endpoint_id.to_owned());
-        if role == Role::Console {
-            let World { sessions, followers, .. } = &mut *w;
-            for s in sessions.iter_mut().filter(|s| followers.contains(&s.token)) {
-                s.endpoint = endpoint_id.to_owned();
-            }
-        }
         let notify = w.notify.clone();
         drop(w);
-        if let Some(n) = notify {
-            n(DeviceEvent::DefaultChanged { flow: Flow::Render, role, id: Some(endpoint_id.to_owned()) });
+        for &role in roles {
+            let mut w = self.0.w();
+            w.default_writes.push((endpoint_id.to_owned(), role));
+            w.defaults.insert((Flow::Render, role), endpoint_id.to_owned());
+            if role == Role::Console {
+                let World { sessions, followers, .. } = &mut *w;
+                for s in sessions.iter_mut().filter(|s| followers.contains(&s.token)) {
+                    s.endpoint = endpoint_id.to_owned();
+                }
+            }
+            drop(w);
+            if let Some(n) = &notify {
+                n(DeviceEvent::DefaultChanged { flow: Flow::Render, role, id: Some(endpoint_id.to_owned()) });
+            }
         }
         Ok(())
     }

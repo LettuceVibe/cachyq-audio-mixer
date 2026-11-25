@@ -1162,7 +1162,7 @@ impl Control {
             log::warn!("takeover skipped: {key} is not listed by Windows");
             return false;
         };
-        Role::ALL.iter().all(|r| self.policy.set_default(&id, *r))
+        self.policy.set_default(&id, &Role::ALL)
     }
 
     /// Gives each role back its remembered hardware default; a role with
@@ -1172,14 +1172,16 @@ impl Control {
             log::info!("giving back the default output skipped: the default-endpoint interface is unavailable");
             return false;
         }
+        // One request per remembered endpoint, with its roles.
+        let mut by_id: Vec<(String, Vec<Role>)> = Vec::new();
         for r in Role::ALL {
-            if let Some(id) = self.render_defaults[r.index()].clone() {
-                if !self.policy.set_default(&id, r) {
-                    return false;
-                }
+            let Some(id) = self.render_defaults[r.index()].clone() else { continue };
+            match by_id.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, roles)) => roles.push(r),
+                None => by_id.push((id, vec![r])),
             }
         }
-        true
+        by_id.iter().all(|(id, roles)| self.policy.set_default(id, roles))
     }
 
     fn follow_takeover(&mut self) {
@@ -1387,9 +1389,7 @@ impl Control {
             ChangeState::WaitingForHold => {
                 if let Some(id) = self.listed_id(&hold_sink()) {
                     // Programs that follow the default go to the hold endpoint.
-                    for r in Role::ALL {
-                        self.policy.set_default(&id, r);
-                    }
+                    self.policy.set_default(&id, &Role::ALL);
                     log::info!("parking for profile {:?}: the hold endpoint is now the default", self.profile_name);
                     if let Some(c) = &mut self.change {
                         c.state = ChangeState::Moving;

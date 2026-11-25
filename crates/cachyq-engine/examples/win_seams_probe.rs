@@ -8,7 +8,8 @@
 #[cfg(windows)]
 fn main() {
     use cachyq_engine::native::seams::{Flow, HardwareAudio, PolicyPort, Role, SessionSource};
-    use cachyq_engine::native::win::{devices::WinDevices, policy::WinPolicy, sessions::WinSessions};
+    use cachyq_engine::native::helper_policy::{HelperPolicy, HELPER_EXE};
+    use cachyq_engine::native::win::{devices::WinDevices, policy::windows_build, sessions::WinSessions};
 
     let mut devices = WinDevices::new();
     let t = std::time::Instant::now();
@@ -38,7 +39,10 @@ fn main() {
             sessions.peaks(s.token)
         );
     }
-    let mut policy = WinPolicy::new();
+    // The helper sits in target\<profile>; this example in its examples\.
+    let exe = std::env::current_exe().expect("own path");
+    let helper = exe.parent().and_then(|d| d.parent()).expect("target folder").join(HELPER_EXE);
+    let mut policy = HelperPolicy::new(helper, windows_build());
     println!("Windows build {}; takeover call detected: {}", policy.windows_build(), policy.detect());
 }
 

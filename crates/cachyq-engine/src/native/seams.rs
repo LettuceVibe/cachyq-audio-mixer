@@ -273,8 +273,9 @@ pub trait PolicyPort: Send {
     /// counts only when a harmless call through it (reading the default
     /// render endpoint) succeeds. True when one did.
     fn detect(&mut self) -> bool;
-    /// Makes `endpoint_id` the default for one role.
-    fn set_default(&mut self, endpoint_id: &str, role: Role) -> Result<(), PolicyError>;
+    /// Makes `endpoint_id` the default for each of `roles`, in one request
+    /// (one helper run on Windows, chapter 70 §2.7).
+    fn set_default(&mut self, endpoint_id: &str, roles: &[Role]) -> Result<(), PolicyError>;
 }
 
 // ---------------------------------------------------------------------------

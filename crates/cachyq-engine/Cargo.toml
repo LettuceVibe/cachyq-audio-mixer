@@ -66,11 +66,8 @@ windows = { version = "0.62", features = [
 ] }
 # The `implement` macro (the endpoint notification client) names this crate.
 windows-core = "0.62"
-# The takeover's default-endpoint call (chapter 70 §2.7): the one source the
-# owner cleared (decision 9). It is built on windows 0.61, whose types its
-# calls take, so that version is named here for those calls only.
-com-policy-config = "0.6"
-windows061 = { package = "windows", version = "0.61", features = ["Win32_System_Com", "Win32_Media_Audio"] }
+# No `com-policy-config` here: the takeover's call is made by the helper
+# crate `cachyq-policy-helper` only (chapter 70 §2.7, WIN-21).
 
 [dev-dependencies]
 serde_json.workspace = true

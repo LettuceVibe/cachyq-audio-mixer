@@ -518,16 +518,22 @@ dependencies = [
  "cachyq-protocol",
  "cachyq-vad-contract",
  "clap-sys",
- "com-policy-config",
  "libloading 0.8.9",
  "log",
  "pipewire",
  "rubato",
  "serde_json",
  "toml 0.8.23",
- "windows 0.61.3",
  "windows 0.62.2",
  "windows-core 0.62.2",
+]
+
+[[package]]
+name = "cachyq-policy-helper"
+version = "0.1.0"
+dependencies = [
+ "com-policy-config",
+ "windows 0.61.3",
 ]
 
 [[package]]
