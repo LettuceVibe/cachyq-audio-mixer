@@ -21,7 +21,7 @@
 !macro CQ_CheckWindows11
   ReadRegStr $0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion" "CurrentBuildNumber"
   ${If} $0 < 22000
-    MessageBox MB_OK|MB_ICONSTOP "CachyQ Virtual Audio Mixer needs Windows 11."
+    MessageBox MB_OK|MB_ICONSTOP "CachyQ Virtual Audio Mixer needs Windows 11." /SD IDOK
     Abort "CachyQ Virtual Audio Mixer needs Windows 11."
   ${EndIf}
 !macroend
@@ -71,7 +71,7 @@
   Pop $0
   IntCmp $0 0 cq_drv_ok 0 0
   IntCmp $0 3010 cq_drv_reboot 0 0
-  MessageBox MB_OK|MB_ICONSTOP "The audio driver could not be installed (code $0). The setup log has the details."
+  MessageBox MB_OK|MB_ICONSTOP "The audio driver could not be installed (code $0). The setup log has the details." /SD IDOK
   Abort "The audio driver could not be installed."
   cq_drv_reboot:
   SetRebootFlag true
@@ -94,7 +94,7 @@
     ${If} $0 = 3010
       SetRebootFlag true
     ${ElseIf} $0 <> 0
-      MessageBox MB_OK|MB_ICONEXCLAMATION "Some parts of the audio driver could not be removed (code $0). The rest is removed."
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Some parts of the audio driver could not be removed (code $0). The rest is removed." /SD IDOK
     ${EndIf}
     Delete "$SMPROGRAMS\${CQ_SHORTCUT}.lnk"
   ${EndIf}
