@@ -20,10 +20,10 @@
 ; the compatibility shims a version call can be under.
 !macro CQ_CheckWindows11
   ReadRegStr $0 HKLM "SOFTWARE\Microsoft\Windows NT\CurrentVersion" "CurrentBuildNumber"
-  IntCmp $0 22000 cq_win_ok_${__LINE__} 0 cq_win_ok_${__LINE__}
-  MessageBox MB_OK|MB_ICONSTOP "CachyQ Virtual Audio Mixer needs Windows 11."
-  Abort "CachyQ Virtual Audio Mixer needs Windows 11."
-  cq_win_ok_${__LINE__}:
+  ${If} $0 < 22000
+    MessageBox MB_OK|MB_ICONSTOP "CachyQ Virtual Audio Mixer needs Windows 11."
+    Abort "CachyQ Virtual Audio Mixer needs Windows 11."
+  ${EndIf}
 !macroend
 
 ; Waits until no cachyq-audio-mixer.exe runs in any session. Asks the user
