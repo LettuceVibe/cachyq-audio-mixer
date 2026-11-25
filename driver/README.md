@@ -183,7 +183,7 @@ driver's part: the open is refused, the endpoint stays, shared playback works
 afterwards.
 
 **An old epoch is answered (W7's finding W4-1, owner decision 2026-11-25;
-not built or run yet).** An engine that has run for more than an hour sends
+built and run, but the old epoch itself not shown yet).** An engine that has run for more than an hour sends
 its first epoch again when the root device has come back (chapter 70 §2.1),
 on a table its old handle's clean-up has emptied. Hello refused that as "more
 than an hour from now", and the virtual strips stayed offline until the app
@@ -191,10 +191,29 @@ was restarted. Now Hello refuses only an epoch below zero or more than an
 hour ahead; any other past one is taken. The timer needs no more than that:
 an old epoch makes the boundary number large and nothing else. `check` sends
 the counter's first tick (answered) and an epoch of -1 (refused) in place of
-"two hours back", so it counts one check more. **This change was written on
-Linux and has not been compiled: build it and run `check`, with and without
-Driver Verifier, before it is merged.** On a machine up for less than an hour
-`check` says so, because the first tick is not an old epoch there.
+"two hours back", so it counts one check more. On a machine up for less than
+an hour `check` says so, because the first tick is not an old epoch there.
+
+Run in the test VM on 2026-11-25, built from `w7-review-fixes` (8c66db8):
+
+| What ran | Result |
+|---|---|
+| The driver's build, the INF check, the package | no error or warning; `infverif` 0 |
+| The test tool's build | compiles |
+| `check`, `check-limit`, `check-hello-race`, Driver Verifier off | 63 of 63 |
+| The same with Driver Verifier on (standard checks and WDF verification) | 63 of 63; no bug check, no dump |
+
+**Not shown yet: an epoch more than an hour old being answered.** Both runs
+were made within minutes of a restart (a snapshot before the install, then
+the restart Driver Verifier needs), so the first tick was a young epoch and
+the unchanged driver would have answered it too. The run that waited for an
+hour of uptime was cut short when another session restored a snapshot. Still
+to do, on a VM left alone for about 75 minutes: `check` with the machine up
+for more than an hour, under Driver Verifier; and once with the unchanged
+driver from `main`, where the first-tick check must fail.
+
+Snapshot `w7-before-epoch-fix` (shut off, before the install) was left in
+place: it is the only snapshot that holds the tools W6 put on the disk.
 
 **Open after the review (as first written):** exclusive mode. A program that tries it on a
 CachyQ endpoint fails, and knocks the other programs' streams on that
