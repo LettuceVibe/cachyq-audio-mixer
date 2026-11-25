@@ -261,6 +261,24 @@ fn a_restart_request_puts_a_fresh_instance_with_the_same_values_in_place() {
 }
 
 #[test]
+fn a_plugin_whose_range_does_not_fit_its_encoding_is_refused_once() {
+    // WIN-26: another LSP build carrying the gate's attack in milliseconds
+    // instead of 0 … 1 would get wrong values; the stage is refused.
+    let fake = FakeClap::new();
+    fake.change_range(StageSlot::Gate, "at", 0.0, 2000.0);
+    let mut rig = fake_rig(&fake);
+    let (mut strips, buses) = rig.reference_chain();
+    assert!(rig.link.handle(Target::Strip(1), StageSlot::Gate).is_none());
+    assert!(rig.link.handle(Target::Strip(1), StageSlot::Compressor).is_some());
+    let line = "in.lsp-plug.gate_stereo: these parameters are not carried as expected: at (0 … 2000)";
+    assert_eq!(logged_count(line), 1);
+    strips.push(native_rig::routed(fixtures::virtual_strip(2, "Music"), &[BusId::b(1)]));
+    rig.mixer(&strips, &buses);
+    assert!(rig.link.handle(Target::Strip(2), StageSlot::Gate).is_none());
+    assert_eq!(logged_count(line), 1, "logged once");
+}
+
+#[test]
 fn a_plugin_lacking_a_written_symbol_is_refused_and_passes_audio_through() {
     let fake = FakeClap::new();
     fake.leave_out(StageSlot::Compressor, "mk");

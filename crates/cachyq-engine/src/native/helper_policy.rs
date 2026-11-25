@@ -21,6 +21,15 @@ pub const HELPER_EXE: &str = if cfg!(windows) { "cachyq-audio-mixer-policy.exe" 
 /// The longest wait for one run (chapter 70 §2.7).
 pub const HELPER_LIMIT: Duration = Duration::from_secs(2);
 
+/// Where the helper is: beside the main executable (chapter 70 §5.2). A
+/// test or example executable sits deeper in the target folder than the
+/// binaries, so up to four folders up are tried; the place beside is the
+/// answer when none has it.
+pub fn helper_beside(exe: &std::path::Path) -> PathBuf {
+    let beside = exe.with_file_name(HELPER_EXE);
+    exe.ancestors().skip(1).take(5).map(|d| d.join(HELPER_EXE)).find(|p| p.exists()).unwrap_or(beside)
+}
+
 pub struct HelperPolicy {
     program: PathBuf,
     build: u32,
@@ -181,9 +190,60 @@ mod tests {
     }
 
     #[test]
+    fn the_helper_is_found_beside_or_above_the_executable() {
+        let (p, _) = helper("found", "exit 0");
+        let dir = p.program.parent().unwrap().to_path_buf();
+        let deep = dir.join("build").join("x").join("out");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(helper_beside(&deep.join("test.exe")), p.program);
+        assert_eq!(helper_beside(&dir.join("main")), p.program);
+        let empty = std::env::temp_dir().join("cachyq-helper-none").join("bin");
+        assert_eq!(helper_beside(&empty.join("main")), empty.join(HELPER_EXE), "beside, when none is found");
+    }
+
+    #[test]
     fn exit_codes_read_as_windows_writes_them() {
         assert_eq!(HELPER_LIMIT, Duration::from_secs(2));
         // An access violation's code, as a negative i32.
         assert_eq!(format!("{:#010x}", -1073741819i32 as u32), "0xc0000005");
+    }
+}
+
+/// WIN-13's real-helper part, through this runner: needs the helper built
+/// in the same target folder (`cargo build -p cachyq-policy-helper`); says
+/// so and passes when it is not there.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    fn real_helper() -> Option<PathBuf> {
+        let path = helper_beside(&std::env::current_exe().ok()?);
+        path.exists().then_some(path)
+    }
+
+    #[test]
+    fn the_real_helpers_crash_and_hang_are_failures() {
+        let Some(path) = real_helper() else {
+            eprintln!("{HELPER_EXE} is not built; skipped");
+            return;
+        };
+        let mut p = HelperPolicy::new(path, 0);
+        std::env::set_var("CACHYQ_POLICY_FAULT", "crash");
+        let crash = p.set_default("x", &[Role::Console]);
+        std::env::set_var("CACHYQ_POLICY_FAULT", "hang");
+        let t = Instant::now();
+        let hang = p.set_default("x", &[Role::Console]);
+        let waited = t.elapsed();
+        std::env::remove_var("CACHYQ_POLICY_FAULT");
+        let Err(PolicyError::Failed(why)) = crash else { panic!("the crash is a failure") };
+        assert!(why.contains("exit code 0xc0000005"), "{why}");
+        let Err(PolicyError::Failed(why)) = hang else { panic!("the hang is a failure") };
+        assert!(why.contains("killed"), "{why}");
+        assert!(waited >= HELPER_LIMIT && waited < HELPER_LIMIT + Duration::from_secs(1), "{waited:?}");
+        // An id the interface refuses is a plain failure.
+        let Err(PolicyError::Failed(why)) = p.set_default("no such endpoint", &[Role::Console]) else {
+            panic!("a refused id fails")
+        };
+        assert!(why.contains("exit code 1"), "{why}");
     }
 }

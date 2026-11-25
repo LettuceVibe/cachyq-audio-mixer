@@ -26,6 +26,7 @@ pub const FAILED: i32 = 1;
 /// The interface (or a default endpoint to try it on) is not there.
 pub const NOT_THERE: i32 = 2;
 /// Not Windows.
+#[cfg_attr(windows, allow(dead_code))]
 pub const UNSUPPORTED: i32 = 3;
 /// The command line is wrong.
 pub const USAGE: i32 = 64;
