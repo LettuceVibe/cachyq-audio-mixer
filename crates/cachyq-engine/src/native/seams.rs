@@ -189,6 +189,10 @@ pub enum DeviceEvent {
     DefaultChanged { flow: Flow, role: Role, id: Option<String> },
     /// The Windows Audio service stopped (true) or started again (false).
     ServiceStopped(bool),
+    /// A root-enumerated device node started (its instance id). The
+    /// driver's root device among them means the driver is back (chapter 70
+    /// §2.1); `HardwareAudio::is_driver_root` tells.
+    DeviceStarted(String),
 }
 
 /// Where notifications go. Called on whatever thread Windows chooses.
@@ -203,6 +207,9 @@ pub trait HardwareAudio: Send {
     fn default_endpoint(&mut self, flow: Flow, role: Role) -> Option<String>;
     /// Starts forwarding notifications.
     fn subscribe(&mut self, notify: Notify);
+    /// Whether the device node `instance_id` is the driver's root device
+    /// (hardware id `Root\\cachyqvad`). Called on the control thread.
+    fn is_driver_root(&mut self, instance_id: &str) -> bool;
 }
 
 // ---------------------------------------------------------------------------

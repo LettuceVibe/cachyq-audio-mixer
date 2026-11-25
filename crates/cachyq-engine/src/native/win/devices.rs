@@ -10,7 +10,9 @@
 use windows::core::{implement, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_DevNode_PropertyW, CM_Get_Device_IDW, CM_Get_Device_Interface_PropertyW, CM_Get_Parent, CM_Locate_DevNodeW,
-    CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS,
+    CM_Register_Notification, CM_Unregister_Notification, CM_LOCATE_DEVNODE_NORMAL, CM_NOTIFY_ACTION,
+    CM_NOTIFY_ACTION_DEVICEINSTANCESTARTED, CM_NOTIFY_EVENT_DATA, CM_NOTIFY_FILTER, CM_NOTIFY_FILTER_FLAG_ALL_DEVICE_INSTANCES,
+    CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE, CR_SUCCESS, HCMNOTIFICATION,
 };
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Devices::Properties::{DEVPKEY_Device_HardwareIds, DEVPKEY_Device_InstanceId, DEVPROPTYPE};
@@ -122,20 +124,118 @@ fn driver_key_of(device: &IMMDevice) -> Option<String> {
         if CM_Get_Parent(&mut parent, node, 0) != CR_SUCCESS {
             return None;
         }
+        key_from_instance(&instance, &hardware_ids_of(parent)?)
+    }
+}
+
+/// A device node's hardware ids.
+fn hardware_ids_of(node: u32) -> Option<Vec<String>> {
+    // SAFETY: configuration-manager reads into buffers that outlive them.
+    unsafe {
+        let mut kind = DEVPROPTYPE::default();
+        let mut buffer = vec![0u16; 400];
         let mut size = (buffer.len() * 2) as u32;
-        let r = CM_Get_DevNode_PropertyW(parent, &DEVPKEY_Device_HardwareIds, &mut kind, Some(buffer.as_mut_ptr().cast()), &mut size, 0);
-        let ids = if r == CR_SUCCESS {
-            multi_sz(&buffer[..(size as usize / 2)])
-        } else {
-            // A root-enumerated node's instance id names its hardware id.
-            let mut id = vec![0u16; 400];
-            if CM_Get_Device_IDW(parent, &mut id, 0) != CR_SUCCESS {
-                return None;
-            }
-            let s = String::from_utf16_lossy(&id).trim_end_matches('\0').to_owned();
-            vec![s.rsplit_once('\\').map(|(a, _)| a.to_owned()).unwrap_or(s)]
+        let r = CM_Get_DevNode_PropertyW(node, &DEVPKEY_Device_HardwareIds, &mut kind, Some(buffer.as_mut_ptr().cast()), &mut size, 0);
+        if r == CR_SUCCESS {
+            return Some(multi_sz(&buffer[..(size as usize / 2)]));
+        }
+        // A root-enumerated node's instance id names its hardware id.
+        let mut id = vec![0u16; 400];
+        if CM_Get_Device_IDW(node, &mut id, 0) != CR_SUCCESS {
+            return None;
+        }
+        let s = String::from_utf16_lossy(&id).trim_end_matches('\0').to_owned();
+        Some(vec![s.rsplit_once('\\').map(|(a, _)| a.to_owned()).unwrap_or(s)])
+    }
+}
+
+/// Whether a started device node may be the driver's root device: it is
+/// root-enumerated. The control thread then reads its hardware ids.
+pub fn maybe_root(instance: &str) -> bool {
+    instance.len() > 5 && instance[..5].eq_ignore_ascii_case("ROOT\\")
+}
+
+/// Whether the device node `instance` has the driver root device's
+/// hardware id.
+fn node_is_driver_root(instance: &str) -> bool {
+    let instance_w = wide(instance);
+    let mut node = 0u32;
+    // SAFETY: the string outlives the call.
+    if unsafe { CM_Locate_DevNodeW(&mut node, PCWSTR(instance_w.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) } != CR_SUCCESS {
+        return false;
+    }
+    hardware_ids_of(node).is_some_and(|ids| ids.iter().any(|h| h.eq_ignore_ascii_case(ROOT_HARDWARE_ID)))
+}
+
+/// Called by Windows on a thread pool thread for every device node that
+/// starts. Forwards root-enumerated ones only; never acts, never waits.
+unsafe extern "system" fn device_started(
+    _notify: HCMNOTIFICATION,
+    context: *const core::ffi::c_void,
+    action: CM_NOTIFY_ACTION,
+    data: *const CM_NOTIFY_EVENT_DATA,
+    size: u32,
+) -> u32 {
+    if action != CM_NOTIFY_ACTION_DEVICEINSTANCESTARTED || context.is_null() || data.is_null() {
+        return 0;
+    }
+    // SAFETY: `context` is the `Notify` boxed in `watch_root` and freed only
+    // after the registration is undone; `data` is `size` bytes, the instance
+    // id running from its field to the end, NUL-terminated.
+    unsafe {
+        let notify = &*(context as *const Notify);
+        let start = (&raw const (*data).u.DeviceInstance.InstanceId) as *const u16;
+        let offset = start as usize - data as usize;
+        let units = (size as usize).saturating_sub(offset) / 2;
+        let id = std::slice::from_raw_parts(start, units);
+        let end = id.iter().position(|u| *u == 0).unwrap_or(units);
+        let instance = String::from_utf16_lossy(&id[..end]);
+        if maybe_root(&instance) {
+            notify(DeviceEvent::DeviceStarted(instance));
+        }
+    }
+    0
+}
+
+/// The registration for device-node starts and its boxed context.
+struct RootWatch {
+    handle: HCMNOTIFICATION,
+    context: *mut Notify,
+}
+
+impl RootWatch {
+    fn new(notify: Notify) -> Option<RootWatch> {
+        let context = Box::into_raw(Box::new(notify));
+        let filter = CM_NOTIFY_FILTER {
+            cbSize: std::mem::size_of::<CM_NOTIFY_FILTER>() as u32,
+            Flags: CM_NOTIFY_FILTER_FLAG_ALL_DEVICE_INSTANCES,
+            FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINSTANCE,
+            ..Default::default()
         };
-        key_from_instance(&instance, &ids)
+        let mut handle = HCMNOTIFICATION::default();
+        // SAFETY: the filter outlives the call; the context lives until
+        // Drop, after the registration is undone.
+        let r = unsafe {
+            CM_Register_Notification(&filter, Some(context as *const _), Some(device_started), &mut handle)
+        };
+        if r != CR_SUCCESS {
+            log::error!("devices: device-node notifications could not be registered ({})", r.0);
+            // SAFETY: never handed to Windows.
+            drop(unsafe { Box::from_raw(context) });
+            return None;
+        }
+        Some(RootWatch { handle, context })
+    }
+}
+
+impl Drop for RootWatch {
+    fn drop(&mut self) {
+        // SAFETY: registered in `new`. Unregistering waits for callbacks in
+        // flight, so the context is free afterwards.
+        unsafe {
+            let _ = CM_Unregister_Notification(self.handle);
+            drop(Box::from_raw(self.context));
+        }
     }
 }
 
@@ -194,6 +294,7 @@ impl IMMNotificationClient_Impl for Forwarder_Impl {
 
 struct Live {
     // Declared before the apartment, so they are released first.
+    root_watch: Option<RootWatch>,
     enumerator: IMMDeviceEnumerator,
     client: Option<IMMNotificationClient>,
     /// Device node answers by endpoint id: the topology walk is slow-ish
@@ -225,7 +326,7 @@ impl WinDevices {
             // SAFETY: a documented COM class, created in the apartment.
             match unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
                 Ok(enumerator) => {
-                    self.live = Some(Live { enumerator, client: None, keys: Default::default(), _apartment: apartment })
+                    self.live = Some(Live { root_watch: None, enumerator, client: None, keys: Default::default(), _apartment: apartment })
                 }
                 Err(e) => {
                     log::error!("devices: the device enumerator could not be made: {e}");
@@ -277,6 +378,7 @@ impl HardwareAudio for WinDevices {
 
     fn subscribe(&mut self, notify: Notify) {
         let Some(live) = self.live() else { return };
+        live.root_watch = RootWatch::new(notify.clone());
         let client: IMMNotificationClient = Forwarder { notify }.into();
         // SAFETY: the client stays alive (in `live`) until it is
         // unregistered in Drop.
@@ -284,6 +386,10 @@ impl HardwareAudio for WinDevices {
             Ok(()) => live.client = Some(client),
             Err(e) => log::error!("devices: endpoint notifications could not be registered: {e}"),
         }
+    }
+
+    fn is_driver_root(&mut self, instance_id: &str) -> bool {
+        node_is_driver_root(instance_id)
     }
 }
 
@@ -311,6 +417,15 @@ mod tests {
         assert_eq!(key_from_instance("cachyqvad\\Endpoint\\x", &["PCI\\VEN_1".to_owned()]), None, "not under our root");
         assert_eq!(key_from_instance("cachyqvad\\Endpoint\\", &root), None);
         assert_eq!(multi_sz(&[0x41, 0, 0x42, 0x43, 0, 0]), vec!["A".to_owned(), "BC".to_owned()]);
+    }
+
+    #[test]
+    fn only_root_enumerated_starts_are_forwarded() {
+        assert!(maybe_root("ROOT\\MEDIA\\0000"));
+        assert!(maybe_root("root\\cachyqvad\\0000"));
+        assert!(!maybe_root("cachyqvad\\Endpoint\\cachyq.strip.1"));
+        assert!(!maybe_root("ROOT"));
+        assert!(!node_is_driver_root("ROOT\\NO_SUCH_NODE\\9999"));
     }
 
     #[test]

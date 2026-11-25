@@ -1033,6 +1033,98 @@ fn a_lost_root_device_takes_the_strips_offline() {
     shutdown(h);
 }
 
+/// Every file under `dir` with its modification time.
+fn files_written(dir: &Path) -> BTreeMap<PathBuf, std::time::SystemTime> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                todo.push(path);
+            } else if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
+                out.insert(path, m);
+            }
+        }
+    }
+    out
+}
+
+fn virtual_online(s: &AppState, online: bool) -> bool {
+    s.strips.iter().filter(|x| x.kind == StripKind::Virtual).all(|x| x.online == online)
+        && s.buses.iter().filter(|b| !b.id.is_a()).all(|b| b.online == online)
+}
+
+#[test]
+fn a_returning_root_device_brings_the_strips_back_with_the_old_epoch() {
+    // Chapter 70 §2.1 and WIN-28's tier-U part.
+    let sys = machine();
+    let dir = scratch("native-root-back");
+    let h = start(&sys, &dir);
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    let before: Vec<(EndpointKind, String, String)> = creates(&sys.calls());
+    let ids_before: Vec<String> = sys.driver_endpoints().iter().map(|e| ep(&e.key)).collect();
+    sys.lose_root_device();
+    state_where(&h, "every virtual strip and B bus offline", |s| virtual_online(s, false));
+    thread::sleep(Duration::from_millis(50));
+    let written = files_written(&dir);
+    let calls_before = sys.calls().len();
+
+    sys.restore_root_device();
+    let back = state_where(&h, "every virtual strip and B bus online again", |s| virtual_online(s, true));
+    let after = sys.calls()[calls_before..].to_vec();
+    assert_eq!(after.first(), Some(&DriverCall::Close), "the old handle is closed first: {after:?}");
+    assert_eq!(after.get(1), Some(&DriverCall::Open));
+    assert!(matches!(after.get(2), Some(DriverCall::Hello { .. })));
+    let epochs = sys.hello_epochs();
+    assert_eq!(epochs.len(), 2);
+    assert_eq!(epochs[0], epochs[1], "Hello carries the existing epoch");
+    let mut again = creates(&after);
+    let mut first = before.clone();
+    again.sort_by_key(|c| c.1.clone());
+    first.sort_by_key(|c| c.1.clone());
+    assert_eq!(again, first, "the same keys and labels");
+    let ids_after: Vec<String> = sys.driver_endpoints().iter().map(|e| ep(&e.key)).collect();
+    assert_eq!(ids_after.len(), ids_before.len());
+    assert!(ids_before.iter().all(|i| ids_after.contains(i)), "the same endpoint ids");
+    let starts = sys.audio_changes().iter().filter(|c| matches!(c, AudioChange::Start { .. })).count();
+    assert_eq!(starts, 1, "the audio thread keeps its clock");
+    assert!(logged("the driver's root device started again"));
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(files_written(&dir), written, "nothing was saved because of it");
+    // Another device node starting changes nothing.
+    let n = sys.calls().len();
+    sys.start_other_root_device();
+    h.cmd_tx.send(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false }).unwrap();
+    let more = back.strips.len() + 1;
+    state_where(&h, "one strip more", |s| s.strips.len() == more && virtual_online(s, true));
+    assert!(!sys.calls()[n..].contains(&DriverCall::Close));
+    shutdown(h);
+}
+
+#[test]
+fn a_failed_reopen_leaves_the_strips_offline_with_one_line() {
+    let sys = machine();
+    let h = start(&sys, &scratch("native-root-back-failed"));
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    sys.lose_root_device();
+    let gone = state_where(&h, "every virtual strip and B bus offline", |s| virtual_online(s, false));
+    sys.refuse_open(Some(OpenError::Missing));
+    sys.restore_root_device();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !logged("the driver's control device could not be opened again") {
+        assert!(Instant::now() < deadline, "no line about the failed reopen");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(logged_count("the driver's control device could not be opened again"), 1);
+    // The mixer runs on, offline.
+    h.cmd_tx.send(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false }).unwrap();
+    let more = gone.strips.len() + 1;
+    let st = state_where(&h, "one strip more", |s| s.strips.len() == more);
+    assert!(virtual_online(&st, false));
+    shutdown(h);
+}
+
 #[test]
 fn a_panic_on_the_control_thread_stops_the_audio_thread_before_the_handle_closes() {
     let sys = machine();

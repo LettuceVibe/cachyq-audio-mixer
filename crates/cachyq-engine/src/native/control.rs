@@ -280,6 +280,8 @@ struct Control {
     // ---- the driver ----
     handle_open: bool,
     hello: Option<HelloOut>,
+    /// Block 0's counter value, sent with every Hello.
+    epoch: i64,
     endpoints: BTreeMap<String, Live>,
     refused: BTreeSet<String>,
     /// Keys whose Create was refused as busy, asked again on a timer.
@@ -362,6 +364,7 @@ impl Control {
             apps_sent: Vec::new(),
             handle_open: false,
             hello: None,
+            epoch: 0,
             endpoints: BTreeMap::new(),
             refused: BTreeSet::new(),
             waiting: BTreeMap::new(),
@@ -524,37 +527,48 @@ impl Control {
         true
     }
 
-    /// Opens the control handle (retrying while another holds it) and sends
-    /// Hello. On failure the reason is recorded and the handle is closed.
-    fn open_driver(&mut self) -> bool {
+    /// Opens the control handle, retrying while another holds it (chapter
+    /// 70 §1.3).
+    fn open_with_retries(&mut self) -> Result<(), OpenError> {
         let started = Instant::now();
         loop {
             match self.driver.open() {
-                Ok(()) => break,
+                Ok(()) => {
+                    self.handle_open = true;
+                    return Ok(());
+                }
                 Err(OpenError::InUse) if started.elapsed() + self.timing.open_retry <= self.timing.open_for => {
                     thread::sleep(self.timing.open_retry);
                 }
-                Err(OpenError::InUse) => {
-                    log::error!(
-                        "the driver's control handle is in use: another {APP_NAME} holds it (perhaps another user's); giving up after {:?}",
-                        self.timing.open_for
-                    );
-                    self.steps.fail(StartFailure::DriverInUse);
-                    return false;
-                }
-                Err(OpenError::Missing) => {
-                    log::error!("the {APP_NAME} audio driver is not installed or not loaded");
-                    self.steps.fail(StartFailure::DriverMissing);
-                    return false;
-                }
-                Err(OpenError::Other(why)) => {
-                    log::error!("the driver's control handle could not be opened: {why}");
-                    self.steps.fail(StartFailure::DriverOther);
-                    return false;
-                }
+                Err(e) => return Err(e),
             }
         }
-        self.handle_open = true;
+    }
+
+    /// Opens the control handle and sends Hello. On failure the reason is
+    /// recorded and the handle is closed.
+    fn open_driver(&mut self) -> bool {
+        match self.open_with_retries() {
+            Ok(()) => {}
+            Err(OpenError::InUse) => {
+                log::error!(
+                    "the driver's control handle is in use: another {APP_NAME} holds it (perhaps another user's); giving up after {:?}",
+                    self.timing.open_for
+                );
+                self.steps.fail(StartFailure::DriverInUse);
+                return false;
+            }
+            Err(OpenError::Missing) => {
+                log::error!("the {APP_NAME} audio driver is not installed or not loaded");
+                self.steps.fail(StartFailure::DriverMissing);
+                return false;
+            }
+            Err(OpenError::Other(why)) => {
+                log::error!("the driver's control handle could not be opened: {why}");
+                self.steps.fail(StartFailure::DriverOther);
+                return false;
+            }
+        }
         // Block 0 is due 100 ms from now: room for Hello, the audio thread's
         // start and its scheduler registration, so the first block is not
         // counted late at every start (W7's review, finding 7).
@@ -574,6 +588,7 @@ impl Control {
                     out.packet_frames,
                 );
                 self.hello = Some(out);
+                self.epoch = epoch;
                 let format = SampleFormat::from_u32(out.format).unwrap_or(SampleFormat::Float32);
                 self.audio.send(AudioChange::Start { epoch_qpc: epoch, format });
                 true
@@ -594,6 +609,59 @@ impl Control {
                 false
             }
         }
+    }
+
+    /// The driver's root device started again (chapter 70 §2.1, WIN-28):
+    /// a new handle, Hello with the existing epoch, and every virtual strip
+    /// and B bus created again with its key and label. Nothing is saved.
+    fn driver_returned(&mut self) {
+        if !self.built {
+            return;
+        }
+        // Endpoints the old handle still holds alive mean the root device
+        // never went: nothing to do.
+        let live: Vec<u32> = self.endpoints.values().map(|e| e.number).collect();
+        if !live.is_empty() && live.iter().all(|n| self.driver.status(*n).is_ok_and(|s| s.removed == 0)) {
+            log::info!("a start of the driver's root device was reported, but its endpoints are alive");
+            return;
+        }
+        log::warn!("the driver's root device started again: opening its control device anew");
+        for key in std::mem::take(&mut self.endpoints).into_keys() {
+            self.audio.send(AudioChange::EndpointDown { key });
+        }
+        self.removing.clear();
+        self.waiting.clear();
+        self.refused.clear();
+        self.close_handle();
+        if let Err(e) = self.reopen() {
+            log::error!("the driver's control device could not be opened again ({e}); its strips and buses stay offline");
+            self.close_handle();
+        } else {
+            self.sync_endpoints();
+            self.settle();
+        }
+        self.refresh_listing();
+        self.refresh_online();
+        self.send_mixer();
+        self.full_snapshot();
+    }
+
+    /// Opens the control device again and sends Hello with the existing
+    /// epoch, so the audio thread's block clock goes on.
+    fn reopen(&mut self) -> Result<(), String> {
+        self.open_with_retries().map_err(|e| match e {
+            OpenError::InUse => "it is in use".to_owned(),
+            OpenError::Missing => "it is missing".to_owned(),
+            OpenError::Other(why) => why,
+        })?;
+        let req = HelloIn { contract_version: CONTRACT_VERSION, reserved: 0, epoch_qpc: self.epoch };
+        let out = self.driver.hello(&req).map_err(|e| format!("Hello {e}"))?;
+        let was = self.hello.map(|h| (h.contract_version, h.format));
+        if was != Some((out.contract_version, out.format)) {
+            return Err(format!("the driver now has contract {} and format {}", out.contract_version, out.format));
+        }
+        self.hello = Some(out);
+        Ok(())
     }
 
     fn close_handle(&mut self) {
@@ -668,6 +736,11 @@ impl Control {
     fn device_event(&mut self, ev: DeviceEvent) {
         match ev {
             DeviceEvent::ListChanged | DeviceEvent::ServiceStopped(_) => self.list_changed(),
+            DeviceEvent::DeviceStarted(id) => {
+                if self.hardware.is_driver_root(&id) {
+                    self.driver_returned();
+                }
+            }
             DeviceEvent::DefaultChanged { flow, role, id } => {
                 let sink_before = self.devices().default_sink;
                 self.default_changed(flow, role, id);

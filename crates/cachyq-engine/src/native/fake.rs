@@ -304,6 +304,9 @@ struct FakeDevice {
     events: u64,
 }
 
+/// The fake driver root device's instance id.
+pub const FAKE_ROOT_INSTANCE: &str = "ROOT\\MEDIA\\0000";
+
 #[derive(Default)]
 struct World {
     // ---- the driver ----
@@ -328,6 +331,8 @@ struct World {
     refuse_hello: bool,
     /// The driver's root device has gone.
     root_gone: bool,
+    /// The epoch of every Hello answered.
+    hello_epochs: Vec<i64>,
     /// Endpoints Windows has not listed yet (by key), for settling tests.
     unlisted: BTreeSet<String>,
     hold_listing: bool,
@@ -488,6 +493,24 @@ impl FakeSystem {
         orphans_to_default(&mut w, &keys);
         drop(w);
         self.notify(DeviceEvent::ListChanged);
+    }
+
+    /// The root device starts again: Windows reports the device node
+    /// started. The old handle stays as it was (its endpoints removed); a
+    /// new handle works as at start-up.
+    pub fn restore_root_device(&self) {
+        self.w().root_gone = false;
+        self.notify(DeviceEvent::DeviceStarted(FAKE_ROOT_INSTANCE.into()));
+    }
+
+    /// Another root-enumerated device node starts.
+    pub fn start_other_root_device(&self) {
+        self.notify(DeviceEvent::DeviceStarted("ROOT\\SYSTEM\\0001".into()));
+    }
+
+    /// The epoch of every Hello answered, in order.
+    pub fn hello_epochs(&self) -> Vec<i64> {
+        self.w().hello_epochs.clone()
     }
 
     /// While on, created endpoints are not listed by "Windows" until
@@ -1267,6 +1290,7 @@ impl DriverPort for FakeDriver {
         }
         w.hello_done = true;
         w.epoch = req.epoch_qpc;
+        w.hello_epochs.push(req.epoch_qpc);
         Ok(HelloOut {
             contract_version: w.hello_version.unwrap_or(CONTRACT_VERSION),
             max_endpoints: w.max_endpoints.unwrap_or(MIN_ENDPOINTS),
@@ -1508,6 +1532,10 @@ impl HardwareAudio for FakeHardware {
 
     fn subscribe(&mut self, notify: Notify) {
         self.0.w().notify = Some(notify);
+    }
+
+    fn is_driver_root(&mut self, instance_id: &str) -> bool {
+        instance_id.eq_ignore_ascii_case(FAKE_ROOT_INSTANCE)
     }
 }
 
