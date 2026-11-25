@@ -24,8 +24,18 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "THIRD-PARTY-NOTICES.md"
+# The Windows build's notices (chapter 70 §6): the same rules and the same
+# Rust list, for the crates the Windows install ships. The installer copies
+# this file to the install folder as THIRD-PARTY-NOTICES.md.
+OUT_WINDOWS = ROOT / "THIRD-PARTY-NOTICES.windows.md"
 SHELL_PACKAGE = "cachyq-audio-mixer"
 TARGET = "x86_64-unknown-linux-gnu"
+TARGET_WINDOWS = "x86_64-pc-windows-msvc"
+# The packages whose trees make up each Windows executable. The helper is its
+# own crate (W4): only it may link com-policy-config (WIN-21).
+WINDOWS_ROOTS = ["cachyq-audio-mixer", "cachyq-policy-helper", "cachyq-drvsetup"]
+POLICY_CRATE = "com-policy-config"
+POLICY_HELPER = "cachyq-policy-helper"
 
 # SPDX ids 00-rules.md lets into the binary or the interface.
 ALLOWED = {
@@ -112,32 +122,68 @@ def allowed_expr(expr):
 
 # ---- Rust ------------------------------------------------------------------
 
-def rust_packages():
+def rust_packages(target=TARGET):
     """Shipped crates and build-only crates, as cargo resolves them for the
-    release build of the shell (its real feature set, Linux target)."""
+    release build of the shell (its real feature set, for `target`)."""
     meta = json.loads(
         run("cargo", "metadata", "--format-version", "1", "--locked",
-            "--filter-platform", TARGET)
+            "--filter-platform", target)
     )
     by_key = {(p["name"], p["version"]): p for p in meta["packages"] if p["source"]}
 
-    def tree(edges):
-        text = run(
-            "cargo", "tree", "--locked", "-p", SHELL_PACKAGE,
-            "--features", "tauri/custom-protocol", "--target", TARGET,
-            "-e", edges, "--prefix", "none", "--format", "{p}",
-        )
+    def tree(edges, roots=(SHELL_PACKAGE,)):
         keys = set()
-        for line in text.splitlines():
-            m = re.match(r"(\S+) v(\S+)", line)
-            if m and (m.group(1), m.group(2)) in by_key:
-                keys.add((m.group(1), m.group(2)))
+        for root in roots:
+            # The app's real feature set; the helper and drvsetup have no tauri.
+            feats = ["--features", "tauri/custom-protocol"] if root == SHELL_PACKAGE else []
+            text = run(
+                "cargo", "tree", "--locked", "-p", root, *feats, "--target", target,
+                "-e", edges, "--prefix", "none", "--format", "{p}",
+            )
+            for line in text.splitlines():
+                m = re.match(r"(\S+) v(\S+)", line)
+                if m and (m.group(1), m.group(2)) in by_key:
+                    keys.add((m.group(1), m.group(2)))
         return keys
 
-    shipped = tree("normal")
-    build = tree("normal,build") - shipped
+    if target == TARGET_WINDOWS:
+        names = {p["name"] for p in meta["packages"]}
+        roots = [r for r in WINDOWS_ROOTS if r in names]
+        shipped = tree("normal", roots)
+        build = tree("normal,build", roots) - shipped
+    else:
+        shipped = tree("normal")
+        build = tree("normal,build") - shipped
     pick = lambda keys: [by_key[k] for k in sorted(keys)]
     return pick(shipped), pick(build)
+
+
+def policy_check(target=TARGET_WINDOWS):
+    """WIN-21: com-policy-config is linked only by the takeover helper. Returns
+    (problems, note). Nothing to check until the helper crate exists."""
+    names = {p["name"] for p in json.loads(
+        run("cargo", "metadata", "--format-version", "1", "--locked",
+            "--filter-platform", target))["packages"]}
+    if POLICY_HELPER not in names:
+        return [], f"{POLICY_HELPER} is not in the workspace yet: the policy check waits for it"
+    if POLICY_CRATE not in names:
+        return [f"{POLICY_HELPER} does not depend on {POLICY_CRATE}"], ""
+    problems = []
+    for root in WINDOWS_ROOTS:
+        if root not in names:
+            continue
+        try:
+            text = run("cargo", "tree", "--locked", "-p", root, "--target", target,
+                       "-i", POLICY_CRATE, "--prefix", "none", "--format", "{p}")
+        except subprocess.CalledProcessError:
+            text = ""  # not in this root's tree
+        users = {m.group(1) for m in (re.match(r"(\S+) v", l) for l in text.splitlines()) if m}
+        linked = root in users
+        if root == POLICY_HELPER and not linked:
+            problems.append(f"{POLICY_HELPER} does not link {POLICY_CRATE}")
+        if root != POLICY_HELPER and linked:
+            problems.append(f"{root} links {POLICY_CRATE} (WIN-21: only the helper may)")
+    return problems, ""
 
 
 def licence_files(directory):
@@ -169,9 +215,9 @@ def npm_packages():
 
 # ---- the document ----------------------------------------------------------
 
-def build():
+def build(windows=False):
     problems = []
-    rust, rust_build = rust_packages()
+    rust, rust_build = rust_packages(TARGET_WINDOWS if windows else TARGET)
     npm = npm_packages()
 
     items = []  # (ecosystem, name, version, licence, [texts])
@@ -238,13 +284,27 @@ def build():
         w("```text")
         w(read_text(ROOT / path).rstrip("\n"))
         w("```\n")
-    w("## Libraries and plug-ins the Flatpak adds\n")
-    w("The Flatpak build also contains PipeWire's client library and modules "
-      "(MIT), lilv, serd, sord, sratom and zix (ISC), the LV2 headers (ISC), "
-      "the LSP plug-ins (LGPL-3.0-or-later, loaded from their own files) and "
-      "the GNOME runtime (GTK, WebKitGTK and others, LGPL and similar, loaded "
-      "as shared libraries). flatpak-builder installs each module's own "
-      "licence files under `/app/share/licenses/`.\n")
+    if windows:
+        w("## Components the Windows install adds\n")
+        w("Each is shipped as a separate file, loaded from the install folder "
+          "or run by the installer; none is linked into the app's executable "
+          "except where a row says so.\n")
+        w("| Component | Licence | How it ships |\n|---|---|---|")
+        w("| LSP plug-ins, CLAP bundle (`clap\\lsp-plugins.clap`), built unmodified from lsp-plugins 1.2.37 | LGPL-3.0-or-later | its own file, loaded by full path; the LGPL texts and a written source offer sit beside it |")
+        w("| CachyQ audio driver (`driver\\cachyqvad.*`) | PolyForm-Noncommercial-1.0.0 (the app's own) | its own package, installed by `cachyq-drvsetup`; written from Microsoft's documentation alone, no sample code |")
+        w("| WDK headers and libraries (linked into the driver) | Microsoft's WDK licence | build tool; the driver package carries no other Microsoft code |")
+        w("| WebView2 Evergreen bootstrapper | Microsoft's runtime terms | run by the installer; not part of the app |")
+        w("| NSIS installer stub | zlib/libpng | the installer's own code |")
+        w("")
+        w(f"`{POLICY_CRATE}` (MIT) is linked only into `{POLICY_HELPER}`, the takeover helper (its own executable, `cachyq-audio-mixer-policy.exe`); the app's executable does not link it (WIN-21).\n")
+    else:
+        w("## Libraries and plug-ins the Flatpak adds\n")
+        w("The Flatpak build also contains PipeWire's client library and modules "
+          "(MIT), lilv, serd, sord, sratom and zix (ISC), the LV2 headers (ISC), "
+          "the LSP plug-ins (LGPL-3.0-or-later, loaded from their own files) and "
+          "the GNOME runtime (GTK, WebKitGTK and others, LGPL and similar, loaded "
+          "as shared libraries). flatpak-builder installs each module's own "
+          "licence files under `/app/share/licenses/`.\n")
     if nofile:
         w("## Components that ship no licence file\n")
         w("These packages declare their licence in their metadata but include "
@@ -264,27 +324,39 @@ def build():
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in ("generate", "check"):
+    args = sys.argv[1:]
+    windows = "--windows" in args
+    args = [a for a in args if a != "--windows"]
+    if len(args) != 1 or args[0] not in ("generate", "check"):
         print(__doc__)
         return 2
-    text, problems = build()
-    if sys.argv[1] == "generate":
+    out = OUT_WINDOWS if windows else OUT
+    name = out.name
+    text, problems = build(windows)
+    if windows:
+        # WIN-21's policy rule; the note says when it cannot run yet.
+        p, note = policy_check()
+        problems += p
+        if note:
+            print("note:", note)
+    if args[0] == "generate":
         if problems:
             print("licence problems (file not written):", *problems, sep="\n  ")
             return 1
-        OUT.write_text(text, encoding="utf-8")
-        print(f"wrote {OUT.name}")
+        out.write_text(text, encoding="utf-8")
+        print(f"wrote {name}")
         return 0
     status = 0
     if problems:
         print("GATE-7: licences outside the allow-list:", *problems, sep="\n  ")
         status = 1
-    current = OUT.read_text(encoding="utf-8") if OUT.exists() else ""
+    current = out.read_text(encoding="utf-8") if out.exists() else ""
     if current != text:
-        print("GATE-7: THIRD-PARTY-NOTICES.md is out of date; run `make notices`")
+        print(f"GATE-7: {name} is out of date; run `make notices`" +
+              (" (Windows: `make notices-windows`)" if windows else ""))
         status = 1
     if status == 0:
-        print("GATE-7 licences: ok, THIRD-PARTY-NOTICES.md is current")
+        print(f"GATE-7 licences: ok, {name} is current")
     return status
 
 

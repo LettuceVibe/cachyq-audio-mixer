@@ -2,7 +2,7 @@
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
 .PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap lsp-clap-windows driver installer test-ui test-audio test-guard test-windows \
-        release notices check-licences flatpak flatpak-install flatpak-bundle clean
+        release notices check-licences notices-windows check-licences-windows check-imports-windows flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
 # Rows that wait on an open spec item carry `open_item` in their name and are
@@ -136,6 +136,23 @@ check-licences: node_modules
 	python3 -I scripts/test_notices.py
 	python3 -I scripts/notices.py check
 	scripts/check-needed.sh
+
+# The Windows build's notices (chapter 70 §6), THIRD-PARTY-NOTICES.windows.md,
+# and WIN-21's import checks. The notices need the Windows crates in Cargo.lock
+# (cargo fetch fetches them for every target); the import checks need a built
+# Windows tree (make installer, or the files named in IMPORTS).
+notices-windows: node_modules
+	python3 -I scripts/notices.py generate --windows
+
+check-licences-windows: node_modules
+	cargo fetch --locked
+	python3 -I scripts/test_notices.py
+	python3 -I scripts/test_windows_imports.py
+	python3 -I scripts/notices.py check --windows
+
+# WIN-21 on shipped Windows files: make check-imports-windows IMPORTS="a.exe b.dll"
+check-imports-windows:
+	python3 -I scripts/check_windows_imports.py imports $(IMPORTS)
 
 flatpak:
 	bash packaging/flatpak/build.sh

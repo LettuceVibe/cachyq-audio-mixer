@@ -17,7 +17,7 @@
       "../driver/pkg/cachyqvad.sys": "driver/cachyqvad.sys",
       "../driver/pkg/cachyqvad.cat": "driver/cachyqvad.cat",
       "../LICENSE": "LICENSE",
-      "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
+      "../THIRD-PARTY-NOTICES.windows.md": "THIRD-PARTY-NOTICES.md"
     },
     "windows": {
       "webviewInstallMode": {

@@ -1,0 +1,5 @@
+# Windows builds link the C runtime statically (chapter 70 §6, WIN-21): the
+# Visual C++ runtime, vcruntime140.dll, is not part of Windows and the install
+# folder does not carry it. Linux builds are unaffected.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
