@@ -102,7 +102,15 @@ pub fn control_interface(r: &mut Report) {
     r.refused("an unknown request code", control.raw(contract::control_code(contract::DEVICE_TYPE, 0x8FF, 0, 0), &[], &mut []), 1);
     let hour = 3600 * qpc_frequency();
     r.refused("Hello with an epoch two hours ahead", control.hello(contract::CONTRACT_VERSION, epoch + 2 * hour).map(|_| ()), ERROR_INVALID_PARAMETER);
-    r.refused("Hello with an epoch two hours back", control.hello(contract::CONTRACT_VERSION, epoch - 2 * hour).map(|_| ()), ERROR_INVALID_PARAMETER);
+    // An old epoch is no mistake: an engine that has run for days greets
+    // again with its first epoch when the driver's root device has come back
+    // (chapter 70 §2.1). The oldest there can be is the counter's first tick.
+    if epoch <= hour {
+        println!("note  this machine has been up for less than an hour: the counter's first tick is not yet an old epoch");
+    }
+    let oldest = control.hello(contract::CONTRACT_VERSION, 1);
+    r.check("Hello with the oldest epoch there can be, the counter's first tick, is answered", oldest.is_ok(), oldest);
+    r.refused("Hello with an epoch before the counter's zero", control.hello(contract::CONTRACT_VERSION, -1).map(|_| ()), ERROR_INVALID_PARAMETER);
     r.refused("Hello with the largest epoch there is", control.hello(contract::CONTRACT_VERSION, i64::MAX).map(|_| ()), ERROR_INVALID_PARAMETER);
     r.refused("Hello with the smallest epoch there is", control.hello(contract::CONTRACT_VERSION, i64::MIN).map(|_| ()), ERROR_INVALID_PARAMETER);
     match control.hello(contract::CONTRACT_VERSION, epoch) {
