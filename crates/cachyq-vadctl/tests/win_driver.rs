@@ -114,3 +114,26 @@ fn win_07_a_stalled_engine_costs_silence_and_one_free_run() {
     assert!(recorded.peak > 0.3, "no tone came back: {recorded:?}");
     control.remove_all().unwrap();
 }
+
+/// WIN-03's clause on exclusive mode, the driver's side: a program's
+/// exclusive-mode open is refused, and the driver carries on (chapter 70
+/// UNKNOWN 12: the endpoints serve shared mode only, a known limit).
+#[test]
+#[ignore = "needs the installed driver"]
+fn win_03_an_exclusive_mode_open_is_refused_and_nothing_breaks() {
+    guard();
+    let control = opened();
+    let strip = checks::create_when_free(&control, &create_in(EndpointKind::Render, "cachyq.test.exclusive", "Test Exclusive"), Duration::from_secs(5)).unwrap();
+    active_id("CachyQ (Test Exclusive)");
+    let (_, device) = audio::find_active("CachyQ (Test Exclusive)").unwrap().unwrap();
+    let opened_exclusively = audio::try_exclusive(&device);
+    assert!(opened_exclusively.is_err(), "an exclusive-mode stream ran on a shared-only endpoint");
+    // The endpoint is still there and still plays in shared mode.
+    let status = control.status(strip).unwrap();
+    assert_eq!(status.removed, 0, "{status:?}");
+    let (_, device) = audio::find_active("CachyQ (Test Exclusive)").unwrap().unwrap();
+    let played = audio::play(&device, Duration::from_millis(1500), 0.5).unwrap();
+    assert_eq!(played.ended_with, None, "{played:?}");
+    assert!(played.frames > 48_000, "{played:?}");
+    control.remove_all().unwrap();
+}

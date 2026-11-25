@@ -157,7 +157,32 @@ tests twice, 300 cycles, the root removed while two blocks were mapped and
 installed again, the kill test (not active after 148 to 164 ms); the driver's
 pool use 0 afterwards, no bug check, no verifier stop.
 
-**Open after the review:** exclusive mode. A program that tries it on a
+**The driver as merged on 2026-11-25** (`main` b9e484e, with two more fixes
+after W7's second look: a repeated Hello with the same epoch is answered
+however old the epoch is, and a capture stream starts running on a buffer of
+silence), built from `main` and run in the test VM with a user logged on:
+
+| What ran | Without Driver Verifier | With Driver Verifier |
+|---|---|---|
+| `check`, `check-limit`, `check-hello-race` | 62 of 62 | 62 of 62 |
+| The guarded tests | 4 of 4, twice | 5 of 5 (with the exclusive-mode test), and 4 of 4 twice before it was written |
+| The pin-name probe | | 9 of 9 |
+| A recorder started after the stand-in engine stopped | pure silence (peak 0.0), no old tone | |
+| `cycle` 1 000 times 50 ms apart, then 100 times 1.5 s apart, a player reattaching | | 1 000 of 1 000 in 79 s and 100 of 100; pool use 0 afterwards; no bug check |
+| The kill test, three runs | | not active after 62 to 139 ms |
+
+Afterwards the driver was taken out with `driver\vm\uninstall.ps1` (40 child
+nodes, the root node, the package and the test certificate), leaving no
+device, package, certificate or service key.
+
+**Exclusive mode (chapter 70 UNKNOWN 12, owner decision 2026-11-25):** no
+documented way was found for a driver to declare an endpoint shared-only, so
+the refusal stands as a known limit. The guarded test
+`win_03_an_exclusive_mode_open_is_refused_and_nothing_breaks` holds the
+driver's part: the open is refused, the endpoint stays, shared playback works
+afterwards.
+
+**Open after the review (as first written):** exclusive mode. A program that tries it on a
 CachyQ endpoint fails, and knocks the other programs' streams on that
 endpoint off (they have to reopen). Either the endpoints have to tell Windows
 that they do not allow exclusive mode, or the driver has to serve the stream
