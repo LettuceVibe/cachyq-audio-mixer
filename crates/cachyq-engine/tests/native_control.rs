@@ -357,8 +357,14 @@ fn the_device_list_is_the_hardware_and_the_starter_layout_uses_the_defaults() {
     assert_eq!(mic.hw_key.as_deref(), Some(MIC));
     assert!(mic.online);
     assert!(st.buses.iter().filter(|b| b.id.is_a()).all(|b| b.target_hw_key.as_deref() == Some(SPEAKERS) && b.online));
-    // The record went through every start step in order.
-    assert_eq!(h.steps.read().0, StartStep::Running);
+    // The record went through every start step in order. "Running" comes
+    // after "first snapshot" (chapter 20 §1, the start-step record), so it
+    // may be entered just after the snapshot is read here.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while h.steps.read().0 != StartStep::Running {
+        assert!(Instant::now() < deadline, "the record never reached running: {:?}", h.steps.read().0);
+        thread::sleep(Duration::from_millis(1));
+    }
 
     // A device that goes takes its strip and A buses offline; back online
     // when it returns.
