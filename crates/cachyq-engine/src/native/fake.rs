@@ -137,6 +137,8 @@ struct DriverEndpoint {
     written_periods: u64,
     /// Frames of the running stream a recorder has been given.
     read_frames: u64,
+    /// Where a paused stream's position stands.
+    paused_at: u64,
     player: Option<Player>,
     /// What a recording program has received, while one records.
     recorded: Option<Vec<f32>>,
@@ -514,6 +516,46 @@ impl FakeSystem {
             e.player = None;
             e.recorded = None;
         });
+    }
+
+    /// The stream on the endpoint is paused: it stops running and its
+    /// position stands still. A recorder keeps what it has.
+    pub fn pause_stream(&self, key: &str) {
+        let Some(position) = self.stream_position(key) else { return };
+        if let Some(b) = self.block_of(key) {
+            b.control().running.store(0, Ordering::Release);
+        }
+        self.endpoint_mut(key, |e| e.paused_at = position);
+    }
+
+    /// A stream that was paused or stopped runs again **on the buffer as it
+    /// is**: the driver makes a buffer silence only when a stream is
+    /// opened. With `from_start` its position begins at 0 again (run after
+    /// a stop); without, where the pause left it.
+    pub fn run_stream_again(&self, key: &str, from_start: bool) -> bool {
+        let Some(b) = self.block_of(key) else { return false };
+        let c = b.control();
+        if c.running.load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        let now = self.clock_now();
+        let back = self
+            .endpoint_mut(key, |e| {
+                if from_start {
+                    e.paused_at = 0;
+                    e.written_periods = 0;
+                    e.read_frames = 0;
+                }
+                e.paused_at
+            })
+            .unwrap_or(0);
+        // The counter value at which the position was 0, rounded so that
+        // the position now is exactly where the pause left it.
+        let ticks = (u128::from(back) * FAKE_QPC_HZ as u128).div_ceil(48_000) as i64;
+        c.stream_run_qpc.store(now - ticks, Ordering::Release);
+        c.run_generation.fetch_add(1, Ordering::AcqRel);
+        c.running.store(1, Ordering::Release);
+        true
     }
 
     /// Writes interleaved samples into an endpoint's buffer from stream
@@ -1132,6 +1174,7 @@ impl DriverPort for FakeDriver {
                 write_lead: u64::from(PERIOD_FRAMES),
                 written_periods: 0,
                 read_frames: 0,
+                paused_at: 0,
                 player: None,
                 recorded: None,
             },

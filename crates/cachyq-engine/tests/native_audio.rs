@@ -452,10 +452,10 @@ fn a_block_one_period_late_still_reads_its_own_period() {
     assert!(rig.sys.record(B1));
     rig.sys.run_periods(10);
 
-    // Woken a period and a half late: two blocks back to back. The render
+    // Woken a period and a tenth late: two blocks back to back. The render
     // buffer still holds the late block's period, so the strip hears no
     // gap; the recorder loses the one period nobody wrote in time.
-    rig.probe.stall(3 * FAKE_PERIOD / 2);
+    rig.probe.stall(11 * FAKE_PERIOD / 10);
     let (strips, _) = rig.levels_over(4);
     assert_levels(strips[0], -6.021, -9.031, 0.02, "strip 1 across the late wake-up");
     assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (1, 0));
@@ -474,6 +474,16 @@ fn a_block_one_period_late_still_reads_its_own_period() {
     }
     assert_eq!(rig.sys.counters(B1).unwrap().missed_periods, 1);
     assert_eq!(rig.sys.counters(B1).unwrap().free_runs, 0);
+
+    // Woken a period and a half late: by then Windows, writing up to three
+    // periods ahead, may be over the late block's frames again. That block
+    // gives silence rather than a period that may be half new audio.
+    rig.probe.stall(3 * FAKE_PERIOD / 2);
+    let (strips, _) = rig.levels_over(4);
+    assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (2, 0));
+    // One of the four blocks was silent: three quarters of the power.
+    assert_close(f64::from(strips[0][2]), -9.031 - 1.249, 0.02, "strip 1's RMS with one silent block");
+    assert_close(f64::from(strips[0][0]), -6.021, 0.02, "its peak");
 }
 
 // ---------------------------------------------------------------------------
@@ -906,11 +916,74 @@ fn every_endpoint_is_told_the_engines_progress_until_it_is_taken_away() {
 }
 
 #[test]
+fn a_capture_stream_that_runs_again_never_begins_with_old_audio() {
+    // W7's finding 4. The driver makes a buffer silence when a stream is
+    // opened, not when one runs again after a pause or a stop.
+    let mut rig = Rig::new();
+    let (strips, mut buses) = rig.reference_chain();
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    assert!(rig.sys.record(B1));
+    rig.sys.run_periods(10);
+    assert!(peak_db(&left(&rig.sys.recorded(B1))) > -7.0, "the tone is recorded");
+
+    // Paused. From here on the bus is muted, so every sound a recorder
+    // gets after this is old.
+    rig.sys.pause_stream(B1);
+    buses[0].mute = true;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(3);
+    assert!(rig.sys.read_frames(B1, 0, 2560).unwrap().iter().all(|s| *s == 0.0), "the idle buffer is silence");
+
+    // It runs on from where it stood.
+    let before = rig.sys.recorded(B1).len();
+    assert!(rig.sys.run_stream_again(B1, false));
+    rig.sys.run_periods(8);
+    let tape = rig.sys.recorded(B1)[before..].to_vec();
+    assert_eq!(tape.len(), 8 * 960);
+    assert!(tape.iter().all(|s| *s == 0.0), "old audio after a pause: peak {}", peak_db(&tape));
+
+    // Stopped, and run again from frame 0 a while later, with sound in
+    // between that must not come back.
+    buses[0].mute = false;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(6);
+    rig.sys.pause_stream(B1);
+    buses[0].mute = true;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(100);
+    let before = rig.sys.recorded(B1).len();
+    assert!(rig.sys.run_stream_again(B1, true));
+    rig.sys.run_periods(8);
+    let tape = rig.sys.recorded(B1)[before..].to_vec();
+    assert_eq!(tape.len(), 8 * 960);
+    assert!(tape.iter().all(|s| *s == 0.0), "old audio after a stop: peak {}", peak_db(&tape));
+
+    // Stopped and run again inside one period: the engine never saw it
+    // stand. What Windows reads before the engine's next block is beyond
+    // the engine's reach; from that block on there is nothing old.
+    buses[0].mute = false;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(6);
+    buses[0].mute = true;
+    rig.mixer(&strips, &buses);
+    // The mute's ramp and two silent periods: the buffer still holds the
+    // tone everywhere else.
+    rig.sys.run_periods(3);
+    assert!(rig.sys.read_frames(B1, 0, 2560).unwrap().iter().any(|s| s.abs() > 0.4));
+    rig.sys.pause_stream(B1);
+    let before = rig.sys.recorded(B1).len();
+    assert!(rig.sys.run_stream_again(B1, true));
+    rig.sys.run_periods(8);
+    let tape = rig.sys.recorded(B1)[before + 960..].to_vec();
+    assert!(tape.iter().all(|s| *s == 0.0), "old audio after the first period: peak {}", peak_db(&tape));
+}
+
+#[test]
 fn a_stream_with_a_buffer_the_engine_cannot_use_is_silent() {
     let mut rig = Rig::new();
     rig.reference_chain();
     // Too short to work on, none at all, and longer than the block.
-    for frames in [1440, 0, 2561, u32::MAX] {
+    for frames in [1920, 0, 2561, u32::MAX] {
         assert!(rig.sys.start_stream_shaped(STRIP1, frames));
         assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
         assert!(rig.sys.start_stream_shaped(B1, frames));
@@ -922,10 +995,10 @@ fn a_stream_with_a_buffer_the_engine_cannot_use_is_silent() {
         rig.sys.run_periods(2);
     }
     // A shorter buffer that still has room is used.
-    assert!(rig.sys.start_stream_shaped(STRIP1, 1920));
+    assert!(rig.sys.start_stream_shaped(STRIP1, 2400));
     assert!(rig.sys.play(STRIP1, Box::new(|_, out| out.fill(0.5))));
     rig.sys.run_periods(3);
-    assert_close(f64::from(rig.levels_over(5).0[0][0]), -6.021, 0.02, "a buffer of four periods");
+    assert_close(f64::from(rig.levels_over(5).0[0][0]), -6.021, 0.02, "a buffer of five periods");
     rig.sys.stop_stream(STRIP1);
     rig.sys.run_periods(2);
     // The next ordinary stream plays.
