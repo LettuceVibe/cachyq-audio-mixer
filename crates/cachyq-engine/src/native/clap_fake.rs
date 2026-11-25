@@ -136,6 +136,8 @@ struct Shared {
     missing: Mutex<Option<(StageSlot, String)>>,
     /// A plug-in whose creation fails.
     refused: Mutex<Option<StageSlot>>,
+    /// A parameter given another CLAP range, as another LSP build might.
+    ranged: Mutex<Option<(StageSlot, String, f64, f64)>>,
     /// Every instance made, oldest first.
     instances: Mutex<Vec<(StageSlot, Arc<InstanceStats>, usize)>>,
 }
@@ -209,6 +211,12 @@ impl FakeClap {
         *self.factory.shared.missing.lock().unwrap() = Some((slot, symbol.into()));
     }
 
+    /// Gives `symbol` of `slot` the CLAP range `min … max` from the next
+    /// instance on.
+    pub fn change_range(&self, slot: StageSlot, symbol: &str, min: f64, max: f64) {
+        *self.factory.shared.ranged.lock().unwrap() = Some((slot, symbol.into(), min, max));
+    }
+
     /// Makes creating `slot`'s plug-in fail.
     pub fn refuse(&self, slot: StageSlot) {
         *self.factory.shared.refused.lock().unwrap() = Some(slot);
@@ -274,6 +282,13 @@ unsafe extern "C" fn factory_create(
     if let Some((s, symbol)) = factory.shared.missing.lock().unwrap().as_ref() {
         if *s == slot {
             params.retain(|d| &d.symbol != symbol);
+        }
+    }
+    if let Some((s, symbol, min, max)) = factory.shared.ranged.lock().unwrap().as_ref() {
+        for d in params.iter_mut().filter(|d| *s == slot && &d.symbol == symbol) {
+            d.min = *min;
+            d.max = *max;
+            d.default = d.default.clamp(*min, *max);
         }
     }
     let values = params.iter().map(|d| d.default).collect();

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use cachyq_protocol::product::{APP_NAME, DEVICE_PREFIX};
+use cachyq_protocol::product::APP_NAME;
 use cachyq_protocol::{
     AppState, AvailableApp, BusId, BusState, Device, EngineCommand, EngineEvent, Levels, MeterFrame, ProgramStream,
     RackOrder, StreamKind, StripKind, StripState,
@@ -43,7 +43,7 @@ use crate::steps::{PolicyReport, StartFailure, StartStep, StepRecord};
 
 use super::policy::Policy;
 use super::seams::{
-    AudioChange, AudioLink, BlockClock, DeviceEvent, DriverPort, Endpoint, Flow, HardwareAudio, Mapping, OpenError,
+    AudioChange, AudioLink, BlockClock, DeviceEvent, DriverError, DriverPort, Endpoint, Flow, HardwareAudio, Mapping, OpenError,
     Role, Seams, Session, SessionSource,
 };
 use super::Inbox;
@@ -75,6 +75,10 @@ pub struct Timing {
     pub open_for: Duration,
     /// Shutdown: the longest wait for removals to complete.
     pub removal_wait: Duration,
+    /// A Create refused as busy (the key's earlier endpoint is still being
+    /// removed) is asked again this often, for at most `busy_for`.
+    pub busy_retry: Duration,
+    pub busy_for: Duration,
 }
 
 impl Default for Timing {
@@ -90,6 +94,11 @@ impl Default for Timing {
             open_retry: Duration::from_millis(100),
             open_for: Duration::from_secs(2),
             removal_wait: Duration::from_secs(2),
+            busy_retry: Duration::from_millis(20),
+            // The first creation of a key on a machine installs its device
+            // node, and a removal right after a creation waits for that:
+            // seconds, not the tens of milliseconds of a settled endpoint.
+            busy_for: Duration::from_secs(10),
         }
     }
 }
@@ -118,11 +127,16 @@ pub fn spawn_with(seams: Seams) -> EngineHandle {
     EngineHandle { cmd_tx: CommandSender::native(tx, alive), evt_rx, steps, policy: report }
 }
 
-/// `{{DEVICE_PREFIX}}<label>`, cut to 63 UTF-16 units at the last whole
-/// character that fits (chapter 70 §1.4).
+/// The name Create carries for a strip or bus: its label, cut to 63 UTF-16
+/// units at the last whole character that fits (chapter 70 §1.4). Windows
+/// lists the endpoint as "CachyQ (label)": the driver supplies the first
+/// part (owner decision, 2026-11-22).
 pub fn endpoint_name(label: &str) -> String {
-    cut_units(&format!("{DEVICE_PREFIX}{label}"), MAX_NAME_UNITS).to_owned()
+    cut_units(label, MAX_NAME_UNITS).to_owned()
 }
+
+/// The label of the hold endpoint, listed as "CachyQ (switching profile)".
+pub const HOLD_LABEL: &str = "switching profile";
 
 /// The longest prefix of `s` that is at most `max` UTF-16 units and ends on
 /// a character boundary.
@@ -177,6 +191,13 @@ fn class_of(flow: Flow) -> &'static str {
 
 fn silent() -> Levels {
     [FLOOR_DB; 4]
+}
+
+/// A Create refused as busy, to be asked again.
+struct Waiting {
+    kind: EndpointKind,
+    name: String,
+    since: Instant,
 }
 
 /// An endpoint of the driver this engine created and mapped.
@@ -259,8 +280,13 @@ struct Control {
     // ---- the driver ----
     handle_open: bool,
     hello: Option<HelloOut>,
+    /// Block 0's counter value, sent with every Hello.
+    epoch: i64,
     endpoints: BTreeMap<String, Live>,
     refused: BTreeSet<String>,
+    /// Keys whose Create was refused as busy, asked again on a timer.
+    waiting: BTreeMap<String, Waiting>,
+    next_retry: Instant,
     /// Endpoint numbers whose removal was requested, for the shutdown wait.
     removing: Vec<u32>,
 
@@ -278,6 +304,8 @@ struct Control {
     pending_moves: BTreeMap<u32, String>,
 
     built: bool,
+    /// The audio side was told to stop (it is told once).
+    audio_stopped: bool,
     change: Option<Change>,
     meters_enabled: bool,
     frames: FrameCounter,
@@ -286,6 +314,15 @@ struct Control {
     next_housekeeping: Instant,
     next_change_poll: Instant,
     quit: bool,
+}
+
+impl Drop for Control {
+    /// A panic on the control thread drops `Control` field by field, the
+    /// driver first; this runs before that and stops the audio thread before
+    /// the handle closes (W7's review, finding 2).
+    fn drop(&mut self) {
+        self.release();
+    }
 }
 
 impl Control {
@@ -327,8 +364,11 @@ impl Control {
             apps_sent: Vec::new(),
             handle_open: false,
             hello: None,
+            epoch: 0,
             endpoints: BTreeMap::new(),
             refused: BTreeSet::new(),
+            waiting: BTreeMap::new(),
+            next_retry: now,
             removing: Vec::new(),
             listing: Vec::new(),
             ours: BTreeMap::new(),
@@ -339,6 +379,7 @@ impl Control {
             next_session: 1,
             pending_moves: BTreeMap::new(),
             built: false,
+            audio_stopped: false,
             change: None,
             meters_enabled: true,
             frames: FrameCounter::default(),
@@ -366,6 +407,9 @@ impl Control {
             }
             if self.change.is_some() {
                 next = next.min(self.next_change_poll);
+            }
+            if !self.waiting.is_empty() {
+                next = next.min(self.next_retry);
             }
             let wait = next.saturating_duration_since(Instant::now()).min(Duration::from_millis(100));
             match self.inbox.recv_timeout(wait) {
@@ -398,6 +442,14 @@ impl Control {
             return;
         }
         let now = Instant::now();
+        if !self.waiting.is_empty() && now >= self.next_retry {
+            self.next_retry = now + self.timing.busy_retry;
+            if self.retry_waiting() && self.built {
+                self.refresh_online();
+                self.send_mixer();
+                self.full_snapshot();
+            }
+        }
         if self.change.is_some() && now >= self.next_change_poll {
             self.next_change_poll = now + self.timing.change_poll;
             self.poll_change();
@@ -419,14 +471,27 @@ impl Control {
         }
     }
 
-    /// Closes the handle if it is still open, and hands back the event
-    /// sender, which the caller drops last.
-    fn finish(mut self) -> Sender<EngineEvent> {
+    /// Lets go of the outside world in the only safe order: the audio
+    /// thread stops (and stops touching the endpoints' memory), then the
+    /// handle closes, which unmaps that memory. Every way out comes here:
+    /// the shutdown command, `finish`, and a panic (through `Drop`).
+    fn release(&mut self) {
+        if !self.audio_stopped {
+            self.audio_stopped = true;
+            self.audio.send(AudioChange::Stop);
+        }
         if self.handle_open {
             self.driver.close();
             self.handle_open = false;
         }
-        self.evt_tx
+    }
+
+    /// Stops the audio thread, closes the handle if it is still open, and
+    /// hands back the event sender, which the caller drops last.
+    fn finish(mut self) -> Sender<EngineEvent> {
+        self.release();
+        let (spare, _) = mpsc::channel();
+        std::mem::replace(&mut self.evt_tx, spare)
     }
 
     fn send(&self, ev: EngineEvent) {
@@ -462,51 +527,68 @@ impl Control {
         true
     }
 
-    /// Opens the control handle (retrying while another holds it) and sends
-    /// Hello. On failure the reason is recorded and the handle is closed.
-    fn open_driver(&mut self) -> bool {
+    /// Opens the control handle, retrying while another holds it (chapter
+    /// 70 §1.3).
+    fn open_with_retries(&mut self) -> Result<(), OpenError> {
         let started = Instant::now();
         loop {
             match self.driver.open() {
-                Ok(()) => break,
+                Ok(()) => {
+                    self.handle_open = true;
+                    return Ok(());
+                }
                 Err(OpenError::InUse) if started.elapsed() + self.timing.open_retry <= self.timing.open_for => {
                     thread::sleep(self.timing.open_retry);
                 }
-                Err(OpenError::InUse) => {
-                    log::error!(
-                        "the driver's control handle is in use: another {APP_NAME} holds it (perhaps another user's); giving up after {:?}",
-                        self.timing.open_for
-                    );
-                    self.steps.fail(StartFailure::DriverInUse);
-                    return false;
-                }
-                Err(OpenError::Missing) => {
-                    log::error!("the {APP_NAME} audio driver is not installed or not loaded");
-                    self.steps.fail(StartFailure::DriverMissing);
-                    return false;
-                }
-                Err(OpenError::Other(why)) => {
-                    log::error!("the driver's control handle could not be opened: {why}");
-                    self.steps.fail(StartFailure::DriverOther);
-                    return false;
-                }
+                Err(e) => return Err(e),
             }
         }
-        self.handle_open = true;
-        // Block 0 is due one period from now.
-        let epoch = self.clock.now() + self.clock.frequency() / 100;
+    }
+
+    /// Opens the control handle and sends Hello. On failure the reason is
+    /// recorded and the handle is closed.
+    fn open_driver(&mut self) -> bool {
+        match self.open_with_retries() {
+            Ok(()) => {}
+            Err(OpenError::InUse) => {
+                log::error!(
+                    "the driver's control handle is in use: another {APP_NAME} holds it (perhaps another user's); giving up after {:?}",
+                    self.timing.open_for
+                );
+                self.steps.fail(StartFailure::DriverInUse);
+                return false;
+            }
+            Err(OpenError::Missing) => {
+                log::error!("the {APP_NAME} audio driver is not installed or not loaded");
+                self.steps.fail(StartFailure::DriverMissing);
+                return false;
+            }
+            Err(OpenError::Other(why)) => {
+                log::error!("the driver's control handle could not be opened: {why}");
+                self.steps.fail(StartFailure::DriverOther);
+                return false;
+            }
+        }
+        // Block 0 is due 100 ms from now: room for Hello, the audio thread's
+        // start and its scheduler registration, so the first block is not
+        // counted late at every start (W7's review, finding 7).
+        let epoch = self.clock.now() + self.clock.frequency() / 10;
         let req = HelloIn { contract_version: CONTRACT_VERSION, reserved: 0, epoch_qpc: epoch };
         match self.driver.hello(&req) {
             Ok(out) if out.contract_version == CONTRACT_VERSION => {
                 log::info!(
-                    "driver contract {}; up to {} endpoints; format {}; packets of {} frames{}",
+                    "driver contract {}; up to {} endpoints; format {}; period {} frames",
                     out.contract_version,
                     out.max_endpoints,
-                    out.format,
+                    match SampleFormat::from_u32(out.format) {
+                        Some(SampleFormat::Int32) => "32-bit integer PCM".to_owned(),
+                        Some(SampleFormat::Float32) => "32-bit float".to_owned(),
+                        None => format!("unknown ({})", out.format),
+                    },
                     out.packet_frames,
-                    if out.copying != 0 { "; copying mode" } else { "" }
                 );
                 self.hello = Some(out);
+                self.epoch = epoch;
                 let format = SampleFormat::from_u32(out.format).unwrap_or(SampleFormat::Float32);
                 self.audio.send(AudioChange::Start { epoch_qpc: epoch, format });
                 true
@@ -527,6 +609,59 @@ impl Control {
                 false
             }
         }
+    }
+
+    /// The driver's root device started again (chapter 70 §2.1, WIN-28):
+    /// a new handle, Hello with the existing epoch, and every virtual strip
+    /// and B bus created again with its key and label. Nothing is saved.
+    fn driver_returned(&mut self) {
+        if !self.built {
+            return;
+        }
+        // Endpoints the old handle still holds alive mean the root device
+        // never went: nothing to do.
+        let live: Vec<u32> = self.endpoints.values().map(|e| e.number).collect();
+        if !live.is_empty() && live.iter().all(|n| self.driver.status(*n).is_ok_and(|s| s.removed == 0)) {
+            log::info!("a start of the driver's root device was reported, but its endpoints are alive");
+            return;
+        }
+        log::warn!("the driver's root device started again: opening its control device anew");
+        for key in std::mem::take(&mut self.endpoints).into_keys() {
+            self.audio.send(AudioChange::EndpointDown { key });
+        }
+        self.removing.clear();
+        self.waiting.clear();
+        self.refused.clear();
+        self.close_handle();
+        if let Err(e) = self.reopen() {
+            log::error!("the driver's control device could not be opened again ({e}); its strips and buses stay offline");
+            self.close_handle();
+        } else {
+            self.sync_endpoints();
+            self.settle();
+        }
+        self.refresh_listing();
+        self.refresh_online();
+        self.send_mixer();
+        self.full_snapshot();
+    }
+
+    /// Opens the control device again and sends Hello with the existing
+    /// epoch, so the audio thread's block clock goes on.
+    fn reopen(&mut self) -> Result<(), String> {
+        self.open_with_retries().map_err(|e| match e {
+            OpenError::InUse => "it is in use".to_owned(),
+            OpenError::Missing => "it is missing".to_owned(),
+            OpenError::Other(why) => why,
+        })?;
+        let req = HelloIn { contract_version: CONTRACT_VERSION, reserved: 0, epoch_qpc: self.epoch };
+        let out = self.driver.hello(&req).map_err(|e| format!("Hello {e}"))?;
+        let was = self.hello.map(|h| (h.contract_version, h.format));
+        if was != Some((out.contract_version, out.format)) {
+            return Err(format!("the driver now has contract {} and format {}", out.contract_version, out.format));
+        }
+        self.hello = Some(out);
+        Ok(())
     }
 
     fn close_handle(&mut self) {
@@ -601,6 +736,11 @@ impl Control {
     fn device_event(&mut self, ev: DeviceEvent) {
         match ev {
             DeviceEvent::ListChanged | DeviceEvent::ServiceStopped(_) => self.list_changed(),
+            DeviceEvent::DeviceStarted(id) => {
+                if self.hardware.is_driver_root(&id) {
+                    self.driver_returned();
+                }
+            }
             DeviceEvent::DefaultChanged { flow, role, id } => {
                 let sink_before = self.devices().default_sink;
                 self.default_changed(flow, role, id);
@@ -633,7 +773,8 @@ impl Control {
         if !self.built {
             return;
         }
-        let mut changed = self.refresh_online();
+        let mut changed = self.drop_ended_endpoints();
+        changed |= self.refresh_online();
         changed |= self.take_default_for_waiting();
         self.resolve_pending_moves();
         if changed || self.device_list() != before {
@@ -801,7 +942,7 @@ impl Control {
     fn wanted(&self) -> Vec<(String, EndpointKind, String)> {
         let mut out = Self::wanted_for(&self.mixer.strips, &self.mixer.buses);
         if self.change.is_some() && self.endpoints.contains_key(&hold_sink()) {
-            out.push((hold_sink(), EndpointKind::Render, format!("{APP_NAME} (switching profile)")));
+            out.push((hold_sink(), EndpointKind::Render, HOLD_LABEL.to_owned()));
         }
         out
     }
@@ -820,27 +961,71 @@ impl Control {
             self.remove_endpoint(&key);
         }
         self.refused.retain(|k| wanted.iter().any(|(wk, _, _)| wk == k));
+        self.waiting.retain(|k, w| wanted.iter().any(|(wk, kind, name)| wk == k && *kind == w.kind && *name == w.name));
         for (key, kind, name) in wanted {
-            if !self.endpoints.contains_key(&key) {
+            if !self.endpoints.contains_key(&key) && !self.waiting.contains_key(&key) {
                 self.create_endpoint(&key, kind, &name);
             }
         }
     }
 
+    /// Asks again for every Create that was refused as busy. True when one
+    /// was created; one still busy after `busy_for` is given up, offline.
+    fn retry_waiting(&mut self) -> bool {
+        let mut made = false;
+        let keys: Vec<String> = self.waiting.keys().cloned().collect();
+        for key in keys {
+            let Some(w) = self.waiting.remove(&key) else { continue };
+            match self.try_create(&key, w.kind, &w.name) {
+                Ok(()) => made = true,
+                Err(DriverError::Busy) if w.since.elapsed() < self.timing.busy_for => {
+                    self.waiting.insert(key, w);
+                }
+                Err(DriverError::Busy) => {
+                    log::warn!(
+                        "endpoint {key}: the earlier endpoint was still being removed after {:?}; it stays offline",
+                        self.timing.busy_for
+                    );
+                    self.refused.insert(key);
+                }
+                Err(_) => {}
+            }
+        }
+        made
+    }
+
+    /// Creates and maps an endpoint. A Create refused as busy is queued to
+    /// be asked again (the strip is offline meanwhile).
     fn create_endpoint(&mut self, key: &str, kind: EndpointKind, name: &str) -> bool {
+        match self.try_create(key, kind, name) {
+            Ok(()) => true,
+            Err(DriverError::Busy) => {
+                log::info!("endpoint {key}: its earlier endpoint is still being removed; asking again");
+                self.waiting.insert(key.to_owned(), Waiting { kind, name: name.to_owned(), since: Instant::now() });
+                self.next_retry = Instant::now() + self.timing.busy_retry;
+                false
+            }
+            Err(_) => false,
+        }
+    }
+
+    fn try_create(&mut self, key: &str, kind: EndpointKind, name: &str) -> Result<(), DriverError> {
         let (Ok(k), Ok(n)) = (Name::encode(key), Name::encode(name)) else {
             log::error!("endpoint {key}: the key or the name {name:?} cannot be sent to the driver");
             self.refused.insert(key.to_owned());
-            return false;
+            return Err(DriverError::Refused("a string the driver would refuse".into()));
         };
         let number = match self.driver.create(&CreateIn { kind: kind as u32, key: k, name: n }) {
             Ok(out) => out.endpoint,
+            Err(DriverError::Busy) => return Err(DriverError::Busy),
             Err(e) => {
                 log::warn!("endpoint {key} ({name}) {e}; it stays offline");
                 self.refused.insert(key.to_owned());
-                return false;
+                return Err(e);
             }
         };
+        // A number given again: its earlier endpoint's removal is complete.
+        self.removing.retain(|n| *n != number);
         let mapping: Mapping = match self.driver.map(number) {
             Ok(m) => m,
             Err(e) => {
@@ -848,14 +1033,36 @@ impl Control {
                 let _ = self.driver.remove(number);
                 self.removing.push(number);
                 self.refused.insert(key.to_owned());
-                return false;
+                return Err(e);
             }
         };
         log::info!("endpoint {key} created as {name:?} (number {number})");
         self.refused.remove(key);
         self.endpoints.insert(key.to_owned(), Live { number, kind, name: name.to_owned() });
         self.audio.send(AudioChange::EndpointUp { key: key.to_owned(), kind, mapping });
-        true
+        Ok(())
+    }
+
+    /// Endpoints the driver removed by itself (its root device went): any of
+    /// ours that Windows no longer lists and whose Status says removed. The
+    /// audio thread lets go of it and its strip or bus goes offline.
+    fn drop_ended_endpoints(&mut self) -> bool {
+        let unlisted: Vec<(String, u32)> = self
+            .endpoints
+            .iter()
+            .filter(|(k, _)| !self.listing.iter().any(|e| e.driver_key.as_deref() == Some(k.as_str())))
+            .map(|(k, e)| (k.clone(), e.number))
+            .collect();
+        let mut any = false;
+        for (key, number) in unlisted {
+            if self.driver.status(number).is_ok_and(|s| s.removed == 1) {
+                log::error!("endpoint {key} was removed by the driver; its strip or bus is offline");
+                self.endpoints.remove(&key);
+                self.audio.send(AudioChange::EndpointDown { key });
+                any = true;
+            }
+        }
+        any
     }
 
     /// The audio thread lets go first, then the driver is asked.
@@ -879,8 +1086,12 @@ impl Control {
     fn settle(&mut self) {
         let deadline = Instant::now() + self.timing.settle;
         loop {
+            if !self.waiting.is_empty() && self.retry_waiting() {
+                self.refresh_online();
+                self.send_mixer();
+            }
             self.refresh_listing();
-            if self.all_listed() || Instant::now() >= deadline {
+            if (self.all_listed() && self.waiting.is_empty()) || Instant::now() >= deadline {
                 break;
             }
             thread::sleep(Duration::from_millis(10));
@@ -951,7 +1162,7 @@ impl Control {
             log::warn!("takeover skipped: {key} is not listed by Windows");
             return false;
         };
-        Role::ALL.iter().all(|r| self.policy.set_default(&id, *r))
+        self.policy.set_default(&id, &Role::ALL)
     }
 
     /// Gives each role back its remembered hardware default; a role with
@@ -961,14 +1172,16 @@ impl Control {
             log::info!("giving back the default output skipped: the default-endpoint interface is unavailable");
             return false;
         }
+        // One request per remembered endpoint, with its roles.
+        let mut by_id: Vec<(String, Vec<Role>)> = Vec::new();
         for r in Role::ALL {
-            if let Some(id) = self.render_defaults[r.index()].clone() {
-                if !self.policy.set_default(&id, r) {
-                    return false;
-                }
+            let Some(id) = self.render_defaults[r.index()].clone() else { continue };
+            match by_id.iter_mut().find(|(i, _)| *i == id) {
+                Some((_, roles)) => roles.push(r),
+                None => by_id.push((id, vec![r])),
             }
         }
-        true
+        by_id.iter().all(|(id, roles)| self.policy.set_default(id, roles))
     }
 
     fn follow_takeover(&mut self) {
@@ -1114,7 +1327,10 @@ impl Control {
             return;
         }
         let hold = hold_sink();
-        if !self.create_endpoint(&hold, EndpointKind::Render, &format!("{APP_NAME} (switching profile)")) {
+        if !self.create_endpoint(&hold, EndpointKind::Render, HOLD_LABEL) {
+            // Not even a busy hold key is waited for: the change goes on
+            // without parking.
+            self.waiting.remove(&hold);
             self.rebuild(layout, keep_nothing, Vec::new());
             return;
         }
@@ -1173,9 +1389,7 @@ impl Control {
             ChangeState::WaitingForHold => {
                 if let Some(id) = self.listed_id(&hold_sink()) {
                     // Programs that follow the default go to the hold endpoint.
-                    for r in Role::ALL {
-                        self.policy.set_default(&id, r);
-                    }
+                    self.policy.set_default(&id, &Role::ALL);
                     log::info!("parking for profile {:?}: the hold endpoint is now the default", self.profile_name);
                     if let Some(c) = &mut self.change {
                         c.state = ChangeState::Moving;
@@ -1935,8 +2149,10 @@ impl Control {
                 }
             }
         }
+        self.audio_stopped = true;
         self.audio.send(AudioChange::Stop);
         self.change = None;
+        self.waiting.clear();
         let live: Vec<u32> = std::mem::take(&mut self.endpoints).into_values().map(|e| e.number).collect();
         self.removing.extend(live);
         if self.handle_open {
@@ -1974,12 +2190,12 @@ mod tests {
 
     #[test]
     fn names_are_cut_at_63_units_on_a_character_boundary() {
-        assert_eq!(endpoint_name("Discord"), "CachyQ Discord");
+        assert_eq!(endpoint_name("Discord"), "Discord");
         let long = "y".repeat(70);
         assert_eq!(endpoint_name(&long).encode_utf16().count(), 63);
-        // 7 + 55 = 62 units; the note takes two more and does not fit.
-        let s = format!("{}🎵", "x".repeat(55));
-        assert_eq!(endpoint_name(&s), format!("CachyQ {}", "x".repeat(55)));
+        // 62 units; the note takes two more and does not fit.
+        let s = format!("{}🎵", "x".repeat(62));
+        assert_eq!(endpoint_name(&s), "x".repeat(62));
         assert_eq!(cut_units("ab", 0), "");
         assert_eq!(cut_units("aé", 2), "aé");
     }

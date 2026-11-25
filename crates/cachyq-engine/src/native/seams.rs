@@ -23,9 +23,11 @@ use cachyq_vad_contract::{CreateIn, CreateOut, EndpointKind, HelloIn, HelloOut, 
 /// Why the control handle did not open.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpenError {
-    /// No control interface: the driver is not installed or not loaded.
+    /// No control device (Win32 2): the driver is not installed or not
+    /// loaded.
     Missing,
-    /// Another handle is open (a sharing violation): worth retrying.
+    /// Another handle is open (a sharing violation, Win32 32): worth
+    /// retrying.
     InUse,
     /// Anything else, with the system's description.
     Other(String),
@@ -34,8 +36,13 @@ pub enum OpenError {
 /// A request the driver refused or that could not be sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DriverError {
-    /// The driver's invalid-parameter status: a malformed record, an unknown
-    /// endpoint number, a key in use, the endpoint limit, Hello missing.
+    /// Create only: the key's earlier endpoint is not completely removed
+    /// yet (Win32 170). Asking again a little later succeeds.
+    Busy,
+    /// Anything else the driver refused, with the reason: a malformed
+    /// record, an unknown number, a key live on the handle or Hello missing
+    /// (invalid parameter, Win32 87), the endpoint limit (quota, Win32
+    /// 1816), the driver's root device gone (not ready, Win32 21).
     Refused(String),
     /// The request did not reach the driver (the handle is gone).
     Failed(String),
@@ -44,6 +51,7 @@ pub enum DriverError {
 impl fmt::Display for DriverError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            DriverError::Busy => write!(f, "refused: the key's earlier endpoint is still being removed"),
             DriverError::Refused(why) => write!(f, "refused: {why}"),
             DriverError::Failed(why) => write!(f, "failed: {why}"),
         }
@@ -64,17 +72,25 @@ pub struct Mapping {
 unsafe impl Send for Mapping {}
 unsafe impl Sync for Mapping {}
 
-/// The control handle and the six requests.
+/// The control handle and the six requests (contract version 1).
 pub trait DriverPort: Send {
-    /// Opens the control handle. Called again after `InUse` while the
-    /// engine retries (chapter 70 §1.3).
+    /// Opens the control handle, exclusively and not inheritable (the
+    /// driver's clean-up follows the last handle, not the process). Called
+    /// again after `InUse` while the engine retries (chapter 70 §1.3).
     fn open(&mut self) -> Result<(), OpenError>;
+    /// Refused when the epoch is more than an hour from now, or differs from
+    /// the first one while endpoints exist on the handle.
     fn hello(&mut self, req: &HelloIn) -> Result<HelloOut, DriverError>;
+    /// `req.name` is the label alone: Windows lists the endpoint as
+    /// "CachyQ (label)". Keys are compared without letter case.
     fn create(&mut self, req: &CreateIn) -> Result<CreateOut, DriverError>;
     fn map(&mut self, endpoint: u32) -> Result<Mapping, DriverError>;
+    /// Starts the removal; it completes later (Status says when).
     fn remove(&mut self, endpoint: u32) -> Result<(), DriverError>;
     /// Starts every removal; answers how many were started.
     fn remove_all(&mut self) -> Result<u32, DriverError>;
+    /// A removed endpoint's number answers with `removed = 1` until the
+    /// driver gives the number to a new endpoint or the handle closes.
     fn status(&mut self, endpoint: u32) -> Result<StatusOut, DriverError>;
     /// Closes the handle. The driver removes whatever is left.
     fn close(&mut self);
@@ -173,6 +189,10 @@ pub enum DeviceEvent {
     DefaultChanged { flow: Flow, role: Role, id: Option<String> },
     /// The Windows Audio service stopped (true) or started again (false).
     ServiceStopped(bool),
+    /// A root-enumerated device node started (its instance id). The
+    /// driver's root device among them means the driver is back (chapter 70
+    /// §2.1); `HardwareAudio::is_driver_root` tells.
+    DeviceStarted(String),
 }
 
 /// Where notifications go. Called on whatever thread Windows chooses.
@@ -187,6 +207,9 @@ pub trait HardwareAudio: Send {
     fn default_endpoint(&mut self, flow: Flow, role: Role) -> Option<String>;
     /// Starts forwarding notifications.
     fn subscribe(&mut self, notify: Notify);
+    /// Whether the device node `instance_id` is the driver's root device
+    /// (hardware id `Root\\cachyqvad`). Called on the control thread.
+    fn is_driver_root(&mut self, instance_id: &str) -> bool;
 }
 
 // ---------------------------------------------------------------------------
@@ -250,8 +273,9 @@ pub trait PolicyPort: Send {
     /// counts only when a harmless call through it (reading the default
     /// render endpoint) succeeds. True when one did.
     fn detect(&mut self) -> bool;
-    /// Makes `endpoint_id` the default for one role.
-    fn set_default(&mut self, endpoint_id: &str, role: Role) -> Result<(), PolicyError>;
+    /// Makes `endpoint_id` the default for each of `roles`, in one request
+    /// (one helper run on Windows, chapter 70 §2.7).
+    fn set_default(&mut self, endpoint_id: &str, roles: &[Role]) -> Result<(), PolicyError>;
 }
 
 // ---------------------------------------------------------------------------

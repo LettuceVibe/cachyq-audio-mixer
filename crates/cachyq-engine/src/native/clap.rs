@@ -1225,6 +1225,12 @@ impl Processing {
         &self.graph
     }
 
+    /// The graph itself, for tests that put a stage of their own in a slot.
+    #[doc(hidden)]
+    pub fn graph_mut(&mut self) -> &mut Engine {
+        &mut self.graph
+    }
+
     /// The handle of a live stage, for tests and diagnostics.
     pub fn handle(&self, target: Target, slot: StageSlot) -> Option<&StageHandle> {
         let key = match target {
@@ -1318,6 +1324,28 @@ impl Processing {
         }
     }
 
+    /// The audio thread was started again after it died. Its channels and
+    /// stages came back, but a stage swap still queued for the dead thread
+    /// was lost with its queue, so a slot may hold another stage than the
+    /// one its handle writes to. Every live stage is put in afresh with the
+    /// values last written.
+    fn restage(&mut self) {
+        let live: Vec<(TargetKey, StageSlot, Written)> = self
+            .stages
+            .iter()
+            .filter_map(|((t, n), held)| match held {
+                Held::Live { written, .. } => Some((*t, ALL_SLOTS[*n], written.clone())),
+                Held::Failed => None,
+            })
+            .collect();
+        let Some(bundle) = self.bundle() else { return };
+        log::warn!("the audio thread was started again: its {} plug-in stages are put in afresh", live.len());
+        for (t, slot, params) in live {
+            let held = self.start_stage(&bundle, t, slot, params);
+            self.stages.insert((t, slot_number(slot)), held);
+        }
+    }
+
     /// Answers the plug-ins' requests: callbacks at once, restarts by a
     /// fresh instance with the same parameters.
     fn service(&mut self) {
@@ -1360,7 +1388,11 @@ impl AudioLink for Processing {
 
     fn housekeeping(&mut self) {
         self.service();
+        let was_dead = self.graph.probe().ended();
         self.graph.housekeeping();
+        if was_dead && !self.graph.probe().ended() {
+            self.restage();
+        }
     }
 }
 

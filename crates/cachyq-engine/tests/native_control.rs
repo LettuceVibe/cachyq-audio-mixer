@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Mutex, OnceLock};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use cachyq_engine::app_routes::AppRoutes;
@@ -222,11 +223,11 @@ fn win01_endpoints_follow_the_strips_and_go_before_the_handle_closes() {
     assert!(matches!(calls.get(1), Some(DriverCall::Hello { version: 1 })), "Hello first: {calls:?}");
     let made = creates(&calls);
     let want = vec![
-        (EndpointKind::Render, "cachyq.strip.2".to_string(), "CachyQ System".to_string()),
-        (EndpointKind::Render, "cachyq.strip.3".to_string(), "CachyQ Music".to_string()),
-        (EndpointKind::Render, "cachyq.strip.4".to_string(), "CachyQ Chat".to_string()),
-        (EndpointKind::Capture, "cachyq.bus.b1".to_string(), "CachyQ Stream Mic".to_string()),
-        (EndpointKind::Capture, "cachyq.bus.b2".to_string(), "CachyQ Aux".to_string()),
+        (EndpointKind::Render, "cachyq.strip.2".to_string(), "System".to_string()),
+        (EndpointKind::Render, "cachyq.strip.3".to_string(), "Music".to_string()),
+        (EndpointKind::Render, "cachyq.strip.4".to_string(), "Chat".to_string()),
+        (EndpointKind::Capture, "cachyq.bus.b1".to_string(), "Stream Mic".to_string()),
+        (EndpointKind::Capture, "cachyq.bus.b2".to_string(), "Aux".to_string()),
     ];
     let mut sorted = made.clone();
     sorted.sort_by(|a, b| a.1.cmp(&b.1));
@@ -252,7 +253,7 @@ fn win01_endpoints_follow_the_strips_and_go_before_the_handle_closes() {
     let added = st.strips.last().unwrap().clone();
     let tail = sys.calls()[before..].to_vec();
     let key = format!("cachyq.strip.{}", added.id);
-    assert_eq!(creates(&tail), vec![(EndpointKind::Render, key.clone(), format!("CachyQ {}", added.label))]);
+    assert_eq!(creates(&tail), vec![(EndpointKind::Render, key.clone(), added.label.clone())]);
     let n = sys.driver_endpoints().iter().find(|e| e.key == key && !e.removed).unwrap().number;
     assert!(tail.contains(&DriverCall::Map(n)));
 
@@ -426,16 +427,18 @@ fn renaming_recreates_the_endpoint_with_the_same_key_and_a_cut_name() {
     let rm = tail.iter().position(|c| *c == DriverCall::Remove(old.number)).expect("old one removed");
     let mk = tail.iter().position(|c| matches!(c, DriverCall::Create { .. })).expect("created again");
     assert!(rm < mk);
-    assert_eq!(creates(&tail), vec![(EndpointKind::Render, "cachyq.strip.3".into(), "CachyQ Tunes".into())]);
+    assert_eq!(creates(&tail), vec![(EndpointKind::Render, "cachyq.strip.3".into(), "Tunes".into())]);
 
     // A long label is cut to 63 UTF-16 units, never inside a character.
-    let long = format!("{}🎵tail", "x".repeat(55)); // "CachyQ " (7) + 55 = 62; the note needs 2 units.
+    // The request carries the label alone (Windows lists "CachyQ (label)"):
+    // 62 units fit, the note needs 2 more.
+    let long = format!("{}🎵tail", "x".repeat(62));
     let before = sys.calls().len();
     h.cmd_tx.send(EngineCommand::SetLabel { target: Target::Strip(3), label: long.clone() }).unwrap();
     state_where(&h, "the long label", |s| s.strips.iter().any(|x| x.label == long));
     let made = creates(&sys.calls()[before..]);
     assert_eq!(made.len(), 1);
-    assert_eq!(made[0].2, format!("CachyQ {}", "x".repeat(55)));
+    assert_eq!(made[0].2, "x".repeat(62));
     assert_eq!(made[0].2.encode_utf16().count(), 62);
     shutdown(h);
 }
@@ -458,7 +461,7 @@ fn a_profile_switch_parks_programs_on_the_hold_endpoint() {
     let calls = sys.calls();
     let hold = creates(&calls).into_iter().find(|c| c.1 == "cachyq.hold").expect("the hold endpoint was created");
     assert_eq!(hold.0, EndpointKind::Render);
-    assert_eq!(hold.2, "CachyQ Virtual Audio Mixer (switching profile)");
+    assert_eq!(hold.2, "switching profile", "listed as \"CachyQ (switching profile)\"");
     // It was made the default for all three roles while parking.
     let writes = sys.default_writes();
     for r in Role::ALL {
@@ -952,5 +955,206 @@ fn win24_without_the_takeover_a_program_on_a_removed_strip_is_held_too() {
     std::thread::sleep(2 * quick().slow + Duration::from_millis(100));
     let (r, _) = poll_saved(&dir, "R", "the held key", |_, held| held.contains(KEY));
     assert_eq!(r.get(KEY).map(String::as_str), Some("cachyq.strip.5"));
+    shutdown(h);
+}
+
+// ---------------------------------------------------------------------------
+// The frozen driver contract: busy keys, a refused Hello, a lost root device
+// ---------------------------------------------------------------------------
+
+#[test]
+fn renaming_waits_while_the_old_endpoint_is_still_being_removed() {
+    let sys = machine();
+    let h = start(&sys, &scratch("native-rename-busy"));
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    sys.removal_takes(Duration::from_millis(150));
+    let before = sys.calls().len();
+    h.cmd_tx.send(EngineCommand::SetLabel { target: Target::Strip(3), label: "Tunes".into() }).unwrap();
+    let st = state_where(&h, "Tunes online again", |s| s.strips.iter().any(|x| x.label == "Tunes" && x.online));
+    assert!(st.strips.iter().all(|s| s.online));
+    let made = creates(&sys.calls()[before..]);
+    assert!(made.len() >= 2, "the first create was busy and was asked again: {made:?}");
+    assert!(made.iter().all(|m| m.1 == "cachyq.strip.3" && m.2 == "Tunes"));
+    let live = sys.driver_endpoints().into_iter().filter(|e| e.key == "cachyq.strip.3" && !e.removed).count();
+    assert_eq!(live, 1);
+    assert!(!logged("cachyq.strip.3 (Tunes) refused"), "a busy key is not a refusal");
+    shutdown(h);
+}
+
+#[test]
+fn a_key_busy_for_too_long_leaves_its_strip_offline_with_one_line() {
+    let sys = machine();
+    let timing = Timing { busy_for: Duration::from_millis(300), ..Timing::default() };
+    let h = start_with(&sys, &scratch("native-busy-long"), timing, false);
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    sys.removal_takes(Duration::from_secs(60));
+    h.cmd_tx.send(EngineCommand::SetLabel { target: Target::Strip(4), label: "Voice".into() }).unwrap();
+    state_where(&h, "Voice offline", |s| s.strips.iter().any(|x| x.label == "Voice" && !x.online));
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !logged("cachyq.strip.4: the earlier endpoint was still being removed after") && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(logged_count("cachyq.strip.4: the earlier endpoint was still being removed after"), 1);
+    let asked = creates(&sys.calls()).iter().filter(|c| c.1 == "cachyq.strip.4").count();
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(creates(&sys.calls()).iter().filter(|c| c.1 == "cachyq.strip.4").count(), asked, "no more retries");
+    shutdown(h);
+}
+
+#[test]
+fn a_refused_hello_ends_the_engine_without_a_snapshot() {
+    let sys = machine();
+    sys.refuse_hello(true);
+    let h = start(&sys, &scratch("native-hello-refused"));
+    wait_end(&h, Duration::from_secs(5), true);
+    assert!(logged("the driver did not answer Hello: refused: the epoch is more than an hour from now"));
+    assert_eq!(h.steps.failure(), Some(StartFailure::DriverOther));
+    assert!(!sys.handle_open());
+    assert!(creates(&sys.calls()).is_empty());
+}
+
+#[test]
+fn a_lost_root_device_takes_the_strips_offline() {
+    let sys = machine();
+    let h = start(&sys, &scratch("native-root-gone"));
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    sys.lose_root_device();
+    let st = state_where(&h, "every virtual strip offline", |s| {
+        s.strips.iter().filter(|x| x.kind == StripKind::Virtual).all(|x| !x.online)
+    });
+    assert!(st.buses.iter().filter(|b| !b.id.is_a()).all(|b| !b.online));
+    assert!(logged("endpoint cachyq.strip.2 was removed by the driver"));
+    let downs = sys.audio_changes().iter().filter(|c| matches!(c, AudioChange::EndpointDown { .. })).count();
+    assert_eq!(downs, 5, "the audio thread let go of all five");
+    // A new strip cannot be created now; that is logged, not retried.
+    h.cmd_tx.send(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false }).unwrap();
+    state_where(&h, "five strips", |s| s.strips.len() == 5);
+    assert!(logged("(Win32 21)"));
+    shutdown(h);
+}
+
+/// Every file under `dir` with its modification time.
+fn files_written(dir: &Path) -> BTreeMap<PathBuf, std::time::SystemTime> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = e.path();
+            if path.is_dir() {
+                todo.push(path);
+            } else if let Ok(m) = e.metadata().and_then(|m| m.modified()) {
+                out.insert(path, m);
+            }
+        }
+    }
+    out
+}
+
+fn virtual_online(s: &AppState, online: bool) -> bool {
+    s.strips.iter().filter(|x| x.kind == StripKind::Virtual).all(|x| x.online == online)
+        && s.buses.iter().filter(|b| !b.id.is_a()).all(|b| b.online == online)
+}
+
+#[test]
+fn a_returning_root_device_brings_the_strips_back_with_the_old_epoch() {
+    // Chapter 70 §2.1 and WIN-28's tier-U part.
+    let sys = machine();
+    let dir = scratch("native-root-back");
+    let h = start(&sys, &dir);
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    let before: Vec<(EndpointKind, String, String)> = creates(&sys.calls());
+    let ids_before: Vec<String> = sys.driver_endpoints().iter().map(|e| ep(&e.key)).collect();
+    sys.lose_root_device();
+    state_where(&h, "every virtual strip and B bus offline", |s| virtual_online(s, false));
+    thread::sleep(Duration::from_millis(50));
+    let written = files_written(&dir);
+    let calls_before = sys.calls().len();
+
+    sys.restore_root_device();
+    let back = state_where(&h, "every virtual strip and B bus online again", |s| virtual_online(s, true));
+    let after = sys.calls()[calls_before..].to_vec();
+    assert_eq!(after.first(), Some(&DriverCall::Close), "the old handle is closed first: {after:?}");
+    assert_eq!(after.get(1), Some(&DriverCall::Open));
+    assert!(matches!(after.get(2), Some(DriverCall::Hello { .. })));
+    let epochs = sys.hello_epochs();
+    assert_eq!(epochs.len(), 2);
+    assert_eq!(epochs[0], epochs[1], "Hello carries the existing epoch");
+    let mut again = creates(&after);
+    let mut first = before.clone();
+    again.sort_by_key(|c| c.1.clone());
+    first.sort_by_key(|c| c.1.clone());
+    assert_eq!(again, first, "the same keys and labels");
+    let ids_after: Vec<String> = sys.driver_endpoints().iter().map(|e| ep(&e.key)).collect();
+    assert_eq!(ids_after.len(), ids_before.len());
+    assert!(ids_before.iter().all(|i| ids_after.contains(i)), "the same endpoint ids");
+    let starts = sys.audio_changes().iter().filter(|c| matches!(c, AudioChange::Start { .. })).count();
+    assert_eq!(starts, 1, "the audio thread keeps its clock");
+    assert!(logged("the driver's root device started again"));
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(files_written(&dir), written, "nothing was saved because of it");
+    // Another device node starting changes nothing.
+    let n = sys.calls().len();
+    sys.start_other_root_device();
+    h.cmd_tx.send(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false }).unwrap();
+    let more = back.strips.len() + 1;
+    state_where(&h, "one strip more", |s| s.strips.len() == more && virtual_online(s, true));
+    assert!(!sys.calls()[n..].contains(&DriverCall::Close));
+    shutdown(h);
+}
+
+#[test]
+fn a_failed_reopen_leaves_the_strips_offline_with_one_line() {
+    let sys = machine();
+    let h = start(&sys, &scratch("native-root-back-failed"));
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    sys.lose_root_device();
+    let gone = state_where(&h, "every virtual strip and B bus offline", |s| virtual_online(s, false));
+    sys.refuse_open(Some(OpenError::Missing));
+    sys.restore_root_device();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !logged("the driver's control device could not be opened again") {
+        assert!(Instant::now() < deadline, "no line about the failed reopen");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(logged_count("the driver's control device could not be opened again"), 1);
+    // The mixer runs on, offline.
+    h.cmd_tx.send(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false }).unwrap();
+    let more = gone.strips.len() + 1;
+    let st = state_where(&h, "one strip more", |s| s.strips.len() == more);
+    assert!(virtual_online(&st, false));
+    shutdown(h);
+}
+
+#[test]
+fn a_panic_on_the_control_thread_stops_the_audio_thread_before_the_handle_closes() {
+    let sys = machine();
+    let h = start_with(&sys, &scratch("native-panic"), quick(), false);
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    sys.panic_on_next_session_read();
+    wait_end(&h, Duration::from_secs(5), false);
+    assert!(!sys.handle_open(), "the handle is closed on the way out");
+    assert_eq!(sys.audio_stopped_before_close(), Some(true), "the audio thread let go first");
+}
+
+#[test]
+fn the_shutdown_command_stops_the_audio_thread_before_the_handle_closes() {
+    let sys = machine();
+    let h = start(&sys, &scratch("native-stop-order"));
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    shutdown(h);
+    assert_eq!(sys.audio_stopped_before_close(), Some(true));
+}
+
+#[test]
+fn block_0_is_due_a_tenth_of_a_second_after_hello() {
+    // W7's review, finding 7: with block 0 one period away, Hello, the audio
+    // thread's start and its scheduler registration easily make the first
+    // block late on every start.
+    let sys = machine();
+    let before = sys.clock_now();
+    let h = start(&sys, &scratch("native-epoch"));
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    let (epoch, hz) = sys.block_epoch("cachyq.strip.2").expect("an endpoint");
+    assert_eq!(epoch - before, hz / 10, "the fake counter stood still; block 0 is 100 ms after Hello");
     shutdown(h);
 }
