@@ -133,7 +133,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     /// A script in the helper's place: it writes its arguments to `args`
-    /// and then runs `body`.
+    /// and then runs `body`. The wait is long (a crash may write a core
+    /// dump first); the hang test shortens it.
     fn helper(name: &str, body: &str) -> (HelperPolicy, PathBuf) {
         let dir = std::env::temp_dir().join(format!("cachyq-helper-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -142,7 +143,7 @@ mod tests {
         let script = dir.join(HELPER_EXE);
         std::fs::write(&script, format!("#!/bin/sh\necho \"$@\" > '{}'\n{body}\n", args.display())).unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (HelperPolicy::new(script, 26100).with_limit(Duration::from_millis(300)), args)
+        (HelperPolicy::new(script, 26100).with_limit(Duration::from_secs(10)), args)
     }
 
     #[test]
@@ -174,7 +175,8 @@ mod tests {
 
     #[test]
     fn a_hung_helper_is_killed_at_the_limit() {
-        let (mut p, _) = helper("hang", "exec sleep 30");
+        let (p, _) = helper("hang", "exec sleep 30");
+        let mut p = p.with_limit(Duration::from_millis(300));
         let t = Instant::now();
         let Err(PolicyError::Failed(why)) = p.set_default("x", &[Role::Console]) else { panic!("it failed") };
         assert!(why.contains("killed"), "{why}");

@@ -261,6 +261,56 @@ fn a_restart_request_puts_a_fresh_instance_with_the_same_values_in_place() {
 }
 
 #[test]
+fn stage_swaps_lost_with_a_dead_audio_thread_are_made_again() {
+    // W3's revive restarts a dead audio thread with the same channels and
+    // stages, but a stage swap still queued for the dead thread is lost:
+    // the slot would keep its old stage while the host's handle points at
+    // the new one. After a revive every live plug-in stage is put in afresh.
+    struct Bomb(bool);
+    impl cachyq_engine::native::graph::Stage for Bomb {
+        fn process(&mut self, _: &mut [f32], _: &mut [f32]) {
+            if !std::mem::replace(&mut self.0, true) {
+                cachyq_engine::native::rt::mark_realtime(false);
+                panic!("a stage went wrong (this panic is the test's)");
+            }
+        }
+    }
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    let (mut strips, buses) = rig.reference_chain();
+    rig.sys.run_periods(3);
+    let probe = rig.link.graph().probe();
+    assert!(rig.link.graph_mut().set_stage(Target::Strip(1), StageSlot::Gate, Some(Box::new(Bomb(false)))));
+    let began = std::time::Instant::now();
+    while !probe.ended() {
+        rig.sys.advance_clock(cachyq_engine::native::fake::FAKE_PERIOD);
+        assert!(began.elapsed() < std::time::Duration::from_secs(10), "the thread did not die");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // While the thread is dead a second strip gets its stages: their swaps
+    // go into the dead thread's queue.
+    strips.push(native_rig::routed(fixtures::virtual_strip(2, "Music"), &[BusId::b(1)]));
+    rig.mixer(&strips, &buses);
+    rig.link.housekeeping();
+    assert!(!probe.ended(), "started again");
+    rig.sys.await_waiters(1);
+    let running = |fake: &FakeClap| -> Vec<u64> {
+        fake.instances(StageSlot::Gate)
+            .iter()
+            .filter(|i| !i.destroyed.load(Ordering::Acquire))
+            .map(|i| i.blocks.load(Ordering::Acquire))
+            .collect()
+    };
+    let before = running(&fake);
+    rig.sys.run_periods(5);
+    let after = running(&fake);
+    let grew = before.iter().zip(&after).filter(|(b, a)| a > b).count();
+    assert_eq!(grew, 2, "both strips' gates run again: {before:?} → {after:?}");
+    assert_eq!(after.len(), 2, "no other gate is alive: {after:?}");
+    assert!(logged_count("the audio thread was started again") >= 1);
+}
+
+#[test]
 fn a_plugin_whose_range_does_not_fit_its_encoding_is_refused_once() {
     // WIN-26: another LSP build carrying the gate's attack in milliseconds
     // instead of 0 … 1 would get wrong values; the stage is refused.
