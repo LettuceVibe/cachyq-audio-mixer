@@ -32,13 +32,16 @@ pub fn helper_beside(exe: &std::path::Path) -> PathBuf {
 
 pub struct HelperPolicy {
     program: PathBuf,
+    /// Arguments before the request's: tests run a script through
+    /// `/bin/sh` this way.
+    lead: Vec<PathBuf>,
     build: u32,
     limit: Duration,
 }
 
 impl HelperPolicy {
     pub fn new(program: PathBuf, build: u32) -> HelperPolicy {
-        HelperPolicy { program, build, limit: HELPER_LIMIT }
+        HelperPolicy { program, lead: Vec::new(), build, limit: HELPER_LIMIT }
     }
 
     /// A shorter wait, for tests.
@@ -50,7 +53,7 @@ impl HelperPolicy {
     /// Runs the helper once. `Err` says how it ended.
     pub fn run(&self, args: &[&str]) -> Result<(), String> {
         let mut command = Command::new(&self.program);
-        command.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command.args(&self.lead).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -130,20 +133,23 @@ impl PolicyPort for HelperPolicy {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A script in the helper's place: it writes its arguments to `args`
     /// and then runs `body`. The wait is long (a crash may write a core
-    /// dump first); the hang test shortens it.
+    /// dump first); the hang test shortens it. The script is read by
+    /// `/bin/sh`, not executed itself: a file just written may still be open
+    /// for writing in a child another test thread is forking, and executing
+    /// it then fails with "text file busy".
     fn helper(name: &str, body: &str) -> (HelperPolicy, PathBuf) {
         let dir = std::env::temp_dir().join(format!("cachyq-helper-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let args = dir.join("args");
         let script = dir.join(HELPER_EXE);
-        std::fs::write(&script, format!("#!/bin/sh\necho \"$@\" > '{}'\n{body}\n", args.display())).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        (HelperPolicy::new(script, 26100).with_limit(Duration::from_secs(10)), args)
+        std::fs::write(&script, format!("echo \"$@\" > '{}'\n{body}\n", args.display())).unwrap();
+        let mut p = HelperPolicy::new(PathBuf::from("/bin/sh"), 26100).with_limit(Duration::from_secs(10));
+        p.lead = vec![script];
+        (p, args)
     }
 
     #[test]
@@ -194,11 +200,12 @@ mod tests {
     #[test]
     fn the_helper_is_found_beside_or_above_the_executable() {
         let (p, _) = helper("found", "exit 0");
-        let dir = p.program.parent().unwrap().to_path_buf();
+        let script = p.lead[0].clone();
+        let dir = script.parent().unwrap().to_path_buf();
         let deep = dir.join("build").join("x").join("out");
         std::fs::create_dir_all(&deep).unwrap();
-        assert_eq!(helper_beside(&deep.join("test.exe")), p.program);
-        assert_eq!(helper_beside(&dir.join("main")), p.program);
+        assert_eq!(helper_beside(&deep.join("test.exe")), script);
+        assert_eq!(helper_beside(&dir.join("main")), script);
         let empty = std::env::temp_dir().join("cachyq-helper-none").join("bin");
         assert_eq!(helper_beside(&empty.join("main")), empty.join(HELPER_EXE), "beside, when none is found");
     }
