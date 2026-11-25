@@ -206,6 +206,14 @@ VadEvtStreamRun(_In_ ACXSTREAM Stream)
             + ((stream->PausedFrames % VAD_SAMPLE_RATE) * f + VAD_SAMPLE_RATE - 1) / VAD_SAMPLE_RATE;
         stream->RunQpc = now - (LONGLONG)back;
     }
+    // A capture stream starts on silence. The engine writes only while a
+    // stream runs, so whatever the buffer still holds is from before the
+    // stop, and Windows could read up to a period of it before the engine's
+    // next block. (A render stream's buffer is left alone: Windows fills it
+    // before it starts the stream.)
+    if (endpoint->Kind == VAD_KIND_CAPTURE) {
+        RtlZeroMemory(endpoint->Buffer, VAD_BUFFER_BYTES);
+    }
     InterlockedExchange(&stream->Running, 1);
     // The engine reads these when it sees the generation change and the
     // running flag on, so they are written first.
