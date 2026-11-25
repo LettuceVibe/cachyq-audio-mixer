@@ -202,6 +202,8 @@ pub fn run() {
                 shell.on_process_exit();
                 #[cfg(windows)]
                 shell.remove_notice_icon(handle);
+                #[cfg(windows)]
+                tray::remove();
             }
         }
     });

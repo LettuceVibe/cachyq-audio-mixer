@@ -46,6 +46,17 @@ pub fn set_icons(pictures: &[Picture]) {
     }
 }
 
+/// Takes the icon out of the notification area. The item lives in a static,
+/// which is never dropped, so without this a quit leaves a ghost icon until
+/// the pointer passes over it.
+pub fn remove() {
+    if let Some(tray) = RUNNING.get() {
+        if let Err(e) = tray.set_visible(false) {
+            log::warn!("tray: cannot remove the icon: {e}");
+        }
+    }
+}
+
 /// Starts the tray item. A tray that cannot be made leaves the application
 /// running without an icon, with one log line.
 pub fn start(shell: Arc<Shell>, app: AppHandle, pictures: &[Picture]) {
