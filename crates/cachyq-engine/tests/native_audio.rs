@@ -460,22 +460,27 @@ fn blocks_are_due_at_absolute_times_and_a_late_thread_runs_at_most_two() {
 }
 
 #[test]
-fn a_block_one_period_late_still_reads_its_own_period() {
+fn a_block_more_than_a_period_late_does_no_endpoint_work() {
+    // Chapter 70 §2.4: of the two blocks a late thread runs back to back,
+    // the older reads silence from virtual strips and writes no B bus.
     let mut rig = Rig::new();
     rig.reference_chain();
     assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
     assert!(rig.sys.record(B1));
     rig.sys.run_periods(10);
 
-    // Woken a period and a tenth late: two blocks back to back. The render
-    // buffer still holds the late block's period, so the strip hears no
-    // gap; the recorder loses the one period nobody wrote in time.
+    // Woken a period and a tenth late.
     rig.probe.stall(11 * FAKE_PERIOD / 10);
     let (strips, _) = rig.levels_over(4);
-    assert_levels(strips[0], -6.021, -9.031, 0.02, "strip 1 across the late wake-up");
     assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (1, 0));
+    // Four blocks ran in those periods and the late one was silent: three
+    // quarters of the power, the same peak.
+    assert_close(f64::from(strips[0][2]), -9.031 - 1.249, 0.02, "strip 1's RMS with one silent block");
+    assert_close(f64::from(strips[0][0]), -6.021, 0.02, "its peak");
     rig.sys.run_periods(6);
 
+    // The recorder loses one period: the late block's, which was to carry
+    // the period that block did not read.
     let tape = left(&rig.sys.recorded(B1));
     let silent: Vec<usize> = (10 * 480..tape.len()).filter(|i| tape[*i] == 0.0 && tape[*i - 1] == 0.0).collect();
     let (first, last) = (silent[0] - 1, silent[silent.len() - 1]);
@@ -489,16 +494,6 @@ fn a_block_one_period_late_still_reads_its_own_period() {
     }
     assert_eq!(rig.sys.counters(B1).unwrap().missed_periods, 1);
     assert_eq!(rig.sys.counters(B1).unwrap().free_runs, 0);
-
-    // Woken a period and a half late: by then Windows, writing up to three
-    // periods ahead, may be over the late block's frames again. That block
-    // gives silence rather than a period that may be half new audio.
-    rig.probe.stall(3 * FAKE_PERIOD / 2);
-    let (strips, _) = rig.levels_over(4);
-    assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (2, 0));
-    // One of the four blocks was silent: three quarters of the power.
-    assert_close(f64::from(strips[0][2]), -9.031 - 1.249, 0.02, "strip 1's RMS with one silent block");
-    assert_close(f64::from(strips[0][0]), -6.021, 0.02, "its peak");
 }
 
 // ---------------------------------------------------------------------------

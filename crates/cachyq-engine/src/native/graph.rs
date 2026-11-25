@@ -407,14 +407,20 @@ impl EndpointPort {
     /// just before the block's boundary, or silence. Everything behind a
     /// stream's position is complete, as on hardware, and stays in the
     /// buffer until Windows, writing ahead of the position, comes round to
-    /// it again; a block that runs late reads its period only while that is
-    /// still some way off at `now`.
+    /// it again. A block that runs more than a period after its time does
+    /// no endpoint work (chapter 70 §2.4): it reads silence. Any other
+    /// block reads only while Windows' writing is still some way off its
+    /// frames at `now`, which a buffer of the contract's length always
+    /// gives it.
     fn read(&self, at: &BlockTime, scratch: &mut [f32], left: &mut [f32], right: &mut [f32]) {
         left.fill(0.0);
         right.fill(0.0);
         let Some(c) = self.control() else { return };
         let Some(run) = self.running(c) else { return };
         let Some(position) = self.position(&run, at.block, at.epoch, at.hz) else { return };
+        if at.late > 0 {
+            return;
+        }
         let Ok(first) = u64::try_from(position - i64::from(PERIOD_FRAMES)) else { return };
         let written_to = stream_position(at.now - run.run_qpc, at.hz) + WRITE_AHEAD_FRAMES;
         if written_to > first + u64::from(run.buffer_frames) {
