@@ -104,7 +104,7 @@ fi
   echo "LSP plug-ins $version, CLAP bundle for Windows (x86_64)"
   echo "source archive sha256: $sha256"
   echo "compiler: $(gcc --version | head -n1)"
-  echo "configure: make config FEATURES='clap'"
+  echo "configure: CXX='${CXX}' make config FEATURES='clap'"
   echo "bundle sha256: $(sha256sum "$out/clap/lsp-plugins.clap" | cut -d' ' -f1)"
 } > "$out/LSP-PLUGINS-BUILD.txt"
 
