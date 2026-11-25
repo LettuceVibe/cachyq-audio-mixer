@@ -64,6 +64,8 @@ windows = { version = "0.62", features = [
     "Win32_Media_Audio_Endpoints",
     "Win32_System_Registry",
 ] }
+# The `implement` macro (the endpoint notification client) names this crate.
+windows-core = "0.62"
 # The takeover's default-endpoint call (chapter 70 §2.7): the one source the
 # owner cleared (decision 9). It is built on windows 0.61, whose types its
 # calls take, so that version is named here for those calls only.

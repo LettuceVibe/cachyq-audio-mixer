@@ -7,7 +7,7 @@
 //! node `Root\cachyqvad` with an instance id under `cachyqvad\Endpoint\`.
 //! The key is the instance id's last part.
 
-use windows::core::{implement, Interface, PCWSTR};
+use windows::core::{implement, PCWSTR};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_DevNode_PropertyW, CM_Get_Device_IDW, CM_Get_Device_Interface_PropertyW, CM_Get_Parent, CM_Locate_DevNodeW,
     CM_LOCATE_DEVNODE_NORMAL, CR_SUCCESS,
