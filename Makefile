@@ -1,7 +1,7 @@
 # Developer entry points. Everything runs in order, never in parallel: the
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
-.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap lsp-clap-windows test-ui test-audio test-guard test-windows \
+.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap lsp-clap-windows driver installer test-ui test-audio test-guard test-windows \
         release notices check-licences flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
@@ -64,6 +64,22 @@ test-lsp-clap:
 
 lsp-clap-windows:
 	packaging/windows/build-lsp-clap.sh --out build/windows/lsp --work build/windows/lsp-work
+
+# The driver package, test-signed (chapter 70 §5.3), and the Windows installer
+# around it (§5.1). Both run on Windows only, in the test VM, from an MSYS2
+# shell: the driver needs the WDK, the installer Tauri's CLI (cargo install
+# tauri-cli) and a built interface in dist/ (pnpm build, on any machine).
+# Release signing is not decided (chapter 70 UNKNOWN 2): nothing here uses it.
+driver:
+	@test "$$OS" = Windows_NT || { echo "make driver runs on Windows (the test VM) only"; exit 2; }
+	cmd //c driver\\vm\\build.cmd
+	cmd //c driver\\vm\\package.cmd
+
+installer: driver lsp-clap-windows
+	@test "$$OS" = Windows_NT || { echo "make installer runs on Windows (the test VM) only"; exit 2; }
+	@test -f dist/index.html || { echo "dist/ is missing: run pnpm build first"; exit 2; }
+	cargo build --release --bins -p cachyq-audio-mixer -p cachyq-drvsetup
+	cargo tauri build --bundles nsis --config '{"build":{"beforeBuildCommand":""}}'
 
 test-ui: node_modules
 	pnpm test

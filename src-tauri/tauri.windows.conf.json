@@ -1,0 +1,30 @@
+{
+  "productName": "CachyQ Virtual Audio Mixer",
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "CachyQ Virtual Audio Mixer",
+    "resources": {
+      "../target/release/cachyq-audio-mixer-policy.exe": "cachyq-audio-mixer-policy.exe",
+      "../target/release/cachyq-drvsetup.exe": "cachyq-drvsetup.exe",
+      "../build/windows/lsp/clap/lsp-plugins.clap": "clap/lsp-plugins.clap",
+      "../build/windows/lsp/LSP-PLUGINS-COPYING.LESSER.txt": "LSP-PLUGINS-COPYING.LESSER.txt",
+      "../build/windows/lsp/LSP-PLUGINS-COPYING.txt": "LSP-PLUGINS-COPYING.txt",
+      "../build/windows/lsp/LSP-PLUGINS-SOURCE-OFFER.txt": "LSP-PLUGINS-SOURCE-OFFER.txt",
+      "../driver/pkg/cachyqvad.inf": "driver/cachyqvad.inf",
+      "../driver/pkg/cachyqvad.sys": "driver/cachyqvad.sys",
+      "../driver/pkg/cachyqvad.cat": "driver/cachyqvad.cat",
+      "../LICENSE": "LICENSE",
+      "../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "embedBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "perMachine",
+        "installerHooks": "../packaging/windows/installer-hooks.nsh",
+        "languages": ["English"],
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}
