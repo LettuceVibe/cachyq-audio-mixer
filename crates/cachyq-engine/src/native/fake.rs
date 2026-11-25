@@ -37,6 +37,9 @@ use super::seams::{
 pub const FAKE_QPC_HZ: i64 = 10_000_000;
 /// One period on the fake counter.
 pub const FAKE_PERIOD: i64 = FAKE_QPC_HZ / 100;
+/// How far ahead of now Hello takes an epoch on a handle without
+/// endpoints (chapter 70 §1.5): one hour.
+const HELLO_AHEAD: i64 = 3600 * FAKE_QPC_HZ;
 /// Samples in one period of an endpoint: 480 stereo frames.
 const PERIOD_SAMPLES: usize = PERIOD_FRAMES as usize * 2;
 
@@ -327,7 +330,7 @@ struct World {
     going: BTreeMap<String, Instant>,
     /// How long a removal takes to complete.
     removal_takes: Duration,
-    /// Hello is refused (as for an epoch more than an hour away).
+    /// Hello is refused whatever the epoch (a test switch).
     refuse_hello: bool,
     /// The driver's root device has gone.
     root_gone: bool,
@@ -474,8 +477,8 @@ impl FakeSystem {
         self.w().removal_takes = d;
     }
 
-    /// Hello is refused with invalid-parameter, as the driver refuses an
-    /// epoch more than an hour from now.
+    /// Hello is refused with invalid-parameter whatever the epoch, as the
+    /// driver refuses an epoch more than an hour ahead.
     pub fn refuse_hello(&self, on: bool) {
         self.w().refuse_hello = on;
     }
@@ -1296,8 +1299,14 @@ impl DriverPort for FakeDriver {
             return Err(DriverError::Refused("the epoch is more than an hour from now (Win32 87)".into()));
         }
         // Endpoints made carry the first epoch; it cannot be moved under them.
-        if w.endpoints.values().any(|e| !e.removed) && req.epoch_qpc != w.epoch {
-            return Err(DriverError::Refused("another epoch while endpoints exist (Win32 87)".into()));
+        if w.endpoints.values().any(|e| !e.removed) {
+            if req.epoch_qpc != w.epoch {
+                return Err(DriverError::Refused("another epoch while endpoints exist (Win32 87)".into()));
+            }
+        } else if req.epoch_qpc < 0 || req.epoch_qpc > self.0.clock_now() + HELLO_AHEAD {
+            // Chapter 70 §1.5: a far future epoch overflows the driver's
+            // timer arithmetic; a past one is taken however old.
+            return Err(DriverError::Refused("the epoch is below zero or more than an hour ahead (Win32 87)".into()));
         }
         w.hello_done = true;
         w.epoch = req.epoch_qpc;
@@ -1776,6 +1785,24 @@ mod tests {
         assert!(d.hello(&hello()).is_ok(), "the same epoch again");
         let moved = HelloIn { epoch_qpc: 6, ..hello() };
         assert!(matches!(d.hello(&moved), Err(DriverError::Refused(_))));
+    }
+
+    #[test]
+    fn hello_on_an_empty_handle_takes_any_past_epoch_but_not_a_far_future_one() {
+        // Chapter 70 §1.5: below zero or more than an hour ahead is refused.
+        let sys = FakeSystem::new();
+        let mut seams = sys.seams("/nonexistent");
+        let d = &mut seams.driver;
+        d.open().unwrap();
+        sys.advance_clock(3 * HELLO_AHEAD);
+        let now = sys.clock_now();
+        let at = |epoch_qpc| HelloIn { epoch_qpc, ..hello() };
+        assert!(matches!(d.hello(&at(-1)), Err(DriverError::Refused(_))), "below zero");
+        assert!(matches!(d.hello(&at(now + HELLO_AHEAD + 1)), Err(DriverError::Refused(_))), "too far ahead");
+        assert!(d.hello(&at(now + HELLO_AHEAD)).is_ok(), "an hour ahead exactly");
+        assert!(d.hello(&at(now - 2 * HELLO_AHEAD)).is_ok(), "two hours old");
+        assert!(d.hello(&at(0)).is_ok(), "the counter's start");
+        assert_eq!(sys.hello_epochs().last(), Some(&0));
     }
 
     #[test]

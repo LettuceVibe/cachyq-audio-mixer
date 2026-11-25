@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use cachyq_engine::app_routes::AppRoutes;
 use cachyq_engine::engine::EngineHandle;
 use cachyq_engine::mixer::{starter_layout, Devices, Shape};
-use cachyq_engine::native::fake::{DriverCall, FakeSystem, PolicyScript};
+use cachyq_engine::native::fake::{DriverCall, FakeSystem, PolicyScript, FAKE_QPC_HZ};
 use cachyq_engine::native::seams::{AudioChange, Flow, OpenError, Role, Session};
 use cachyq_engine::native::{session_stream_key, spawn_with, Timing};
 use cachyq_engine::persist::{HeldRoutes, Profile, Store};
@@ -1105,6 +1105,30 @@ fn a_returning_root_device_brings_the_strips_back_with_the_old_epoch() {
     let more = back.strips.len() + 1;
     state_where(&h, "one strip more", |s| s.strips.len() == more && virtual_online(s, true));
     assert!(!sys.calls()[n..].contains(&DriverCall::Close));
+    shutdown(h);
+}
+
+#[test]
+fn a_root_device_returning_more_than_an_hour_after_start_up_takes_the_old_epoch() {
+    // WIN-28's second run, tier U: the app started more than an hour before
+    // the disable; Hello on the new handle carries the old epoch, which the
+    // driver takes however old (chapter 70 §1.5, §2.1).
+    let sys = machine();
+    let h = start(&sys, &scratch("native-root-back-late"));
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    let ids_before: Vec<String> = sys.driver_endpoints().iter().map(|e| ep(&e.key)).collect();
+    sys.advance_clock(2 * 3600 * FAKE_QPC_HZ);
+    sys.lose_root_device();
+    state_where(&h, "every virtual strip and B bus offline", |s| virtual_online(s, false));
+    sys.restore_root_device();
+    state_where(&h, "every virtual strip and B bus online again", |s| virtual_online(s, true));
+    let epochs = sys.hello_epochs();
+    assert_eq!(epochs.len(), 2);
+    assert_eq!(epochs[0], epochs[1], "Hello carries the existing epoch");
+    assert!(sys.clock_now() - epochs[1] > 3600 * FAKE_QPC_HZ, "the epoch is more than an hour old");
+    let ids_after: Vec<String> = sys.driver_endpoints().iter().map(|e| ep(&e.key)).collect();
+    assert_eq!(ids_after.len(), ids_before.len());
+    assert!(ids_before.iter().all(|i| ids_after.contains(i)), "the same endpoint ids");
     shutdown(h);
 }
 

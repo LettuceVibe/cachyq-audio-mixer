@@ -78,8 +78,9 @@ pub trait DriverPort: Send {
     /// driver's clean-up follows the last handle, not the process). Called
     /// again after `InUse` while the engine retries (chapter 70 §1.3).
     fn open(&mut self) -> Result<(), OpenError>;
-    /// Refused when the epoch is more than an hour from now, or differs from
-    /// the first one while endpoints exist on the handle.
+    /// On a handle without endpoints, refused when the epoch is below zero
+    /// or more than an hour ahead (a past one is taken however old); with
+    /// endpoints, refused when it differs from theirs (chapter 70 §1.5).
     fn hello(&mut self, req: &HelloIn) -> Result<HelloOut, DriverError>;
     /// `req.name` is the label alone: Windows lists the endpoint as
     /// "CachyQ (label)". Keys are compared without letter case.
