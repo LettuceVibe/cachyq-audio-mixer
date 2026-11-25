@@ -1,7 +1,7 @@
 # Developer entry points. Everything runs in order, never in parallel: the
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
-.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap lsp-clap-windows test-ui test-audio test-guard \
+.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap lsp-clap-windows test-ui test-audio test-guard test-windows \
         release notices check-licences flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
@@ -86,8 +86,21 @@ test-audio:
 	exit $$status
 
 # GATE-6: without the harness every guarded test fails at once on the guard.
+# Then the Windows harness's own checks, on stand-ins (any machine).
 test-guard:
-	scripts/check-guard.sh
+	@status=0; \
+	scripts/check-guard.sh || status=1; \
+	scripts/test_windows_run.sh || status=1; \
+	exit $$status
+
+# Tier V on the test machine with the driver installed (chapter 90 §9,
+# chapter 70 §2.9), from an MSYS2 or Git Bash shell with someone logged on at
+# the desktop and the app not running: the driver's tests and the two kept
+# whole-engine tests, one at a time, with CACHYQ_TEST_DAEMON=1,
+# CACHYQ_TEST_DRIVER=1 and CACHYQ_CONFIG_DIR on a fresh test folder.
+# CARGO=/c/Users/<you>/.cargo/bin/cargo.exe when cargo is not on the PATH.
+test-windows:
+	scripts/windows-test-run.sh
 
 # The release binary, as the Flatpak builds it: target/release/cachyq-audio-mixer.
 release: ui
