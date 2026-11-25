@@ -73,6 +73,11 @@ tar -xzf "$archive" -C "$work"
 
 jobs=${JOBS:-$(nproc 2>/dev/null || echo 4)}
 cd "$src"
+# LSP's makefiles already link libgcc and libstdc++ statically, but not
+# libwinpthread; the bundle would then import libwinpthread-1.dll, which
+# Windows does not ship and which the install folder does not hold. A static
+# link of the whole DLL (-static) takes it in as well, with no source change.
+export CXX="${CXX:-g++} -static"
 # CLAP only, no UI: the mixer draws its own, and the UI would pull in the
 # graphics libraries for nothing.
 make config FEATURES='clap' PREFIX="$prefix"
