@@ -87,14 +87,16 @@ VadHello(_In_ const VAD_HELLO_IN *In, _Out_ VAD_HELLO_OUT *Out)
     while (count != 0) {
         VadEndpointRelease(held[--count]);
     }
-    // An engine's epoch is a moment near now. One more than an hour away is
-    // a malformed record, and would make the timer's arithmetic overflow.
-    if (epoch > now + 3600 * frequency.QuadPart || epoch < now - 3600 * frequency.QuadPart) {
-        return STATUS_INVALID_PARAMETER;
-    }
-    // Endpoints already made carry the first epoch, and it cannot be moved
-    // under them: a Hello that asks for another one is refused, not ignored.
-    if (inUse && epoch != g_Vad.EpochQpc) {
+    if (inUse) {
+        // Endpoints already made carry the first epoch, and it cannot be
+        // moved under them: a Hello that asks for another one is refused,
+        // not ignored. The same one is answered however old it has become.
+        if (epoch != g_Vad.EpochQpc) {
+            return STATUS_INVALID_PARAMETER;
+        }
+    } else if (epoch > now + 3600 * frequency.QuadPart || epoch < now - 3600 * frequency.QuadPart) {
+        // A new epoch is a moment near now. One more than an hour away is a
+        // malformed record, and would make the timer's arithmetic overflow.
         return STATUS_INVALID_PARAMETER;
     }
     if (!inUse) {
