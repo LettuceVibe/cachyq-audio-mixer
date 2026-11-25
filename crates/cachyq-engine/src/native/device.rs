@@ -328,7 +328,9 @@ fn run(
                     }
                     done += n;
                 }
-                if short {
+                // Before the engine's first frames there is nothing to run
+                // short of.
+                if short && moved > 0 {
                     shared.starved.fetch_add(1, Ordering::Relaxed);
                 }
             }),

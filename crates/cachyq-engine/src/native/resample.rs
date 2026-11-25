@@ -46,6 +46,11 @@ pub const TARGET_PERIODS: f64 = 2.0;
 /// The least room kept between the ring and running dry, in seconds, when a
 /// device's period is too long for the two-period aim.
 const FLOOR_MARGIN: f64 = 0.001;
+/// Device periods a render ring is given beyond its set point when its
+/// stream starts (measured on a real stream, W7's finding 11).
+const START_PERIODS: f64 = 2.0;
+/// Blocks a render stream's start lasts.
+const SETTLE_BLOCKS: u32 = 10;
 
 /// Length of the interpolation filter, in input frames (at unity ratio).
 const SINC_LEN: usize = 128;
@@ -285,6 +290,8 @@ pub struct RenderFeed {
     given: u64,
     stamp: (u64, i64),
     primed: bool,
+    /// Blocks left of the stream's start, in which the ring finds its level.
+    settling: u32,
     seen_starved: u64,
     input: Vec<Vec<f32>>,
     output: Vec<Vec<f32>>,
@@ -313,6 +320,7 @@ impl RenderFeed {
             given: 0,
             stamp: (0, 0),
             primed: false,
+            settling: 0,
             seen_starved: 0,
             input: vec![vec![0.0; BLOCK]; 2],
             output: vec![vec![0.0; most]; 2],
@@ -340,35 +348,46 @@ impl RenderFeed {
             self.stamp = stamp;
         }
         let period = f64::from(self.format.period_frames);
-        let started = self.stamp != (0, 0);
-        let mut fill = self.given as f64 - self.stamp.0 as f64 - in_flight(&self.format, self.stamp, now, qpc_hz);
         let starved = self.shared.starved.load(Ordering::Relaxed);
-        let ran_dry = started && (starved != self.seen_starved || fill < 0.0);
+        if !self.primed {
+            // The first block. Whatever the device asked for before now it
+            // filled with silence of its own. The ring gets its set point
+            // and what the device takes at once when it starts: its events
+            // come in bursts then, up to two periods in one block's time.
+            self.pad(self.target + START_PERIODS * period);
+            self.primed = true;
+            self.seen_starved = starved;
+            self.settling = SETTLE_BLOCKS;
+            return;
+        }
+        if self.stamp.0 == 0 {
+            // The device has taken nothing yet; the ring holds its start.
+            return;
+        }
+        let mut fill = self.given as f64 - self.stamp.0 as f64 - in_flight(&self.format, self.stamp, now, qpc_hz);
+        let ran_dry = starved != self.seen_starved || fill < 0.0;
         self.seen_starved = starved;
-        if !started {
-            // The device has not asked yet: have one period ready for its
-            // first event, and the set point on top.
-            if fill >= self.target + period {
-                return;
-            }
-            if !self.primed {
-                self.pad(self.target + period - fill);
-                self.primed = true;
-                return;
-            }
-        } else if ran_dry {
+        let settling = self.settling > 0;
+        self.settling = self.settling.saturating_sub(1);
+        if ran_dry || (settling && fill < self.target) {
             self.pad(self.target - fill);
             fill = fill.max(self.target);
             self.controller.settle();
-            self.counters.underruns.fetch_add(1, Ordering::Relaxed);
-        } else if fill > self.target + 2.0 * period {
+            // While a stream starts nothing was playing that a gap could
+            // break: the ring is put on its level at once, which the slow
+            // controller would take seconds to do, and that is not an
+            // underrun.
+            if !settling {
+                self.counters.underruns.fetch_add(1, Ordering::Relaxed);
+            }
+        } else if fill > self.target + 2.0 * period && !settling {
             // Too full: this block is the one that is lost.
             self.controller.settle();
             self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
             return;
         }
 
-        let adjust = if started { self.controller.update((fill - self.target) / f64::from(self.format.rate)) } else { 0.0 };
+        let adjust = self.controller.update((fill - self.target) / f64::from(self.format.rate));
         // A render ring that fills up belongs to a slow device.
         self.counters.drift_ppb.store((-adjust * 1e9) as i64, Ordering::Relaxed);
         // Too full: make fewer device frames per block, so a lower ratio.
@@ -415,6 +434,52 @@ mod tests {
             worst = worst.max(error.abs());
         }
         (error, adjust, worst)
+    }
+
+    /// A render stream as the real ones start (measured for W7's finding
+    /// 11): the device asks before the engine's first block, then takes
+    /// two periods within one block's time, then one each period.
+    #[test]
+    fn a_render_streams_start_counts_no_underrun() {
+        use crate::native::device::{RenderStream, SampleType, StreamShared};
+        const HZ: i64 = 10_000_000;
+        let format = StreamFormat { rate: 48_000, channels: 2, sample: SampleType::F32, period_frames: 480 };
+        let (producer, mut consumer) = crate::native::rt::ring::<f32>(8 * 480 * 2);
+        let shared = Arc::new(StreamShared::default());
+        let counters = Arc::new(FeedCounters::default());
+        let stream = RenderStream { format, frames: producer, shared: shared.clone() };
+        let mut feed = RenderFeed::new(stream, counters.clone()).unwrap();
+
+        let mut moved = 0u64;
+        let mut scratch = vec![0.0f32; 960 * 2];
+        let mut event = |frames: usize, at: i64| {
+            let have = frames.min(consumer.len() / 2);
+            consumer.pop_slice(&mut scratch[..have * 2]);
+            moved += have as u64;
+            if have < frames && moved > 0 {
+                shared.starved.fetch_add(1, Ordering::Relaxed);
+            }
+            shared.stamp.publish(moved, at);
+        };
+        let silence = [0.0f32; BLOCK];
+        let ms = HZ / 1_000;
+        // Two events find an empty ring before the first block.
+        event(960, ms);
+        event(480, 9 * ms);
+        feed.write(10 * ms, HZ, &silence, &silence);
+        // A burst: two periods before the second block.
+        event(480, 13 * ms);
+        event(480, 17 * ms);
+        feed.write(20 * ms, HZ, &silence, &silence);
+        // Then the device's event moves to its place, 7 ms before a block.
+        for n in 3..=200i64 {
+            let lead = (n - 2).min(7);
+            event(480, (n * 10 - lead) * ms);
+            feed.write(n * 10 * ms, HZ, &silence, &silence);
+        }
+        assert_eq!(counters.underruns.load(Ordering::Relaxed), 0, "underruns");
+        assert_eq!(shared.starved.load(Ordering::Relaxed), 0, "the device ran short");
+        assert_eq!(counters.resyncs.load(Ordering::Relaxed), 0, "resyncs");
     }
 
     #[test]
