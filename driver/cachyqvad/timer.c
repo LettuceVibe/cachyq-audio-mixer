@@ -114,8 +114,10 @@ VadEvtTimer(_In_ WDFTIMER Timer)
     }
 
     // Aim at the next boundary itself, so lateness never adds up. Hello
-    // keeps the epoch within an hour of now, so nothing here can overflow;
-    // a wait of more than a tenth of a second is cut to that all the same.
+    // keeps the epoch between the counter's zero and an hour ahead of now,
+    // so nothing here can overflow: an old epoch only makes the boundary
+    // number large, and the next boundary is still less than a period away.
+    // A wait of more than a tenth of a second is cut to that all the same.
     if (next - now > g_Vad.QpcFrequency / 10) {
         hns = 1000000;
     } else {

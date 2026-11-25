@@ -94,9 +94,13 @@ VadHello(_In_ const VAD_HELLO_IN *In, _Out_ VAD_HELLO_OUT *Out)
         if (epoch != g_Vad.EpochQpc) {
             return STATUS_INVALID_PARAMETER;
         }
-    } else if (epoch > now + 3600 * frequency.QuadPart || epoch < now - 3600 * frequency.QuadPart) {
-        // A new epoch is a moment near now. One more than an hour away is a
-        // malformed record, and would make the timer's arithmetic overflow.
+    } else if (epoch < 0 || epoch > now + 3600 * frequency.QuadPart) {
+        // A new epoch may be as old as the engine that sends it: an engine
+        // that has run for days greets again with its first epoch when the
+        // root device has come back (chapter 70 §2.1), and by then the table
+        // is empty. So the past is not limited, short of the counter's zero.
+        // An epoch below zero, or more than an hour ahead, is a malformed
+        // record; the timer's arithmetic counts on both limits.
         return STATUS_INVALID_PARAMETER;
     }
     if (!inUse) {

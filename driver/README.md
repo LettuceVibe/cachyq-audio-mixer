@@ -133,7 +133,7 @@ what the runs it named showed (test VM, Driver Verifier on, a user logged on):
 | 6 | Only one stream shape is accepted while a 3 ms period is advertised | Run: the endpoint offers shared periods of 480 frames only (default, fundamental, least and most), and a client asking for the least gets a working stream. **An exclusive-mode open is refused ("not supported"), and the attempt ends the shared streams running on that endpoint: a player beside it got "device invalidated".** Not fixed; see below |
 | 7 | Wide-string traces in the timer | **Fixed:** the timer traces the endpoint's number |
 | 8 | A process reference leaked when the root went while a block was mapped | **Fixed:** the last release drops it. The owner's view is left to its process, which may still be using it |
-| 9 | A far epoch made the timer spin | **Fixed:** Hello refuses an epoch more than an hour from now, and the timer's wait is computed without the overflow |
+| 9 | A far epoch made the timer spin | **Fixed:** Hello refuses an epoch more than an hour from now, and the timer's wait is computed without the overflow. (Since W4-1, below: more than an hour *ahead*, or below zero) |
 | 10 | A Hello racing the handle's clean-up left the driver greeted | **Fixed:** the open is judged and ended under the lock. Run: 300 tries, Create on the next handle refused every time |
 | 11 | Two callbacks assumed passive level | **Fixed:** the control device asks for passive-level callbacks; a stream's clean-up callback frees nothing any more (the endpoint's reference goes with the stream's packets, at passive level) |
 | 12 | A stall was counted per tick | **Fixed:** one judgement per boundary number |
@@ -181,6 +181,20 @@ the refusal stands as a known limit. The guarded test
 `win_03_an_exclusive_mode_open_is_refused_and_nothing_breaks` holds the
 driver's part: the open is refused, the endpoint stays, shared playback works
 afterwards.
+
+**An old epoch is answered (W7's finding W4-1, owner decision 2026-11-25;
+not built or run yet).** An engine that has run for more than an hour sends
+its first epoch again when the root device has come back (chapter 70 §2.1),
+on a table its old handle's clean-up has emptied. Hello refused that as "more
+than an hour from now", and the virtual strips stayed offline until the app
+was restarted. Now Hello refuses only an epoch below zero or more than an
+hour ahead; any other past one is taken. The timer needs no more than that:
+an old epoch makes the boundary number large and nothing else. `check` sends
+the counter's first tick (answered) and an epoch of -1 (refused) in place of
+"two hours back", so it counts one check more. **This change was written on
+Linux and has not been compiled: build it and run `check`, with and without
+Driver Verifier, before it is merged.** On a machine up for less than an hour
+`check` says so, because the first tick is not an old epoch there.
 
 **Open after the review (as first written):** exclusive mode. A program that tries it on a
 CachyQ endpoint fails, and knocks the other programs' streams on that
