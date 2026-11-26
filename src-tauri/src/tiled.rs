@@ -68,12 +68,17 @@ pub struct Rect {
 /// How far an edge may be from the work area's and still be flush with it.
 const FLUSH: i32 = 2;
 
+/// The widest a quarter may be, as a fraction of the work area (2/3).
+const QUARTER_MAX_WIDTH: (i32, i32) = (2, 3);
+
 /// Windows reports no tiled state, so a snapped window is told by its shape:
 /// not maximised, and either a column (flush with the work area's top and
 /// bottom and one side, narrower than the work area) or a quarter (flush with
 /// a corner, half the work area wide and high). A snapped window is tiled on
 /// all four edges, as the Linux desktop reports a half-tiled one; any other
-/// window is tiled on none.
+/// window is tiled on none. A quarter may be wider than half the work area,
+/// as far as the window's minimum width makes it (measured on Windows 11: a
+/// right-hand quarter came out 649 px wide in a 1280 px work area).
 pub fn snapped_edges(win: Rect, work: Rect, maximized: bool) -> Tiled {
     let flush = |a: i32, b: i32| (a - b).abs() <= FLUSH;
     let (w, h) = (win.right - win.left, win.bottom - win.top);
@@ -82,7 +87,7 @@ pub fn snapped_edges(win: Rect, work: Rect, maximized: bool) -> Tiled {
     let band = flush(win.top, work.top) && flush(win.bottom, work.bottom);
     let corner = side && (flush(win.top, work.top) || flush(win.bottom, work.bottom));
     let column = side && band && w < ww - FLUSH;
-    let quarter = corner && flush(w, ww / 2) && flush(h, wh / 2);
+    let quarter = corner && flush(h, wh / 2) && w >= ww / 2 - FLUSH && w <= ww * QUARTER_MAX_WIDTH.0 / QUARTER_MAX_WIDTH.1;
     let all = !maximized && ww > 0 && wh > 0 && (column || quarter);
     Tiled { top: all, right: all, bottom: all, left: all }
 }
@@ -306,6 +311,9 @@ mod tests {
         assert_eq!(snapped_edges(Rect { left: 0, top: 0, right: 427, bottom: 752 }, WORK, false), all(true));
         assert_eq!(snapped_edges(Rect { left: 640, top: 376, right: 1280, bottom: 752 }, WORK, false), all(true));
         assert_eq!(snapped_edges(Rect { left: 0, top: 0, right: 640, bottom: 376 }, WORK, false), all(true));
+        // The right-hand quarters as Windows 11 gave them: 649 px wide, flush right.
+        assert_eq!(snapped_edges(Rect { left: 631, top: 0, right: 1280, bottom: 376 }, WORK, false), all(true));
+        assert_eq!(snapped_edges(Rect { left: 631, top: 376, right: 1280, bottom: 752 }, WORK, false), all(true));
         // A pixel off still counts.
         assert_eq!(snapped_edges(Rect { left: 0, top: 0, right: 641, bottom: 751 }, WORK, false), all(true));
         // The default window, one dragged flush against an edge, and one
@@ -313,6 +321,8 @@ mod tests {
         assert_eq!(snapped_edges(Rect { left: 100, top: 100, right: 908, bottom: 528 }, WORK, false), all(false));
         assert_eq!(snapped_edges(Rect { left: 0, top: 100, right: 808, bottom: 528 }, WORK, false), all(false));
         assert_eq!(snapped_edges(Rect { left: 100, top: 0, right: 700, bottom: 752 }, WORK, false), all(false));
+        // Half the height and flush to a corner, but far wider than a quarter.
+        assert_eq!(snapped_edges(Rect { left: 0, top: 0, right: 1100, bottom: 376 }, WORK, false), all(false));
     }
 
     #[test]

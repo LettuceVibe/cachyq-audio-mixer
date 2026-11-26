@@ -146,6 +146,15 @@ fn rects(window: &Window) -> Option<(Rect, Rect)> {
 fn report_tiled(window: &Window, maximized: bool) {
     let Some((win, work)) = rects(window) else { return };
     let tiled = snapped_edges(win, work, maximized);
+    // The shape the decision was made on, once for each (debug level).
+    static LAST_SHAPE: Mutex<Option<(Rect, Rect, bool)>> = Mutex::new(None);
+    {
+        let mut last = lock(&LAST_SHAPE);
+        if *last != Some((win, work, maximized)) {
+            *last = Some((win, work, maximized));
+            log::debug!("window shape: {win:?} in work area {work:?}, maximised {maximized}: {}", tiled.log_line());
+        }
+    }
     let Some(state) = window.app_handle().try_state::<TiledState>() else { return };
     if state.update(tiled) {
         log::debug!("{}", tiled.log_line());
