@@ -236,9 +236,13 @@ mod windows_tests {
             eprintln!("{HELPER_EXE} is not built; skipped");
             return;
         };
-        let mut p = HelperPolicy::new(path, 0);
+        // The crash gets a long limit: Windows' crash handling can take
+        // more than 2 s on a busy machine (seen once in a full run), and
+        // then the kill, not the crash, would end it.
+        let mut slow = HelperPolicy::new(path.clone(), 0).with_limit(Duration::from_secs(10));
         std::env::set_var("CACHYQ_POLICY_FAULT", "crash");
-        let crash = p.set_default("x", &[Role::Console]);
+        let crash = slow.set_default("x", &[Role::Console]);
+        let mut p = HelperPolicy::new(path, 0);
         std::env::set_var("CACHYQ_POLICY_FAULT", "hang");
         let t = Instant::now();
         let hang = p.set_default("x", &[Role::Console]);
