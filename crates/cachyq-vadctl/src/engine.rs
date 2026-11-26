@@ -19,6 +19,16 @@ pub struct Stall {
     pub for_ms: u64,
 }
 
+/// What the stand-in writes into a capture endpoint.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Feed {
+    /// 1 kHz at half scale.
+    Tone,
+    /// One sample at half scale at every stream frame that is a multiple of
+    /// `every`, silence between.
+    Impulses { every: u64 },
+}
+
 pub struct Outcome {
     pub blocks: u64,
     /// Blocks that began more than a period after their boundary.
@@ -50,6 +60,14 @@ fn wait_until(timer: HANDLE, due_qpc: i64) {
 /// `block` must be the address Map endpoint returned, and the endpoint must
 /// not be removed while this runs.
 pub unsafe fn run(block: usize, kind: EndpointKind, run_ms: u64, stall: Option<Stall>) -> Outcome {
+    run_feeding(block, kind, run_ms, stall, Feed::Tone)
+}
+
+/// `run`, with a choice of what a capture endpoint is fed.
+///
+/// # Safety
+/// As for `run`.
+pub unsafe fn run_feeding(block: usize, kind: EndpointKind, run_ms: u64, stall: Option<Stall>, feed: Feed) -> Outcome {
     let control = &*(block as *const EndpointControl);
     let epoch = control.epoch_qpc.load(Ordering::Relaxed);
     let frequency = control.qpc_frequency.load(Ordering::Relaxed);
@@ -111,9 +129,13 @@ pub unsafe fn run(block: usize, kind: EndpointKind, run_ms: u64, stall: Option<S
                         let first = contract::capture_write_start(position);
                         for i in 0..period {
                             let frame = first + i;
-                            // 1 kHz at half scale, continuous in the stream's own frames.
-                            let phase = (frame % 48) as f64 / 48.0 * std::f64::consts::TAU;
-                            let sample = (phase.sin() * 0.5 * 2_147_483_647.0) as i32;
+                            // Both are placed by the stream's own frames.
+                            let level = match feed {
+                                Feed::Tone => ((frame % 48) as f64 / 48.0 * std::f64::consts::TAU).sin() * 0.5,
+                                Feed::Impulses { every } if frame % every.max(1) == 0 => 0.5,
+                                Feed::Impulses { .. } => 0.0,
+                            };
+                            let sample = (level * 2_147_483_647.0) as i32;
                             let at = block + EndpointLayout::frame(frame, frames);
                             std::ptr::write_volatile(at as *mut i32, sample);
                             std::ptr::write_volatile((at + 4) as *mut i32, sample);

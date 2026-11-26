@@ -448,7 +448,11 @@ VadCircuitCreate(_In_ WDFDEVICE Child)
     }
     // The circuit's name is the reference string of its interfaces. It is
     // the same for every endpoint; the key is the device's instance id.
-    RtlInitUnicodeString(&name, render ? L"Render" : L"Capture");
+    // Capture circuits were called "Capture" while their pin was a
+    // microphone. Windows keeps an endpoint by its interface, and a key that
+    // had a microphone endpoint got no endpoint at all the first time it
+    // came back as a line connector; under a new name it is a new endpoint.
+    RtlInitUnicodeString(&name, render ? L"Render" : L"LineIn");
     status = AcxCircuitInitAssignName(init, &name);
     if (NT_SUCCESS(status)) {
         AcxCircuitInitSetCircuitType(init, render ? AcxCircuitTypeRender : AcxCircuitTypeCapture);
@@ -474,14 +478,20 @@ VadCircuitCreate(_In_ WDFDEVICE Child)
     }
 
     // Render: programs play into pin 0, pin 1 is the "line out". Capture:
-    // pin 0 is the "microphone", programs record from pin 1. A speaker pin is
-    // not used because Windows calls every such endpoint "Speakers".
+    // pin 0 is the "line in", programs record from pin 1. A speaker pin is
+    // not used because Windows calls every such endpoint "Speakers". A
+    // microphone pin is not used because Windows 11 attaches its own voice
+    // processing (the "Voice Clarity" effect pack: noise suppression that a
+    // program cannot switch off) to every microphone endpoint whose driver
+    // brings no effects, in default mode, whatever modes the pin declares.
+    // A line connector gets none, and a default-mode recorder then receives
+    // the engine's samples as a raw-mode one does (chapter 70 §1.6, WIN-32).
     WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
     attributes.ParentObject = circuit;
     ACX_PIN_CONFIG_INIT(&pinConfig);
     pinConfig.Type = AcxPinTypeSink;
     pinConfig.Communication = render ? AcxPinCommunicationSink : AcxPinCommunicationNone;
-    pinConfig.Category = render ? &KSCATEGORY_AUDIO : &KSNODETYPE_MICROPHONE;
+    pinConfig.Category = render ? &KSCATEGORY_AUDIO : &KSNODETYPE_LINE_CONNECTOR;
     if (render) {
         pinConfig.MaxStreams = 1;
     }

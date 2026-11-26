@@ -8,7 +8,8 @@ use cachyq_vadctl::checks::{self, Report};
 use cachyq_vad_contract::{self as contract, EndpointKind};
 use cachyq_vadctl::audio;
 use cachyq_vadctl::control::{create_in, qpc, qpc_frequency, Control};
-use cachyq_vadctl::engine::{self, Stall};
+use cachyq_vadctl::engine::{self, Feed, Stall};
+use cachyq_vadctl::latency::{decibels, impulses};
 use std::time::Duration;
 
 fn guard() {
@@ -135,5 +136,64 @@ fn win_03_an_exclusive_mode_open_is_refused_and_nothing_breaks() {
     let played = audio::play(&device, Duration::from_millis(1500), 0.5).unwrap();
     assert_eq!(played.ended_with, None, "{played:?}");
     assert!(played.frames > 48_000, "{played:?}");
+    control.remove_all().unwrap();
+}
+
+/// WIN-32, the driver's side: Windows processes nothing on a capture
+/// endpoint. A default-mode recorder gets what a raw-mode one gets: the
+/// engine's samples, at their level and in their place (chapter 70 §1.6,
+/// owner decision 2026-11-26). Two endpoints, as B1 and B2.
+#[test]
+#[ignore = "needs the installed driver"]
+fn win_32_a_default_mode_recorder_gets_the_engines_samples_unchanged() {
+    guard();
+    let control = opened();
+    for (key, label) in [("cachyq.test.plain1", "Test Plain 1"), ("cachyq.test.plain2", "Test Plain 2")] {
+        let name = format!("CachyQ ({label})");
+        let bus = checks::create_when_free(&control, &create_in(EndpointKind::Capture, key, label), Duration::from_secs(5)).unwrap();
+        let block = control.map(bus).unwrap().address as usize;
+        active_id(&name);
+        let device = || audio::find_active(&name).unwrap().unwrap().1;
+
+        let on: Vec<_> = audio::effects(&device()).unwrap().into_iter().filter(|(_, on, _)| *on).collect();
+        assert!(on.is_empty(), "{name}: Windows lists effects that are on: {on:?}");
+
+        // Each recorder runs for 2.5 s and is judged after its first 500 ms.
+        let record = |feed: Feed| {
+            let fed = std::thread::spawn(move || unsafe { engine::run_feeding(block, EndpointKind::Capture, 7000, None, feed) });
+            std::thread::sleep(Duration::from_millis(500));
+            let default = audio::record_samples(&device(), Duration::from_millis(2500), false).unwrap();
+            let raw = audio::record_samples(&device(), Duration::from_millis(2500), true).unwrap();
+            fed.join().unwrap();
+            assert!(default.len() > 96_000 && raw.len() > 96_000, "{name}: short recordings, {} and {} frames", default.len(), raw.len());
+            (default[24_000..].to_vec(), raw[24_000..].to_vec())
+        };
+        let peak = |samples: &[f32]| samples.iter().fold(0.0f32, |p, s| p.max(s.abs()));
+
+        let (default, raw) = record(Feed::Tone);
+        assert!(decibels(peak(&raw), 0.5).abs() <= 0.1, "{name}: the raw recorder's tone peaks at {}", peak(&raw));
+        assert!(decibels(peak(&default), peak(&raw)).abs() <= 0.1, "{name}: tone at {} in default mode, {} raw", peak(&default), peak(&raw));
+
+        // An impulse every quarter of a second, at the same stream frames
+        // for both recorders: its place in a recording, within that quarter,
+        // is the delay on the way.
+        const EVERY: usize = 12_000;
+        let (default, raw) = record(Feed::Impulses { every: EVERY as u64 });
+        let (default, raw) = (impulses(&default, 0.005), impulses(&raw, 0.005));
+        assert!(default.len() >= 6 && raw.len() >= 6, "{name}: {} impulses in default mode, {} raw", default.len(), raw.len());
+        for (frame, height) in default.iter().chain(&raw) {
+            assert!(decibels(*height, 0.5).abs() <= 0.1, "{name}: an impulse of {height} at frame {frame}");
+        }
+        let place = |found: &[(usize, f32)]| {
+            let first = found[0].0 % EVERY;
+            assert!(found.iter().all(|(frame, _)| frame % EVERY == first), "{name}: the impulses are not {EVERY} frames apart: {found:?}");
+            first as i64
+        };
+        // 24 000 frames were cut from both, a multiple of the spacing.
+        let later = (place(&default) - place(&raw)).rem_euclid(EVERY as i64);
+        let later = later.min(EVERY as i64 - later);
+        assert!(later <= 48, "{name}: default mode is {later} frames from raw mode");
+        control.remove(bus).unwrap();
+    }
     control.remove_all().unwrap();
 }

@@ -146,12 +146,18 @@ fn raw_asked(render: bool) -> bool {
 }
 
 fn open(device: &IMMDevice) -> Result<Opened> {
+    open_as(device, None)
+}
+
+/// Opens a shared stream; `raw` chooses raw or default mode whatever the
+/// environment says.
+fn open_as(device: &IMMDevice, raw: Option<bool>) -> Result<Opened> {
     unsafe {
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let render = windows::core::Interface::cast::<windows::Win32::Media::Audio::IMMEndpoint>(device)
             .and_then(|e| e.GetDataFlow())
             .map_or(true, |flow| flow == eRender);
-        if raw_asked(render) {
+        if raw.unwrap_or_else(|| raw_asked(render)) {
             use windows::Win32::Media::Audio::{AudioCategory_Other, AudioClientProperties, IAudioClient2, AUDCLNT_STREAMOPTIONS_RAW};
             let client2: IAudioClient2 = windows::core::Interface::cast(&client)?;
             let properties = AudioClientProperties {
@@ -293,6 +299,46 @@ pub fn record_after(device: &IMMDevice, run: Duration, skip: Duration) -> Result
         let _ = CloseHandle(opened.event);
     }
     Ok(report)
+}
+
+/// Records for `run` in shared mode, raw or default as told, and returns
+/// channel 0 of everything that arrived, in order.
+pub fn record_samples(device: &IMMDevice, run: Duration, raw: bool) -> Result<Vec<f32>> {
+    let opened = open_as(device, Some(raw))?;
+    let mut all = Vec::with_capacity(run.as_millis() as usize * opened.rate as usize / 1000 + opened.rate as usize);
+    unsafe {
+        let capture: IAudioCaptureClient = opened.client.GetService()?;
+        opened.client.Start()?;
+        let start = Instant::now();
+        let mut failed = None;
+        'stream: while start.elapsed() < run {
+            if WaitForSingleObject(opened.event, 500) != WAIT_OBJECT_0 {
+                continue;
+            }
+            loop {
+                let (mut data, mut frames, mut flags) = (std::ptr::null_mut::<u8>(), 0u32, 0u32);
+                if let Err(e) = capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None) {
+                    failed = Some(e);
+                    break 'stream;
+                }
+                if frames == 0 {
+                    break;
+                }
+                let samples = std::slice::from_raw_parts(data as *const f32, frames as usize * opened.channels as usize);
+                all.extend(samples.chunks(opened.channels as usize).map(|frame| frame[0]));
+                if let Err(e) = capture.ReleaseBuffer(frames) {
+                    failed = Some(e);
+                    break 'stream;
+                }
+            }
+        }
+        let _ = opened.client.Stop();
+        let _ = CloseHandle(opened.event);
+        if let Some(e) = failed {
+            return Err(e);
+        }
+    }
+    Ok(all)
 }
 
 /// The endpoint's own volume (0 to 1) and mute switch, as Windows' Sound

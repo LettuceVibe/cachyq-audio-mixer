@@ -136,6 +136,35 @@ pub fn first_loud(samples: &[f32], channels: usize) -> Option<usize> {
     samples.chunks(channels.max(1)).position(|frame| frame.iter().any(|s| s.abs() > THRESHOLD))
 }
 
+
+/// How far level `a` is from level `b`, in decibels.
+pub fn decibels(a: f32, b: f32) -> f64 {
+    20.0 * (a.abs() as f64 / b.abs() as f64).log10()
+}
+
+/// The impulses in one channel: (frame, height) of the loudest sample of
+/// each loud stretch. Loud frames less than a millisecond after an impulse
+/// belong to it (a filter's ringing), as in `Matcher`.
+pub fn impulses(samples: &[f32], threshold: f32) -> Vec<(usize, f32)> {
+    let mut found: Vec<(usize, f32)> = Vec::new();
+    let mut last_loud = None::<usize>;
+    for (frame, sample) in samples.iter().enumerate() {
+        if sample.abs() <= threshold {
+            continue;
+        }
+        match (last_loud, found.last_mut()) {
+            (Some(at), Some(top)) if frame - at < 48 => {
+                if sample.abs() > top.1.abs() {
+                    *top = (frame, *sample);
+                }
+            }
+            _ => found.push((frame, *sample)),
+        }
+        last_loud = Some(frame);
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,5 +253,26 @@ mod tests {
         assert_eq!(first_loud(&[0.0, 0.0, 0.0, 0.05, 0.0, -0.3], 2), Some(2));
         assert_eq!(first_loud(&[0.0, 0.09, 0.1, 0.0], 2), None, "at the threshold is not above it");
         assert_eq!(first_loud(&[], 2), None);
+    }
+
+    #[test]
+    fn a_level_is_compared_in_decibels() {
+        assert!(decibels(0.5, 0.5).abs() < 1e-9);
+        assert!((decibels(0.25, 0.5) + 6.0206).abs() < 1e-3);
+        // What Windows' noise suppression left of a tone at 0.5.
+        assert!(decibels(0.013, 0.5) < -30.0);
+        assert!(decibels(0.5057, 0.5) < 0.1 && decibels(0.4943, 0.5) > -0.1);
+    }
+
+    #[test]
+    fn each_loud_stretch_is_one_impulse_at_its_loudest_sample() {
+        let mut samples = vec![0.0f32; 30_000];
+        samples[100] = 0.5;
+        samples[12_100] = 0.2;
+        samples[12_101] = -0.5;
+        samples[12_130] = 0.01;
+        samples[24_100] = 0.0005;
+        assert_eq!(impulses(&samples, 0.005), vec![(100, 0.5), (12_101, -0.5)]);
+        assert_eq!(impulses(&[0.0; 64], 0.005), vec![]);
     }
 }

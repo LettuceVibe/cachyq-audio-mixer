@@ -24,7 +24,9 @@ The test tool is `crates/cachyq-vadctl`.
   installed through the INF as class MEDIA) with one circuit. Windows lists
   it as "CachyQ (label)": the bridge pin's name is `CachyQ`, answered by the
   driver, and the label is the child's friendly name, which Windows reads at
-  every creation. Render endpoints are line-out, capture ones microphones.
+  every creation. Render endpoints are line-out and capture ones line-in:
+  both pins are line connectors. A microphone pin would get Windows' own
+  noise suppression in default mode (see "No Windows processing" below).
 - **Its memory** is one section of six pages: a control page and a cyclic
   buffer of 2 560 frames. The driver maps and locks it; the owner gets a view
   of it, which the system removes when the owner's process ends. Its slot in
@@ -214,6 +216,32 @@ driver from `main`, where the first-tick check must fail.
 
 Snapshot `w7-before-epoch-fix` (shut off, before the install) was left in
 place: it is the only snapshot that holds the tools W6 put on the disk.
+
+**No Windows processing on the capture endpoints (owner decision
+2026-11-26, WIN-32's driver side).** Windows 11 attaches its "Voice Clarity"
+effect pack to a microphone endpoint whose driver brings no effects: noise
+suppression that a program cannot switch off, in default mode. A 1 kHz tone
+at 0.5 from the stand-in engine was recorded at 0.002 in default mode and at
+0.5 in raw mode. Microsoft documents no way for a driver to refuse it.
+Declaring raw mode alone changed nothing. With the capture pin a line
+connector, Windows lists no effect and both recordings are at 0.5, so that is
+what the driver does. The capture circuit is also named `LineIn`, not
+`Capture`: a key that once had a microphone endpoint got no endpoint on its
+first creation as a line connector under the old name. On a machine that ran
+an earlier build each capture endpoint therefore has a new id once.
+
+Run in the test VM on 2026-11-26 (Windows 11 build 26300, a user logged on,
+Driver Verifier off):
+
+| What ran | Result |
+|---|---|
+| `effects` on CachyQ (Stream Mic) and CachyQ (Aux) | none listed |
+| `rec-after … 4000 1500`, default mode and `CACHYQ_VADCTL_RAW=capture`, both endpoints | peak 0.5000 and largest step 0.0653 in both modes |
+| `check`, `check-limit`, `check-hello-race` | 63 of 63 |
+| The guarded tests, with `win_32_a_default_mode_recorder_gets_the_engines_samples_unchanged` | 6 of 6; the new one fails on the microphone build |
+
+Not shown: the same on a released Windows 11 build and on the real PC, and
+WIN-32 with the real engine.
 
 **Open after the review (as first written):** exclusive mode. A program that tries it on a
 CachyQ endpoint fails, and knocks the other programs' streams on that
