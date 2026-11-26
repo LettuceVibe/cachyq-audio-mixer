@@ -123,6 +123,19 @@ struct Stats {
     late: AtomicU64,
     /// Blocks never run because the thread was too late for them.
     skipped: AtomicU64,
+    /// Wake-ups more than half a period late (the late ones among them).
+    half_late: AtomicU64,
+    /// The latest any wake-up came after its due time, in counter ticks.
+    latest_wake: AtomicI64,
+    /// At the last late wake-up, in counter ticks: how long after the time
+    /// it asked for the thread was woken, and how far past the due time the
+    /// work before it had run already when the wait began.
+    late_slept: AtomicI64,
+    late_behind: AtomicI64,
+    /// Wake-ups whose work took longer than a period, and the longest any
+    /// wake-up's work took, in counter ticks.
+    long_work: AtomicU64,
+    longest_work: AtomicI64,
     /// 1 while a block is being run. The control thread waits for 0 after
     /// it has revoked an endpoint, so it knows the memory is let go of.
     in_block: AtomicU32,
@@ -154,6 +167,29 @@ impl Probe {
 
     pub fn skipped_blocks(&self) -> u64 {
         self.0.skipped.load(Ordering::Acquire)
+    }
+
+    /// Wake-ups more than half a period late, the late ones included.
+    pub fn half_late_wakes(&self) -> u64 {
+        self.0.half_late.load(Ordering::Acquire)
+    }
+
+    /// The latest any wake-up came after its due time, in counter ticks.
+    pub fn latest_wake(&self) -> i64 {
+        self.0.latest_wake.load(Ordering::Acquire)
+    }
+
+    /// At the last late wake-up, in counter ticks: how long after the time
+    /// it asked for the thread was woken, and how far past the due time the
+    /// work before it had run when the wait began.
+    pub fn last_late_wake(&self) -> (i64, i64) {
+        (self.0.late_slept.load(Ordering::Acquire), self.0.late_behind.load(Ordering::Acquire))
+    }
+
+    /// Wake-ups whose work took longer than a period, and the longest any
+    /// wake-up's work took, in counter ticks.
+    pub fn long_work(&self) -> (u64, i64) {
+        (self.0.long_work.load(Ordering::Acquire), self.0.longest_work.load(Ordering::Acquire))
     }
 
     /// **Test only** (chapter 90 WIN-07): at its next wake-up the audio
@@ -763,8 +799,12 @@ impl AudioThread {
         if now > self.due(self.next) {
             self.next = self.period_at(now) + 1;
         }
+        let period = self.due(1) - self.due(0);
         loop {
-            self.clock.wait_until(self.due(self.next), &stats.stop);
+            let due = self.due(self.next);
+            // The wait begins late when the work before it ran long.
+            let asked = self.clock.now().max(due);
+            self.clock.wait_until(due, &stats.stop);
             let stall = stats.stall.swap(0, Ordering::AcqRel);
             if stall > 0 {
                 let until = self.clock.now().saturating_add(stall);
@@ -773,18 +813,33 @@ impl AudioThread {
             if stats.stop.load(Ordering::Acquire) {
                 break;
             }
-            let current = self.period_at(self.clock.now());
-            if current > self.next {
+            // What is measured here tells a wake-up that came late from
+            // work that ran long, which the counts alone do not.
+            let woke = self.clock.now();
+            stats.latest_wake.fetch_max(woke - due, Ordering::Relaxed);
+            if woke - due > period / 2 {
+                stats.half_late.fetch_add(1, Ordering::Relaxed);
+            }
+            let current = self.period_at(woke);
+            let done = if current > self.next {
                 // More than a period late. Two blocks back to back, the
                 // newest ones; the rest are never run.
-                stats.late.fetch_add(1, Ordering::Relaxed);
+                stats.late_slept.store(woke - asked, Ordering::Relaxed);
+                stats.late_behind.store(asked - due, Ordering::Relaxed);
+                stats.late.fetch_add(1, Ordering::Release);
                 stats.skipped.fetch_add(current - 1 - self.next, Ordering::Relaxed);
                 self.block(current - 1, 1);
-                self.block(current, 0);
+                let done = self.block(current, 0);
                 self.next = current + 1;
+                done
             } else {
-                self.block(self.next, 0);
+                let done = self.block(self.next, 0);
                 self.next += 1;
+                done
+            };
+            stats.longest_work.fetch_max(done - woke, Ordering::Relaxed);
+            if done - woke > period {
+                stats.long_work.fetch_add(1, Ordering::Relaxed);
             }
         }
         // No stage runs again. Changes still waiting in the ring carry
@@ -822,8 +877,9 @@ impl AudioThread {
         }
     }
 
-    /// Runs block `n`, `late` periods after its own.
-    fn block(&mut self, n: u64, late: u64) {
+    /// Runs block `n`, `late` periods after its own. Answers the counter as
+    /// the block ended.
+    fn block(&mut self, n: u64, late: u64) -> i64 {
         self.stats.in_block.store(1, Ordering::SeqCst);
         self.take_changes();
         let now = self.clock.now();
@@ -898,6 +954,7 @@ impl AudioThread {
         }
         self.stats.blocks.fetch_add(1, Ordering::Release);
         self.stats.in_block.store(0, Ordering::SeqCst);
+        done
     }
 }
 
@@ -1071,6 +1128,7 @@ pub struct Engine {
     /// Meter records gathered per channel since the last drain.
     measured: BTreeMap<u32, MeterRecord>,
     late: Watched,
+    long_work: Watched,
     /// How far ahead of the position capture endpoints are written, in
     /// frames: the contract's period, unless a test build was told otherwise.
     capture_lead: u64,
@@ -1110,6 +1168,7 @@ impl Engine {
             next_cell: 0,
             measured: BTreeMap::new(),
             late: Watched::default(),
+            long_work: Watched::default(),
             capture_lead,
         }
     }
@@ -1255,6 +1314,19 @@ impl Engine {
                 Ok(plan) => drop(plan),
                 Err(_) => log::error!("the audio thread ended with a panic"),
             }
+            // What a soak is judged by, and what tells a machine that
+            // keeps time from one that does not.
+            let (long, longest) = (self.stats.long_work.load(Ordering::Relaxed), self.stats.longest_work.load(Ordering::Relaxed));
+            log::info!(
+                "the audio thread ran {} block(s): its latest wake-up came {:.2} ms after its time, {} came more than half a period late and {} more than a period ({} block(s) skipped); its longest work took {:.2} ms, {} time(s) longer than a period",
+                self.stats.blocks.load(Ordering::Relaxed),
+                self.ms(self.stats.latest_wake.load(Ordering::Relaxed)),
+                self.stats.half_late.load(Ordering::Relaxed),
+                self.stats.late.load(Ordering::Relaxed),
+                self.stats.skipped.load(Ordering::Relaxed),
+                self.ms(longest),
+                long
+            );
         }
         for live in self.endpoints.values() {
             live.port.revoked.store(true, Ordering::SeqCst);
@@ -1423,11 +1495,26 @@ impl Engine {
 
     // ---- logging what was counted ------------------------------------------------------
 
+    /// Counter ticks in milliseconds.
+    fn ms(&self, ticks: i64) -> f64 {
+        ticks as f64 * 1000.0 / self.clock.frequency().max(1) as f64
+    }
+
     fn report(&mut self) {
-        if let Some(by) = self.late.grown(self.stats.late.load(Ordering::Relaxed)) {
+        if let Some(by) = self.late.grown(self.stats.late.load(Ordering::Acquire)) {
+            // Which of the two it was: the system woke the thread late, or
+            // the thread's own work before had run past the block's time.
             log::warn!(
-                "the audio thread woke more than a period late {by} time(s); {} block(s) skipped so far",
-                self.stats.skipped.load(Ordering::Relaxed)
+                "the audio thread woke more than a period late {by} time(s); {} block(s) skipped so far (the last time it was woken {:.1} ms after the time it asked for, and its work before had run {:.1} ms past that block's time)",
+                self.stats.skipped.load(Ordering::Relaxed),
+                self.ms(self.stats.late_slept.load(Ordering::Relaxed)),
+                self.ms(self.stats.late_behind.load(Ordering::Relaxed))
+            );
+        }
+        if let Some(by) = self.long_work.grown(self.stats.long_work.load(Ordering::Relaxed)) {
+            log::warn!(
+                "the audio thread's work took longer than a period {by} time(s); the longest so far took {:.1} ms",
+                self.ms(self.stats.longest_work.load(Ordering::Relaxed))
             );
         }
         for (key, live) in &mut self.endpoints {

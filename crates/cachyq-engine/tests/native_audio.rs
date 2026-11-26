@@ -15,7 +15,7 @@
 mod fixtures;
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
@@ -494,6 +494,121 @@ fn a_block_more_than_a_period_late_does_no_endpoint_work() {
     }
     assert_eq!(rig.sys.counters(B1).unwrap().missed_periods, 1);
     assert_eq!(rig.sys.counters(B1).unwrap().free_runs, 0);
+}
+
+/// A stage that makes the fake counter stand for work that takes time: at
+/// its next block it moves the counter on by what `takes` holds.
+struct Slow {
+    sys: FakeSystem,
+    takes: Arc<AtomicI64>,
+}
+
+impl Stage for Slow {
+    fn process(&mut self, _left: &mut [f32], _right: &mut [f32]) {
+        let ticks = self.takes.swap(0, Ordering::AcqRel);
+        if ticks > 0 {
+            self.sys.advance_clock(ticks);
+        }
+    }
+}
+
+#[test]
+fn a_late_wake_up_is_told_apart_from_work_that_ran_long() {
+    // What WIN-10's "no late block" is judged by has two causes that look
+    // the same in the counts: the system woke the thread late, or the
+    // thread's own work ran past the next block's time.
+    let mut rig = Rig::new();
+    rig.mixer(&[virtual_strip(1, "System")], &[]);
+    let takes = Arc::new(AtomicI64::new(0));
+    assert!(rig.engine.set_stage(Target::Strip(1), StageSlot::Gate, Some(Box::new(Slow { sys: rig.sys.clone(), takes: takes.clone() }))));
+    rig.sys.run_periods(5);
+    assert_eq!(rig.probe.blocks(), 5);
+    assert_eq!((rig.probe.latest_wake(), rig.probe.half_late_wakes()), (0, 0));
+    assert_eq!(rig.probe.long_work(), (0, 0));
+
+    // Block 5 takes two and a half periods. The thread then finds itself a
+    // period and a half past block 6's time without having slept at all.
+    takes.store(5 * FAKE_PERIOD / 2, Ordering::Release);
+    rig.sys.run_periods(1);
+    assert_eq!(rig.probe.long_work(), (1, 5 * FAKE_PERIOD / 2), "one piece of work longer than a period");
+    assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (1, 0));
+    assert_eq!(rig.probe.last_late_wake(), (0, 3 * FAKE_PERIOD / 2), "not woken late: the work before ran long");
+    assert_eq!((rig.probe.latest_wake(), rig.probe.half_late_wakes()), (3 * FAKE_PERIOD / 2, 1));
+    assert_eq!(rig.probe.blocks(), 8, "blocks 6 and 7 back to back");
+
+    // Woken a period and a half late with nothing run long: the other cause.
+    rig.probe.stall(3 * FAKE_PERIOD / 2);
+    rig.sys.run_until(rig.sys.boundary_qpc(10));
+    assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (2, 0));
+    assert_eq!(rig.probe.last_late_wake(), (3 * FAKE_PERIOD / 2, 0), "woken late, nothing ran long");
+    assert_eq!(rig.probe.long_work(), (1, 5 * FAKE_PERIOD / 2));
+    assert_eq!(rig.probe.half_late_wakes(), 2);
+
+    // A wake-up six tenths of a period late is no late block, but counted.
+    rig.probe.stall(6 * FAKE_PERIOD / 10);
+    rig.sys.run_until(rig.sys.boundary_qpc(12));
+    assert_eq!(rig.probe.late_blocks(), 2);
+    assert_eq!(rig.probe.half_late_wakes(), 3);
+    assert_eq!(rig.probe.latest_wake(), 3 * FAKE_PERIOD / 2);
+}
+
+#[test]
+fn a_strip_added_renamed_and_removed_costs_a_playing_strip_nothing() {
+    // WIN-10's cycle, as the control thread sends it: the new endpoint and
+    // then the mixer with the strip; the rename as a removal and a new
+    // endpoint of the same key; the removal as endpoint first, mixer after.
+    // Through all of it strip 1's tone reaches B1's recorder whole, and no
+    // endpoint is missed a period.
+    const ADDED: &str = "cachyq.strip.7";
+    let mut rig = Rig::new();
+    let (strips, buses) = rig.reference_chain();
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    assert!(rig.sys.record(B1));
+    rig.sys.run_periods(20);
+    let before = rig.sys.recorded(B1).len();
+
+    for cycle in 0..25u64 {
+        // The changes arrive at any moment between two blocks.
+        let part = |rig: &Rig, n: u64| rig.sys.run_until(rig.last_boundary_qpc() + ((cycle * 37 + n * 101) % 240) as i64 * FAKE_PERIOD / 240);
+        part(&rig, 0);
+        rig.endpoint(EndpointKind::Render, ADDED);
+        let mut with = strips.clone();
+        with.push(routed(virtual_strip(7, "Virtual 6"), &[BusId::b(1)]));
+        rig.mixer(&with, &buses);
+        let (stage, _) = scale(1.0);
+        assert!(rig.engine.set_stage(Target::Strip(7), StageSlot::Gate, stage));
+        // Windows opens a stream on an endpoint that appears.
+        assert!(rig.sys.start_stream(ADDED));
+        rig.sys.run_periods(1 + cycle % 4);
+
+        part(&rig, 1);
+        rig.remove_endpoint(ADDED);
+        rig.endpoint(EndpointKind::Render, ADDED);
+        with[1].label = format!("Soak {cycle}");
+        rig.mixer(&with, &buses);
+        rig.sys.run_periods(1 + cycle % 3);
+
+        part(&rig, 2);
+        rig.remove_endpoint(ADDED);
+        rig.mixer(&strips, &buses);
+        rig.sys.run_periods(1 + cycle % 5);
+        rig.engine.housekeeping();
+    }
+    rig.sys.run_periods(10);
+
+    assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (0, 0));
+    assert_eq!(rig.probe.long_work().0, 0);
+    for key in [STRIP1, B1] {
+        let counters = rig.sys.counters(key).unwrap();
+        assert_eq!((counters.missed_periods, counters.free_runs), (0, 0), "{key}");
+    }
+    let tape = left(&rig.sys.recorded(B1)[before..]);
+    assert!(tape.len() >= 100 * 480, "{} frames recorded", tape.len());
+    assert!(longest_silence(&tape) < 48, "a run of {} zero frames", longest_silence(&tape));
+    // A 1 kHz sine at 0.5 never steps more than 0.066 (WIN-10's limit is 0.1).
+    assert!(largest_step(&tape) < 0.066, "a step of {}", largest_step(&tape));
+    assert_close(peak_db(&tape), -6.021, 0.02, "the tone's peak through 25 cycles");
+    assert_close(rms_db(&tape), -9.031, 0.02, "the tone's RMS through 25 cycles");
 }
 
 // ---------------------------------------------------------------------------
