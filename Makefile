@@ -1,7 +1,7 @@
 # Developer entry points. Everything runs in order, never in parallel: the
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
-.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap lsp-clap-windows driver installer test-ui test-audio test-guard test-windows \
+.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap lsp-clap-windows driver installer handover-windows test-ui test-audio test-guard test-windows \
         release notices check-licences notices-windows check-licences-windows check-imports-windows flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
@@ -80,6 +80,17 @@ installer: driver lsp-clap-windows
 	@test -f dist/index.html || { echo "dist/ is missing: run pnpm build first"; exit 2; }
 	cargo build --release -p cachyq-policy-helper -p cachyq-drvsetup
 	cargo tauri build --bundles nsis --config src-tauri/tauri.installer.conf.json
+
+# What the owner takes to the real PC (docs/windows-manual-checklist.md, 1.3):
+# the installer, the test certificate and a release cachyq-vadctl.exe, with a
+# README, in build/windows/handover/, plus a debug app in cachyq-debug/ for the
+# test-only switches (they exist in debug builds only). Windows only, like
+# make installer.
+handover-windows: installer
+	@test "$$OS" = Windows_NT || { echo "make handover-windows runs on Windows (the test VM) only"; exit 2; }
+	cargo build --release -p cachyq-vadctl
+	cargo build -p cachyq-audio-mixer --features tauri/custom-protocol
+	packaging/windows/handover.sh build/windows/handover
 
 test-ui: node_modules
 	pnpm test

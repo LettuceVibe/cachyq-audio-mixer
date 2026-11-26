@@ -7,6 +7,7 @@ VM; the checks marked "any machine" also run on Linux.
 |---|---|
 | `build-lsp-clap.sh` | builds LSP's CLAP bundle from its public source (MSYS2 MinGW-W64 shell, PHP on PATH); `make lsp-clap-windows` |
 | `verify-clap-bundle.sh`, `test-lsp-clap.sh` | the bundle check (exports `clap_entry`, imports only Windows DLLs) and its tests, any machine; `make test-lsp-clap` |
+| `handover.sh` | collects the installer, `cachyq-test.cer`, a release `cachyq-vadctl.exe`, a debug app (`cachyq-debug\`), the checklist and a README into `build/windows/handover/` for the real PC; `make handover-windows` (runs `make installer` first) |
 | `installer-hooks.nsh` | what Tauri's NSIS installer does beyond its template (below) |
 | `LSP-PLUGINS-SOURCE-OFFER.txt.in` | the written source offer, filled in by the build script |
 | `../../src-tauri/tauri.installer.conf.json` | the bundle settings: product name, files of the install folder, hooks. Passed to `cargo tauri build` by `make installer` only: Tauri's build script checks every listed file whenever the app compiles, so it must not apply to plain builds. |
