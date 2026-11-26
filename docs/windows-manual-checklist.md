@@ -203,9 +203,11 @@ compressor and EQ off, strip volume 0 dB, B1's limiter off and B1 at 0 dB.
 | A4. In Sound settings (Settings → System → Sound), look at the output and input lists. | No `CachyQ (…)` device. | Screenshot. |
 | B1. Steps 5 to 8 of section 1.6, then start CachyQ. | It works as WIN-03 says (the row below): the starter layout's five endpoints appear. "Test Mode" shows, and memory integrity is on. | The screenshots of 1.6 step 7 and 8, and WIN-03's evidence. |
 
-**Spec question filed:** WIN-22 says "installed with Secure Boot on", but
-§5.3 says test signing needs Secure Boot off. This list does part A with
-Secure Boot on and part B with it off.
+Spec 90 WIN-22 (as of spec 0a8aebc): the steps without test signing run with
+Secure Boot and memory integrity on, and the driver must not load (Code 52).
+The step with test signing needs Secure Boot off (§5.3), with memory
+integrity still on. The release-signed half, once it comes, runs with Secure
+Boot **on**.
 
 ### WIN-03 · Endpoints appear and go, memory integrity on
 
@@ -258,6 +260,22 @@ This uses the **debug build** (`C:\cachyq-debug\`) and the reference chain.
 | 1. Quit the installed app. In a Command Prompt, run `set CACHYQ_TEST_DRIVER=1` and `set CACHYQ_TEST_STALL_AFTER_MS=30000`, then start `C:\cachyq-debug\cachyq-audio-mixer.exe`. Set up the reference chain if needed. | The log shows `CACHYQ_TEST_STALL_AFTER_MS: the audio thread will stand still for 200 ms, 30000 ms after the engine starts running (a test switch)`. | The log. |
 | 2. Before 30 s are up: in console 1 run `cachyq-vadctl play "CachyQ (System)" 40000`, and in console 2 run `cachyq-vadctl rec "CachyQ (Stream Mic)" 35000`. | The player runs to the end with no `ended_with`, so it saw no error. The recorder's `longest_silence` is at most **10 560 frames** at 48 kHz (200 ms + 2 periods), and it is more than 0, so the gap was really there. After the stall the tone comes back. | Both outputs. |
 | 3. Read the log around the 30 s mark. | One `endpoint cachyq.strip.2: the driver started free-running 1 time(s)` (the System strip). There may also be a line that the audio thread woke more than a period late. Nothing else breaks. | The log, as `WIN-07\stall.log`. |
+
+### WIN-28 · The driver's root device disabled and enabled (extra: not in GATE-W4, worth running here)
+
+This uses the installed app with the starter layout. Run it **twice**: once
+within a few minutes of starting the app, and once with the app started
+**more than an hour** before the disable.
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| 1. Before the disable: copy the open profile's file from `%APPDATA%\cachyq-audio-mixer\profiles\` to `WIN-28\before\`, and note its modification time (`dir` shows it). Run `cachyq-vadctl list > WIN-28\ids-before.txt`. Start `cachyq-vadctl play "CachyQ (System)" 120000` in a second console, then stop it again with Ctrl-C, so that **no stream runs on the driver** when you disable it (spec 90 WIN-28). Close any other program that plays into a CachyQ device. | | The copied file, `ids-before.txt`, the `dir` output. |
+| 2. In Device Manager, right-click the CachyQ root device → **Disable device** → Yes. | Every virtual strip and B bus goes **offline** in the app. A player started on `CachyQ (System)` now is told its device is gone. No crash. The device's status says it is disabled, **not** problem 31 or "not working properly". The log shows `the driver's root device went: its control handle is closed until the device starts again` (spec 70 §2.1). | Screenshot of the app and of Device Manager; the log. |
+| 3. Right-click it → **Enable device**. Start a stopwatch. | The log shows `the driver's root device started again: opening its control device anew`. Within **3 s**, every virtual strip and B bus is **online** again. `cachyq-vadctl list > WIN-28\ids-after.txt` shows the same endpoint ids as `ids-before.txt`. `cachyq-vadctl play "CachyQ (System)" 5000` plays. | `ids-after.txt`, the player's output, the log (`WIN-28\run1.log`, `run2.log`). |
+| 4. Compare the profile file with the copy from step 1: in PowerShell, run `Get-FileHash` on each and `(Get-Item <file>).LastWriteTime` on the live one. | The **contents and the modification time are unchanged**: nothing was saved because of the disable or the enable. | The two hashes and the time. |
+
+If step 3 fails only in the run started an hour earlier, note that: the old
+epoch at Hello was the case that failed before (spec 70 §1.5).
 
 ### WIN-09 · Levels and latency (both parts)
 
@@ -384,27 +402,28 @@ there) to `C:\cachyq-evidence\crash\`.
 ## Part 4. The tier-X checks again on Windows (spec 90 §9.1)
 
 Spec 90 §9.1 repeats on Windows the §8 checks that don't name a Linux tool or
-desktop, with Sound settings in place of `pw-dump`. This is the reading used
-here; it is also filed as a spec question.
+desktop, with Sound settings in place of `pw-dump`. Since spec 0a8aebc, §9.1
+lists these rows by name, says which don't apply, and gives X-04's Windows
+form. The table follows it.
 
 | X row | On Windows | What to look for | Evidence |
 |---|---|---|---|
 | X-01 | Done by WIN-05 (Quit, Ctrl-C, sign out). | As WIN-05 says. | WIN-05's. |
 | X-02 | Done by WIN-19 step 5. Also check that Sound settings lists **one** set of CachyQ devices. | No duplicates. | Screenshot. |
 | X-03 | Done by WIN-16 step 1. | | |
-| X-04 | Play music in a browser into Music. Switch to a profile that keeps Music, then to one that doesn't, then back. | **Windows form:** in the first switch the browser never pauses or jumps. In the second, without per-app routing, it ends on the default device (the System strip if the takeover is on) and **one** notice about routing shows. Coming back does **not** send it back to Music; that is the known limit of the first release (spec 70 §2.6). | The log, a screen recording. |
+| X-04 | Turn takeover on. Play music in a browser into Music. Make two more profiles: one that keeps Music, one without it. Switch to the one that keeps Music, then to the one without it, then back to the first. Then send the browser back to `CachyQ (Music)` yourself, in Windows' Volume mixer (Settings → System → Sound → Volume mixer → the browser → output device). | **Windows form (spec 90 §9.1):** (1) The first switch keeps the strip, and the browser neither pauses nor moves. (2) In the second, the browser stops briefly (**≤ 1.5 s**), then plays on the default device, the System strip. The routing notice shows **once**, if it hasn't already shown in this launch. Open the second profile's file in `%APPDATA%\cachyq-audio-mixer\profiles\` in Notepad: its `held_routes` line holds the browser's key, and its app-route entry for the browser is unchanged. (3) Switching back brings Music back, but the browser does **not** return by itself. (4) Once you send it back in the Volume mixer, the hold is released: after a save, the key is no longer in `held_routes`. No crash, and no audio lost beyond the stop. | The log, a screen recording, and the profile file copied after steps 2 and 4. |
 | X-05 | Rename a virtual strip a browser is playing into. | The browser's or Windows' device list shows `CachyQ (<new name>)`, and the browser keeps playing. | Screenshot. |
-| X-06, X-08 | **Do not apply.** Assign-app moves nothing in the first Windows release, and there is no patchbay. | | |
+| X-06, X-08 | **Do not apply** (spec 90 §9.1). There's no per-app routing in the first release (the held-routes rows cover what Windows does instead), and there's no patchbay. | | |
 | X-07 | Done by WIN-16 step 3. | | |
 | X-09 | Turn takeover on in the app. Open Sound settings, then turn takeover off. | While it's on, `CachyQ (System)` is the default output; in the Sound control panel it is the default for both *Default Device* and *Default Communication Device*. Afterwards the previous speakers and headset defaults are back, each for its own role. The log has no `takeover unavailable` line. | Screenshots before, during and after, and the log. |
 | X-10 | Leave the app in the tray for 10 minutes with audio playing. Reopen it. | In Task Manager, the app's CPU use while it's hidden is near zero. The meters show live levels at once, with no stale peak and no blank canvas. | Task Manager screenshot. |
 | X-11 | Listen: a gate on a speaking voice, a compressor at 4:1 and −18 dB, a +6 dB presence lift, the limiter on the speakers. | No clicks on changes. The gate closes to a −24 dB floor, not to silence. The limiter holds peaks at −1 dB and doesn't raise quiet speech. (It needs the CLAP bundle; the log has no `CLAP bundle … missing` line.) | Notes, the log. |
 | X-12 | Done by WIN-19 step 10. | | |
-| X-13, X-14, X-16, X-20 | **Do not apply** (Flatpak, PipeWire, KDE, the Linux icon). WIN-22 A3 covers the 75 s quit, and WIN-19 covers the window and icon. | | |
+| X-13, X-14, X-16, X-20 | **Do not apply** (spec 90 §9.1). X-13 is the Flatpak. WIN-22's start without the driver (A2 and A3) replaces X-14, and WIN-19 replaces X-16 and X-20. | | |
 | X-15 | Run X-15's layout steps in the Windows window: drag columns, minimise one, resize small and large, reach the smallest size, maximise and restore, open menus near the right and bottom edges, resize slowly inward and outward. | As X-15 says: nothing overflows; the smallest mixer is 637 × 274 (full layout) or 484 × 357 (Mini); menus show all their items; the zoom only shrinks while the window shrinks and glides between scales. | Screenshots of anything wrong. |
 | X-17 | X-17's Mini-profile checks in the Windows window. | As X-17 says. | Same. |
 | X-18 | X-18 with an empty settings folder: rename `%APPDATA%\cachyq-audio-mixer` away first, and put it back afterwards. | As X-18 says. | Same. |
-| X-19 | The look at 150 %, maximised, compared with the design. | **The owner's call.** Note any differences. | Screenshots. |
+| X-19 | The look at **150 %**, maximised, in the WebView2 window, compared with the design. | **The owner's call.** Note any differences. | Screenshots. |
 
 ---
 
@@ -421,6 +440,7 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 | WIN-04 (memory integrity on) | | rename: ___ s | `WIN-04\` |
 | WIN-05 (memory integrity on) | | Quit ___ ms, Ctrl-C ___, sign out —, /F ___, End task ___, crash ___ (exit code ___) | `WIN-05\` |
 | WIN-07 (extra, debug build) | | longest silence ___ frames, free-running ___ | `WIN-07\` |
+| WIN-28 (extra), soon after start / after 1 h | | back online in ___ s / ___ s; same ids; profile unchanged | `WIN-28\` |
 | WIN-09 part 1 | | peak ___ | `WIN-09\` |
 | WIN-09 part 2 | | average ___ ms, largest ___ ms, queued periods 2 × ___ frames | `WIN-09\` |
 | WIN-16 | | | `WIN-16\` |
