@@ -66,8 +66,10 @@ holds:
 | `cachyq-test.cer` | the test certificate the driver package is signed with. Windows must trust it before the install (section 1.6, step 2). |
 | `cachyq-vadctl.exe` | the driver test tool (a release build); not part of the installer. Copy it to `C:\cachyq-tools\` (section 1.5). |
 | `cachyq-debug\` | a **debug** build of the app, for the test switches only: WIN-05's crash, WIN-07's stall and Part 3's capture lead. They take effect only in a debug build with `CACHYQ_TEST_DRIVER=1` set. It holds `cachyq-audio-mixer.exe`, `cachyq-audio-mixer-policy.exe` and `clap\lsp-plugins.clap`. Copy the whole folder to `C:\cachyq-debug\`. The installer carries no debug build. |
+| `cachyq-soak\` | an **optimised** build of the app that keeps the test switches, for WIN-10's 24-hour soak only. The debug build above is too slow for a whole day's audio. It holds `cachyq-audio-mixer.exe`, `cachyq-audio-mixer-policy.exe` and `clap\lsp-plugins.clap`. Copy the whole folder to `C:\cachyq-soak\`. |
+| `windows-soak.ps1` | the soak script (WIN-10). Copy it to `C:\cachyq-tools\`, beside `cachyq-vadctl.exe`. |
 | `windows-manual-checklist.md` | this checklist |
-| `README.txt` | what each file is, and the **SHA-256** of the installer, the certificate, the tool and the debug app |
+| `README.txt` | what each file is, and the **SHA-256** of every file in the folder |
 
 Before you use them, check that the copies arrived whole. In PowerShell, in
 the folder, run `Get-FileHash <file>` for each file `README.txt` lists, and
@@ -394,19 +396,14 @@ start it when the PC can be left alone. A blue screen during the run is a
 real finding: Driver Verifier stops the machine when it catches the driver
 doing something wrong.
 
-**What you need besides the hand-over folder**
+**What it uses from the hand-over folder** (section 1.3)
 
-- **The soak script**, `windows-soak.ps1`. It isn't in the hand-over folder.
-  It's `scripts\windows-soak.ps1` in the repository (main 16aefcd or later).
-  Ask the coordinator session to copy it onto the stick next to the
-  hand-over folder. On the PC, put it in `C:\cachyq-tools\`, beside
+- **`C:\cachyq-tools\windows-soak.ps1`**, the soak script, beside
   `cachyq-vadctl.exe`.
-- **An app build that has the test switches**, because the soak switch
-  (`CACHYQ_TEST_SOAK_EVERY_S`) exists only in builds with debug assertions.
-  Use the soak build if the coordinator supplied one (an optimised build with
-  debug assertions, `cachyq-soak\`). If not, use `C:\cachyq-debug\` and note
-  in the results that the soak ran on the unoptimised debug build. Below,
-  this exe is `<APP>`.
+- **`C:\cachyq-soak\cachyq-audio-mixer.exe`**, the soak build. Below it is
+  `<APP>`. Only this build runs the soak: it's fast enough for a day of
+  audio, and it has the soak switch (`CACHYQ_TEST_SOAK_EVERY_S`). Don't use
+  the installed app or `cachyq-debug\` for it.
 
 **Before the run**
 
@@ -450,7 +447,9 @@ doing something wrong.
    ```
    It must print `endpoints: …` with three ids, and then a `sample at …`
    line, a `window shown` line and a `window hidden` line every 5 minutes.
-   At the end it prints `recorder: …`, `players: …` and `done`. If it stops
+   At the end it prints `quit: the app left through its exit path …`, then
+   `engine: …` with the engine's stop line (*the audio thread ran …*),
+   `recorder: …`, `players: …` and `done`. If it stops
    with `no active … endpoint named …`, a name is wrong: check it with
    `cachyq-vadctl list`. Copy the app's logs folder to `WIN-10\trial\`.
 
@@ -491,9 +490,9 @@ you only need to bring them back.
 |---|---|
 | `recorder.txt` | `largest_step` ≤ **0.1** and `longest_silence` < **48** frames. A glitch the recorder or a player reports as its own fault at the same moment (an empty player buffer, a packet after lost frames, in their own output) doesn't count. Anything else does. |
 | `player1.txt`, `player2.txt` | They ran to the end. Any fault they report has its time, so it can be matched with the recording. |
-| The app's log | No `the driver started free-running`, no `period(s) missed`, no `the audio thread woke more than a period late`. Note the engine's stop line, if there is one: the latest wake-up, the wake-ups later than half a period, and the longest work. |
+| The app's log | No `the driver started free-running`, no `period(s) missed`, no `the audio thread woke more than a period late`. It also holds the engine's stop line, which the script copies into `soak.log`. |
 | `soak.csv` | At 24 h, the app's private memory and handle count are within **5 %** of their 1 h values, and the driver's non-paged pool figure is the same, ± one page (4 096 bytes). |
-| `soak.log` | A `window shown` / `window hidden` pair every hour, and no `the app ended during the soak` line. |
+| `soak.log` | A `window shown` / `window hidden` pair every hour, and no `the app ended during the soak` line. Near the end, `quit: the app left through its exit path`, then **`engine: … the audio thread ran …`**: the stop line, whose figures (the latest wake-up, the wake-ups later than half a period, the longest work) are reported. If it says instead `quit: … it was killed (Stop-Process), so its log has no stop line`, or `engine: no stop line`, the run ended by force. The audio figures still count, but **report it**: the stop line's numbers are missing, and the app didn't quit within 30 s. |
 | The machine | No blue screen, and no Driver Verifier stop. |
 
 ### WIN-19 · The shell on the real PC
@@ -627,7 +626,7 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 | WIN-09 part 1 | | peak ___ | `WIN-09\` |
 | WIN-09 part 2 | | baseline ___ ms; mixer ___ ms avg, ___ ms largest; added ___ ms; queued periods 2 × ___ frames | `WIN-09\` |
 | WIN-32 (B1, B2) | | effects: ___; tone default/raw ___ / ___; impulse peak ___; arrival default − raw ___ ms (limit 48 frames = 1 ms) | `WIN-32\` |
-| WIN-10 (24 h, Driver Verifier on; binding) | | build used: soak / debug; largest step ___; longest silence ___; memory ±___ %; handles ±___ %; pool ___; blue screen: ___ | `WIN-10\` |
+| WIN-10 (24 h, Driver Verifier on; binding) | | stop line: yes / killed; largest step ___; longest silence ___; memory ±___ %; handles ±___ %; pool ___; blue screen: ___ | `WIN-10\` |
 | WIN-16 | | | `WIN-16\` |
 | Capture-start underrun | | ran dry: ___ of 10 starts, at ___ s | `capture-start\` |
 | Sleep (device), Bluetooth open | | | `sleep\`, `bt\` |
