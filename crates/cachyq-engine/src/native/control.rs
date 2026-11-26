@@ -325,6 +325,8 @@ struct Control {
     /// Hardware strips and A buses shown offline while their stream opens.
     streams_waiting: std::collections::HashSet<Target>,
     next_change_poll: Instant,
+    /// When the test-only crash switch ends the process (a debug build only).
+    abort_at: Option<Instant>,
     quit: bool,
 }
 
@@ -403,6 +405,7 @@ impl Control {
             next_housekeeping: now + HOUSEKEEPING,
             streams_waiting: std::collections::HashSet::new(),
             next_change_poll: now + timing.change_poll,
+            abort_at: None,
             quit: false,
         }
     }
@@ -416,8 +419,15 @@ impl Control {
             return;
         }
         self.steps.enter(StartStep::Running);
+        #[cfg(debug_assertions)]
+        {
+            self.abort_at = abort_after_asked().map(|after| Instant::now() + after);
+        }
         while !self.quit {
             let mut next = self.next_slow;
+            if let Some(at) = self.abort_at {
+                next = next.min(at);
+            }
             if self.meters_enabled {
                 next = next.min(self.next_meter);
             }
@@ -458,6 +468,11 @@ impl Control {
             return;
         }
         let now = Instant::now();
+        if self.abort_at.is_some_and(|at| now >= at) {
+            log::error!("{ABORT_AFTER_VAR}: the engine ends the whole process now, the audio thread in mid-block (a test switch)");
+            log::logger().flush();
+            std::process::abort();
+        }
         if !self.waiting.is_empty() && now >= self.next_retry {
             self.next_retry = now + self.timing.busy_retry;
             if self.retry_waiting() && self.built {
@@ -2329,4 +2344,36 @@ fn hang_if_asked() {
             thread::park();
         }
     }
+}
+
+/// The test-only switch that crashes the engine (a debug build only).
+pub const ABORT_AFTER_VAR: &str = "CACHYQ_TEST_ABORT_AFTER_MS";
+
+/// How long after reaching "running" the crash switch ends the process:
+/// `CACHYQ_TEST_ABORT_AFTER_MS=N` (whole milliseconds) together with
+/// `CACHYQ_TEST_DRIVER=1`, so a stray variable on a user's machine changes
+/// nothing.
+pub fn abort_after(abort_after_ms: Option<&str>, test_driver: Option<&str>) -> Option<Duration> {
+    if test_driver != Some("1") {
+        return None;
+    }
+    let ms = abort_after_ms?;
+    if ms.is_empty() || !ms.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    ms.parse::<u64>().ok().map(Duration::from_millis)
+}
+
+/// **Test only**, for WIN-05's crash case (chapter 70): a debug build's
+/// engine thrown by the switch calls `abort` N ms after it reaches
+/// "running", with the endpoints created and the audio thread running, so
+/// the process dies in the middle of an audio block without letting go of
+/// anything; what the driver and Windows do about it is what is checked.
+#[cfg(debug_assertions)]
+fn abort_after_asked() -> Option<Duration> {
+    let ms = std::env::var(ABORT_AFTER_VAR).ok();
+    let driver = std::env::var(crate::persist::TEST_DRIVER_VAR).ok();
+    let after = abort_after(ms.as_deref(), driver.as_deref())?;
+    log::warn!("{ABORT_AFTER_VAR}: the engine will end the whole process {} ms after it starts running (a test switch)", after.as_millis());
+    Some(after)
 }
