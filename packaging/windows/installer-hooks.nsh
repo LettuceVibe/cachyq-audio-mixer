@@ -67,7 +67,7 @@
 
 !macro NSIS_HOOK_POSTINSTALL
   ; The driver package and the root node (installer-driver-step.nsh).
-  !insertmacro CQ_DriverInstall "${CQ_SETUP_EXE}" "$INSTDIR\driver\cachyqvad.inf"
+  !insertmacro CQ_DriverInstall "${CQ_SETUP_EXE}" "$INSTDIR\driver\cachyqvad.inf" "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$DESKTOP\${PRODUCTNAME}.lnk"
 
   ; The shortcut is named CachyQ. Renaming the template's keeps what it
   ; carries (the app's identity for notifications).

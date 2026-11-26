@@ -7,7 +7,11 @@ RequestExecutionLevel user
 SilentInstall silent
 !include "${__FILEDIR__}\..\installer-driver-step.nsh"
 Section
-  !insertmacro CQ_DriverInstall "$EXEDIR\${STUB}" "x.inf"
+  FileOpen $1 "$EXEDIR\shortcut1.lnk" w
+  FileClose $1
+  FileOpen $1 "$EXEDIR\shortcut2.lnk" w
+  FileClose $1
+  !insertmacro CQ_DriverInstall "$EXEDIR\${STUB}" "x.inf" "$EXEDIR\shortcut1.lnk" "$EXEDIR\shortcut2.lnk"
   ; Reached only when the step passed.
   FileOpen $1 "$EXEDIR\reached.txt" w
   FileClose $1

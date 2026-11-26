@@ -16,17 +16,22 @@ win() { cygpath -w "$1"; }
 fail=0
 check() { # NAME EXPECTED_EXIT EXPECT_REACHED EXPECT_REBOOT STUB
   local name=$1 want=$2 reached=$3 reboot=$4 stub=$5
-  rm -f reached.txt reboot.txt
+  rm -f reached.txt reboot.txt shortcut1.lnk shortcut2.lnk
   "$nsis" -V1 "-DSTUB=$stub" "-DOUT=$(win "$work/driver-step-test.exe")" "$(win "$here/test/driver-step-test.nsi")" >/dev/null || { echo "FAIL $name: could not build the test installer"; fail=1; return; }
   ./driver-step-test.exe /S
   local got=$?
   local r=no b=no
   [ -f reached.txt ] && r=yes
   [ -f reboot.txt ] && b=yes
-  if [ "$got" = "$want" ] && [ "$r" = "$reached" ] && [ "$b" = "$reboot" ]; then
-    echo "ok   $name: exit $got, reached $r, reboot $b"
+  # The template's shortcuts stay when the step passes and go when it fails.
+  local l=no
+  [ -f shortcut1.lnk ] && [ -f shortcut2.lnk ] && l=yes
+  local wantl=no
+  [ "$reached" = yes ] && wantl=yes
+  if [ "$got" = "$want" ] && [ "$r" = "$reached" ] && [ "$b" = "$reboot" ] && [ "$l" = "$wantl" ]; then
+    echo "ok   $name: exit $got, reached $r, reboot $b, shortcuts kept $l"
   else
-    echo "FAIL $name: exit $got (want $want), reached $r (want $reached), reboot $b (want $reboot)"
+    echo "FAIL $name: exit $got (want $want), reached $r (want $reached), reboot $b (want $reboot), shortcuts kept $l (want $wantl)"
     fail=1
   fi
 }
