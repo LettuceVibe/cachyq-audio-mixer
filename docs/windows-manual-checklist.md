@@ -124,14 +124,21 @@ the first SKIP ms), `play-hz NAME MS HZ` (a tone of any pitch), `effects NAME`
 (WIN-09 part 2), and `check`, `check-limit`, `check-hello-race` (the driver's
 own checks, run only while the app is **not** running).
 
-**Record the B buses in raw mode.** Windows runs noise suppression on
-CachyQ's capture endpoints in its default mode (W4's finding, spec question
-e0533a6). It cuts a steady tone by about 30 dB and adds about 31 ms. Until
-the spec answers, run `set CACHYQ_VADCTL_RAW=capture` in the tool console
-before every `rec`, `rec-after` or `latency` on `CachyQ (Stream Mic)` or
-`CachyQ (Aux)`. The only exception is the row "Windows' processing on the
-capture endpoints", which compares both modes. (`=1` makes both sides raw,
-and `=render` only the player.)
+**Recording mode.** The tool records in Windows' default mode, as most
+programs do. CachyQ's capture endpoints are **line-in** endpoints (driver
+fix 412ceea), so Windows applies no processing to them, and default mode
+records exactly what raw mode does. WIN-32 checks that. `set
+CACHYQ_VADCTL_RAW=capture` makes the tool's recorder open in raw mode
+instead; `=1` makes both sides raw, and `=render` only the player. Use it
+only where a row says so, and clear it afterwards with `set
+CACHYQ_VADCTL_RAW=`.
+
+**New endpoint ids once.** On a PC that ran a CachyQ test build from before
+412ceea, the two capture endpoints (B1 `CachyQ (Stream Mic)` and B2 `CachyQ
+(Aux)`) get **new endpoint ids** the first time the new build creates them,
+and their old ids stay listed as *not present*. That happens once, and it is
+expected. From then on the ids stay the same (WIN-04). A program that had
+chosen the old Stream Mic in its own settings must be pointed at it again.
 
 ### 1.6 Install order, with WIN-22's first half on the way
 
@@ -240,7 +247,7 @@ Time limits are judged on this PC.
 |---|---|---|
 | 1. Restart the PC. Don't start CachyQ (if autostart is on, quit it from the tray). In the tool console, run `cachyq-vadctl list`. | **No** `CachyQ (…)` endpoint in any state (active, disabled or unplugged). Device Manager with *Show hidden devices*: no CachyQ child device that is **present** (greyed-out ones are not present, and those are fine). | `list > WIN-03\before.txt`, Device Manager screenshot. |
 | 2. Note whether CachyQ has ever run on this PC. In the tool console, run `cachyq-vadctl wait-active "CachyQ (Stream Mic)" 15000`. Then, within a second, start CachyQ from the Start menu. | The tool reports the time it waited. Your reaction time is included, so this is an upper bound. The limit is **1 s** after the mixer shows, or **10 s** on the very first run on this PC. Note which case applies. | The tool's output, and the log as `WIN-03\start.log`. |
-| 3. Run `cachyq-vadctl list` again, and open Sound settings. | Exactly **3 active render** endpoints, `CachyQ (System)`, `CachyQ (Music)` and `CachyQ (Chat)`, and **2 active capture** endpoints, `CachyQ (Stream Mic)` and `CachyQ (Aux)`. None for a hardware strip or A bus. In the Sound control panel (Sound settings → *More sound settings*), the outputs are shown as line-out and the inputs as microphones. | `list > WIN-03\running.txt`, screenshots of both tabs. |
+| 3. Run `cachyq-vadctl list` again, and open Sound settings. | Exactly **3 active render** endpoints, `CachyQ (System)`, `CachyQ (Music)` and `CachyQ (Chat)`, and **2 active capture** endpoints, `CachyQ (Stream Mic)` and `CachyQ (Aux)`. None for a hardware strip or A bus. In the Sound control panel (Sound settings → *More sound settings*), the outputs are shown as line-out and the inputs as **line-in** (not microphones; since 412ceea). | `list > WIN-03\running.txt`, screenshots of both tabs. |
 | 4. Add a virtual strip once to learn the name the app gives a new one, then remove it. Now start `cachyq-vadctl wait-active "CachyQ (<that name>)" 15000` and add a strip again. Do the same for a bus pair, with the new B bus's name. | Each appears within **1 s** (10 s for a name never used on this PC before). Each is one new child device under the CachyQ root in Device Manager (View → *Devices by connection*). | The tool's output, and a Device Manager screenshot. |
 | 5. Start `cachyq-vadctl wait-inactive "CachyQ (<that strip's name>)" 5000`, then remove the strip. | It is no longer active within **1 s**. | The tool's output. |
 | 6. Quit CachyQ from its tray menu. In the tool console, run `cachyq-vadctl check check-limit check-hello-race > WIN-03\checks.txt`. Run it once within an hour of a restart, and once after the PC has been up for **more than an hour** (that run exercises an old epoch, which the VM never showed). | Each step ends with all checks passed (the summary line). The 33rd endpoint is refused, and everything is gone afterwards. | `checks.txt`, `checks-after-1h.txt`. |
@@ -252,7 +259,7 @@ Time limits are judged on this PC.
 |---|---|---|
 | 1. CachyQ running. In a second console, run `cachyq-vadctl play "CachyQ (Music)" 60000`. Then `cachyq-vadctl list > WIN-04\a.txt`. | The player runs. | `a.txt` |
 | 2. In the app, rename Music to **Tunes**. Right away, run `cachyq-vadctl wait-active "CachyQ (Tunes)" 3000`, then `list > WIN-04\b.txt`. | It's listed as `CachyQ (Tunes)` within **1 s**, with the **same id** as Music in `a.txt`. The player is either still running or playing again within 2 s; restart it on `CachyQ (Tunes)` if it ended. | `b.txt`, the player's output. |
-| 3. Quit and start CachyQ 10 times. After each start, run `list >> WIN-04\restarts.txt`. | Every CachyQ endpoint keeps its id across the restarts. The number of CachyQ entries in the **not present** state does not grow from the first restart to the tenth. | `restarts.txt` |
+| 3. Quit and start CachyQ 10 times. After each start, run `list >> WIN-04\restarts.txt`. | Every CachyQ endpoint keeps its id across the restarts. (If this PC ran a build from before 412ceea, B1's and B2's ids change **once**, at the first start of the new build, as section 1.5 says. Count from the second start.) The number of CachyQ entries in the **not present** state does not grow from the first restart to the tenth. | `restarts.txt` |
 
 ### WIN-05 · Every exit removes the endpoints, memory integrity on
 
@@ -318,9 +325,12 @@ hears anything else.
 `latency OUT IN N GAP` plays N impulses of 1 ms at half scale, GAP ms apart,
 into OUT, and times when each one arrives at IN. It prints each impulse's
 time, then a summary line: *from the write average … ms, largest … ms; from
-the play-out average … ms, largest … ms; … frames queued ahead*. In the VM,
-System to Stream Mic measured 93.3 ms on average, 62–63 ms with the capture
-side raw.
+the play-out average … ms, largest … ms; … frames queued ahead*.
+
+Both runs below record the PC's own input I in raw mode, so that any
+processing Windows applies to that input (a microphone jack may get voice
+processing) doesn't smear the impulses. It's the same in both runs, so the
+difference is still the mixer's.
 
 | Step | What to look for | Evidence |
 |---|---|---|
@@ -329,21 +339,29 @@ side raw.
 | 3. From the log, copy the `playing to …` line for O. | It gives O's rate and period (`period_frames`). The engine keeps **two** of O's periods queued. That count is recorded for the one-or-two-periods decision (spec 70 §2.3). | `WIN-09\loopback.log` |
 | 4. Repeat steps 1 and 2 with `GAP` 1000 if any impulse was lost, and once with the PC busy. | The same within a few ms. | `baseline-2.txt`, `mixer-2.txt` |
 
-### Windows' processing on the capture endpoints `waiting` (spec question e0533a6)
+### WIN-32 · A default-mode recording of a B bus is the engine's own audio
 
-W4 found in the VM that Windows lists **noise suppression on** for both
-CachyQ capture endpoints in default mode, which a program cannot switch. A
-default-mode recorder got a 1 kHz tone at about 30 dB down. In raw mode it
-was clean. The spec hasn't decided yet whether the driver must turn this off,
-so this row only **records what this PC does**. It's marked waiting, not
-failed. Use the reference chain.
+Most programs that record a B bus (a chat program, a streaming program,
+Sound Recorder) open it in Windows' default mode. Until 412ceea, Windows ran
+its "Voice Clarity" noise suppression on CachyQ's capture endpoints in that
+mode, and a tone arrived about 30 dB down. The driver now makes them line-in
+endpoints, which Windows leaves alone. This row checks that on this PC; the
+VM ran an Insider build of Windows 11, so note this PC's Windows version
+(`winver`). The pass mark is spec 90 WIN-32's.
+
+Use the reference chain, then the same with System routed to **B2 only**.
+Keep `CACHYQ_VADCTL_RAW` cleared (`set CACHYQ_VADCTL_RAW=`) except where a
+step sets it.
 
 | Step | What to look for | Evidence |
 |---|---|---|
-| 1. In the tool console (with `CACHYQ_VADCTL_RAW` **not** set: run `set CACHYQ_VADCTL_RAW=` first), run `cachyq-vadctl effects "CachyQ (Stream Mic)" effects "CachyQ (Aux)" effects "CachyQ (System)" effects "<your USB mic>" > effects\list.txt`. | For each endpoint, every effect Windows lists, on or off, and whether a program can switch it. Note whether noise suppression is on for the two CachyQ inputs, as in the VM. | `list.txt` |
-| 2. **Default mode.** Console 1: `cachyq-vadctl play "CachyQ (System)" 15000`. Console 2, a second later: `cachyq-vadctl rec-after "CachyQ (Stream Mic)" 10000 1000 > effects\default.txt`. | Note the peak. In the VM it was 0.013 to 0.04 after the first moment, where it should be 0.5. | `default.txt` |
-| 3. **Raw mode.** In console 2, run `set CACHYQ_VADCTL_RAW=capture`. Repeat step 2, saving to `effects\raw.txt`. | The peak is 0.5 (0.42 to 0.59), and `largest_step` is at most 0.07. | `raw.txt` |
-| 4. Optional: record B1 with *Sound Recorder* for 10 s while the tone plays, and listen. | Note whether it sounds like the tone or like a faint, pumping one. That's what a chat or streaming program would get. | The recording. |
+| 1. Run `cachyq-vadctl effects "CachyQ (Stream Mic)" effects "CachyQ (Aux)" > WIN-32\effects.txt`. | For both: `none listed`, or every effect listed as **off**. Device Manager shows no *Voice Clarity* device attached to them. Also note what `effects "<your USB mic>"` lists, for comparison only; it doesn't count. | `effects.txt` |
+| 2. **Tone, default mode.** Console 1: `cachyq-vadctl play "CachyQ (System)" 15000`. Console 2, a second later: `cachyq-vadctl rec-after "CachyQ (Stream Mic)" 10000 500 > WIN-32\b1-tone-default.txt`. | Note the peak and `largest_step`. | the file |
+| 3. **Tone, raw mode.** In console 2, `set CACHYQ_VADCTL_RAW=capture`, repeat step 2 into `b1-tone-raw.txt`, then `set CACHYQ_VADCTL_RAW=`. | The default peak is within **±0.1 dB** of the raw peak (a ratio from 0.9886 to 1.0116; at 0.5000 raw, 0.4943 to 0.5058). Both are 0.5 (±0.1 dB), and `largest_step` is about the same in both, at most 0.07. | the file |
+| 4. **Impulse, default mode.** `cachyq-vadctl latency "CachyQ (System)" "CachyQ (Stream Mic)" 20 500 1 > WIN-32\b1-impulse-default.txt` (the last `1` makes each impulse a single sample). | All 20 arrive. The *loudest sample recorded* is 0.5 (±0.1 dB: 0.4943 to 0.5058). | the file |
+| 5. **Impulse, raw mode.** `set CACHYQ_VADCTL_RAW=capture`, repeat step 4 into `b1-impulse-raw.txt`, then `set CACHYQ_VADCTL_RAW=`. | The default run's *from the write* average is no more than **1 ms** above the raw run's. In the VM, before the fix, it was about 31 ms. | the file |
+| 6. Route System to **B2 only**, and repeat steps 2 to 5 on `CachyQ (Aux)` (files `b2-…`). | As for B1. | the files |
+| 7. Optional: record B1 with *Sound Recorder* for 10 s while the tone plays, and listen. | A steady, clean tone, not a faint or pumping one. | the recording |
 
 ### WIN-16 · Hardware devices, memory integrity on
 
@@ -492,7 +510,7 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 | WIN-28 (extra), soon after start / after 1 h | | back online in ___ s / ___ s; same ids; profile unchanged | `WIN-28\` |
 | WIN-09 part 1 | | peak ___ | `WIN-09\` |
 | WIN-09 part 2 | | baseline ___ ms; mixer ___ ms avg, ___ ms largest; added ___ ms; queued periods 2 × ___ frames | `WIN-09\` |
-| Windows' processing on the capture endpoints | **waiting** (spec question e0533a6) | default-mode peak ___ / raw ___ | `effects\` |
+| WIN-32 (B1, B2) | | effects: ___; tone default/raw ___ / ___; impulse peak ___; arrival default − raw ___ ms | `WIN-32\` |
 | WIN-16 | | | `WIN-16\` |
 | Capture-start underrun | | ran dry: ___ of 10 starts, at ___ s | `capture-start\` |
 | Sleep (device), Bluetooth open | | | `sleep\`, `bt\` |
