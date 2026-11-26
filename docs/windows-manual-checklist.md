@@ -1,0 +1,441 @@
+# CachyQ on a real Windows PC: the manual checklist (GATE-W4)
+
+This is the list of checks only a real Windows 11 PC can run. Gate GATE-W4 of
+`spec/90-acceptance.md` §9.4 passes when every row below passes, except the
+ones marked **waiting**. You can work through it alone, in the order given.
+Each row says what to do, what you should see, and what to save as evidence.
+
+Bring the evidence folder back (section 0.4). A session then reads it and
+reports each row as passed, failed or waiting.
+
+Sources: spec chapter 70 §3, §5.3 and decision 4, chapter 90 §8 and §9, and
+the items the W2 to W7 sessions left for the real PC. Only Windows tools are
+used here: Settings, Sound settings, Device Manager, Task Manager, Command
+Prompt, PowerShell, System Information (`msinfo32`), the app's log file and
+the test tool `cachyq-vadctl`.
+
+---
+
+## Part 1. Before you start: the test-signed install
+
+### 1.1 Which machine: use the second PC, not a dual boot
+
+The driver runs in the Windows kernel. If it has a fault, the whole machine
+crashes (a blue screen), along with everything else running on it. On a dual boot, that would be your
+main desktop. A spare PC can crash without costing you anything, so **use the
+second PC** (spec 70 decision 4). Use a dual boot only if the second PC
+can't be used at all.
+
+### 1.2 What test signing does to the machine: read this first
+
+Windows loads only kernel drivers signed by Microsoft. CachyQ's driver is
+signed with a home-made **test certificate** (the release signing is not
+decided yet, spec 70 UNKNOWN 2). For Windows to accept that, the machine needs
+three changes:
+
+1. **Secure Boot off** (in the PC's firmware setup). Test signing has no
+   effect while Secure Boot is on.
+2. **Test signing on** (`bcdedit /set testsigning on`, then a restart).
+3. **The test certificate trusted** in the machine's *Trusted Root* and
+   *Trusted Publishers* stores.
+
+What this does to the machine:
+
+- Windows shows **"Test Mode"** with the build number in the bottom-right
+  corner of the desktop for as long as test signing is on.
+- **Some games' anti-cheat software refuses to run** on a machine with test
+  signing on or Secure Boot off. Expect some multiplayer games not to start
+  on this PC until you undo the changes (section 1.8).
+- **BitLocker / device encryption:** if the PC's drive is encrypted, turning Secure Boot off makes
+  Windows ask for the **BitLocker recovery key** at the next start. Before
+  you change anything, find the key at your Microsoft account's recovery-key
+  page, or run `manage-bde -protectors -get C:` in an administrator Command Prompt
+  and write the numerical password down. Alternatively, suspend BitLocker for
+  two restarts: `manage-bde -protectors -disable C: -RebootCount 2`.
+
+### 1.3 What you need
+
+From the build (ask the coordinator session to put these on a USB stick):
+
+| File | What it is |
+|---|---|
+| `CachyQ Virtual Audio Mixer_<version>_x64-setup.exe` | the installer (`make installer`) |
+| `cachyq-test.cer` | the test certificate the driver package is signed with (`driver\cachyq-test.cer` on the build VM) |
+| `cachyq-vadctl.exe` | the driver test tool (`cargo build -p cachyq-vadctl --release`); not part of the installer |
+
+Hardware: a **mono USB microphone**, a **headset** (USB or analogue) besides
+the speakers, a **loopback cable** (an audio cable from a line or headphone
+output back into a line or mic input, on the same sound card if possible), and a
+**Bluetooth headset** if you have one.
+
+### 1.4 Where to keep evidence
+
+- Make a folder `C:\cachyq-evidence\` and in it one folder per row
+  (`WIN-03`, `WIN-04`, …). Save every screenshot and text file into the row's
+  folder.
+- Screenshots: **Win+Shift+S**, then paste into Paint and save, or use the
+  Snipping Tool's save button. Screen recordings (for the 2 s timings):
+  Snipping Tool → the video camera button (or **Win+Shift+R**).
+- **The app's log** is
+  `%LOCALAPPDATA%\cachyq-audio-mixer\logs\cachyq-audio-mixer.log` (paste
+  that into Explorer's address bar). Each launch starts a new file, and the
+  older ones are renamed `.1.log` … `.4.log`, so **copy the log into the
+  row's folder before you start the app again**. For more detail, start the
+  app from a Command Prompt after `set RUST_LOG=debug`.
+- **The settings folder** is `%APPDATA%\cachyq-audio-mixer\` (profiles in
+  `profiles\`, the backup copy `profile-backup.toml`).
+- At the end, zip `C:\cachyq-evidence\` and bring it back.
+
+### 1.5 Setting up the test tool
+
+Copy `cachyq-vadctl.exe` to `C:\cachyq-tools\`. It works only in a Command
+Prompt where the test switch is set:
+
+```bat
+cd C:\cachyq-tools
+set CACHYQ_TEST_DRIVER=1
+cachyq-vadctl list
+```
+
+`list` prints every audio endpoint Windows knows, in every state (active,
+disabled, unplugged, not present), with its id and name. CachyQ's endpoints
+are named like `CachyQ (System)`. To save the output into a row's folder, add
+`> C:\cachyq-evidence\WIN-03\before.txt` to the command. If the tool reports a
+missing DLL, note it and tell the coordinator.
+
+The other steps of the tool are used in the rows below: `wait-active NAME MS`,
+`wait-inactive NAME MS` (NAME matches any endpoint whose name contains it),
+`play NAME MS` (a 1 kHz tone at half scale), `rec NAME MS` (records and
+reports the peak, the longest run of exact zeros and the largest sample
+step), and `check`, `check-limit`, `check-hello-race` (the driver's own
+checks, run only while the app is **not** running).
+
+### 1.6 Install order, with WIN-22's first half on the way
+
+Keep **memory integrity on** throughout (GATE-W4 runs WIN-03 to WIN-05 with
+it on). Do these steps in order.
+
+1. **Check the starting state**, then save a screenshot of each item to
+   `WIN-22\`:
+   - `msinfo32` → System Summary: *Secure Boot State* **On**;
+     *Virtualization-based security Services Running* lists **Hypervisor
+     enforced Code Integrity**.
+   - Windows Security → Device security → Core isolation details →
+     **Memory integrity On**. If it is off, turn it on and restart.
+   - In an administrator Command Prompt, run `bcdedit /enum {current}`. The
+     output has no `testsigning Yes` line.
+2. **Trust the certificate.** In an administrator Command Prompt, in the
+   folder that holds `cachyq-test.cer`:
+   ```bat
+   certutil -addstore Root cachyq-test.cer
+   certutil -addstore TrustedPublisher cachyq-test.cer
+   certutil -store TrustedPublisher | findstr "CachyQ Test Driver Signing"
+   ```
+   The last command must print the certificate's name. The Trusted Publishers
+   store sometimes ignores the certificate for a few seconds after it was
+   added; if nothing prints, run the second command again.
+3. **Install CachyQ** (double-click the installer). Note any message it shows.
+4. **WIN-22, test-signed build without test signing.** See row WIN-22
+   (part 2), steps A1 to A4. Do them now, before step 5.
+5. **Turn Secure Boot off.** Go to Settings → System → Recovery → Advanced
+   startup → **Restart now**, then Troubleshoot → Advanced options → **UEFI
+   Firmware Settings** → Restart. In the firmware, find Secure Boot (often
+   under *Boot* or *Security*), set it to **Disabled**, then save and exit.
+   Each firmware is different. If you can't find the setting, note the PC's
+   make and model.
+6. **Turn test signing on.** In an administrator Command Prompt, run
+   `bcdedit /set testsigning on`, then restart. (If it says the value is
+   protected by Secure Boot policy, Secure Boot is still on.)
+7. **Check:** "Test Mode" shows at the bottom right of the desktop. In
+   `msinfo32`, *Secure Boot State* is **Off** and memory integrity is still
+   running. Save screenshots to `WIN-22\`.
+8. **Device Manager** (Win+X → Device Manager). Turn on View → *Show hidden
+   devices*, then find the **CachyQ** root device (look under *Sound, video
+   and game controllers*, *Software devices* and *System devices*). Open it.
+   Its status should say *This device is working properly*. Save a
+   screenshot.
+
+### 1.7 Running a build from the coordinator later
+
+For a fixed build, quit CachyQ from its tray menu and run the new installer
+over the old one. The installer waits until the app has quit and does not
+close it for you.
+
+### 1.8 Undoing it all afterwards
+
+1. Uninstall CachyQ from Settings → Apps.
+2. In an administrator Command Prompt, run `bcdedit /set testsigning off`,
+   then restart.
+3. Remove the certificate from both stores. Run `certmgr.msc`, open *Trusted
+   Root Certification Authorities* and *Trusted Publishers*, and delete
+   *CachyQ Test Driver Signing* from each.
+4. Turn Secure Boot back on in the firmware.
+
+---
+
+## Part 2. The rows
+
+Before each row: make sure a user is logged on at the PC itself, not over
+Remote Desktop or SSH. Windows passes only silence through a stream started
+from outside a desktop session.
+
+The **starter layout** is what the app makes with an empty settings folder:
+virtual strips System, Music and Chat, and buses B1 "Stream Mic" and B2 "Aux".
+"Strip 1" in the spec's reference chain means the **first virtual strip**,
+System.
+
+A **reference chain** (spec 90 §9.2) is: strip 1 routed to **B1 only**, gate,
+compressor and EQ off, strip volume 0 dB, B1's limiter off and B1 at 0 dB.
+
+### WIN-22 · Signed install `waiting` for its release half
+
+**Part 1: the release-signed build — WAITING.** It needs the owner's release-signing decision
+(spec 70 UNKNOWN 2). This part is **waiting, not failed**. Skip it.
+
+**Part 2: the test-signed build** (done during section 1.6).
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| A1. After the install, with Secure Boot **on** and test signing **off**, open Device Manager (with *Show hidden devices* on) and find the CachyQ root device. | It shows a yellow warning. Its status is **Code 52**: Windows cannot verify the driver's digital signature. | Screenshot of the device's General tab. |
+| A2. Start CachyQ from the Start menu entry **CachyQ**. | **One** notification: "The CachyQ Virtual Audio Mixer audio driver is not running. Reinstall CachyQ Virtual Audio Mixer." The window says it is connecting, with a retry count. | Screenshot. |
+| A3. Wait without touching anything. | The app **quits by itself at about 75 s** after it started. The notification does not come back. | The log, copied as `WIN-22\no-testsigning.log`. It shows the start retries and the reason, "opening the driver". |
+| A4. In Sound settings (Settings → System → Sound), look at the output and input lists. | No `CachyQ (…)` device. | Screenshot. |
+| B1. Steps 5 to 8 of section 1.6, then start CachyQ. | It works as WIN-03 says (the row below): the starter layout's five endpoints appear. "Test Mode" shows, and memory integrity is on. | The screenshots of 1.6 step 7 and 8, and WIN-03's evidence. |
+
+**Spec question filed:** WIN-22 says "installed with Secure Boot on", but
+§5.3 says test signing needs Secure Boot off. This list does part A with
+Secure Boot on and part B with it off.
+
+### WIN-03 · Endpoints appear and go, memory integrity on
+
+Memory integrity is **on** for this row (GATE-W4, WIN-11, spec 70 UNKNOWN 13).
+Time limits are judged on this PC.
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| 1. Restart the PC. Don't start CachyQ (if autostart is on, quit it from the tray). In the tool console, run `cachyq-vadctl list`. | **No** `CachyQ (…)` endpoint in any state (active, disabled or unplugged). Device Manager with *Show hidden devices*: no CachyQ child device that is **present** (greyed-out ones are not present, and those are fine). | `list > WIN-03\before.txt`, Device Manager screenshot. |
+| 2. Note whether CachyQ has ever run on this PC. In the tool console, run `cachyq-vadctl wait-active "CachyQ (Stream Mic)" 15000`. Then, within a second, start CachyQ from the Start menu. | The tool reports the time it waited. Your reaction time is included, so this is an upper bound. The limit is **1 s** after the mixer shows, or **10 s** on the very first run on this PC. Note which case applies. | The tool's output, and the log as `WIN-03\start.log`. |
+| 3. Run `cachyq-vadctl list` again, and open Sound settings. | Exactly **3 active render** endpoints, `CachyQ (System)`, `CachyQ (Music)` and `CachyQ (Chat)`, and **2 active capture** endpoints, `CachyQ (Stream Mic)` and `CachyQ (Aux)`. None for a hardware strip or A bus. In the Sound control panel (Sound settings → *More sound settings*), the outputs are shown as line-out and the inputs as microphones. | `list > WIN-03\running.txt`, screenshots of both tabs. |
+| 4. Add a virtual strip once to learn the name the app gives a new one, then remove it. Now start `cachyq-vadctl wait-active "CachyQ (<that name>)" 15000` and add a strip again. Do the same for a bus pair, with the new B bus's name. | Each appears within **1 s** (10 s for a name never used on this PC before). Each is one new child device under the CachyQ root in Device Manager (View → *Devices by connection*). | The tool's output, and a Device Manager screenshot. |
+| 5. Start `cachyq-vadctl wait-inactive "CachyQ (<that strip's name>)" 5000`, then remove the strip. | It is no longer active within **1 s**. | The tool's output. |
+| 6. Quit CachyQ from its tray menu. In the tool console, run `cachyq-vadctl check check-limit check-hello-race > WIN-03\checks.txt`. Run it once within an hour of a restart, and once after the PC has been up for **more than an hour** (that run exercises an old epoch, which the VM never showed). | Each step ends with all checks passed (the summary line). The 33rd endpoint is refused, and everything is gone afterwards. | `checks.txt`, `checks-after-1h.txt`. |
+| 7. Start CachyQ, then run `cachyq-vadctl playx "CachyQ (System)" 2000` while something plays into System (for example `cachyq-vadctl play "CachyQ (System)" 10000` in a second console). | The exclusive open is refused. The app does not crash. The other player may be told "device invalidated" (0x88890004): that is a known limit, spec 70 UNKNOWN 12. | Both consoles' output. |
+
+### WIN-04 · Same endpoint ids across a rename and restarts, memory integrity on
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| 1. CachyQ running. In a second console, run `cachyq-vadctl play "CachyQ (Music)" 60000`. Then `cachyq-vadctl list > WIN-04\a.txt`. | The player runs. | `a.txt` |
+| 2. In the app, rename Music to **Tunes**. Right away, run `cachyq-vadctl wait-active "CachyQ (Tunes)" 3000`, then `list > WIN-04\b.txt`. | It's listed as `CachyQ (Tunes)` within **1 s**, with the **same id** as Music in `a.txt`. The player is either still running or playing again within 2 s; restart it on `CachyQ (Tunes)` if it ended. | `b.txt`, the player's output. |
+| 3. Quit and start CachyQ 10 times. After each start, run `list >> WIN-04\restarts.txt`. | Every CachyQ endpoint keeps its id across the restarts. The number of CachyQ entries in the **not present** state does not grow from the first restart to the tenth. | `restarts.txt` |
+
+### WIN-05 · Every exit removes the endpoints, memory integrity on
+
+Use the starter layout, with something playing on System: run
+`cachyq-vadctl play "CachyQ (System)" 600000` in its own console. Before each
+exit, note the modification times of the files in
+`%APPDATA%\cachyq-audio-mixer\profiles\` and of `profile-backup.toml`.
+
+| Exit | How | What to look for | Evidence |
+|---|---|---|---|
+| Tray Quit | Tray icon → Quit. Then at once run `cachyq-vadctl wait-inactive CachyQ 1000`. | None active within **1 s**. The profile and its backup have new times. | Tool output, `dir` of the folder. |
+| Ctrl-C | Start the app from a console: `"C:\Program Files\CachyQ Virtual Audio Mixer\cachyq-audio-mixer.exe"`. Press Ctrl-C in that console, then run `wait-inactive` in the tool console. | As for Quit; saved. | Same. |
+| Sign out | Start menu → your account → Sign out. Sign back in, and run `cachyq-vadctl list`. | No CachyQ endpoint active. Saved (the file times are from the sign-out). | `list` output, `dir` output. |
+| `taskkill /F` | In the tool console, run `taskkill /F /IM cachyq-audio-mixer.exe & cachyq-vadctl wait-inactive CachyQ 1000`. | None active within **1 s**. **Nothing** saved (file times unchanged). | Tool output, `dir` output. |
+| End task | Task Manager → CachyQ → End task. Then run `wait-inactive` at once. | As for `taskkill /F`. | Same. |
+| A crash | **No switch for it in the shipped build** (see "Not placed" at the end). Skip it, or run it on a test build if the coordinator provides one. | | |
+
+Every time: the test player reports its device gone (`ended_with`
+0x88890004) and doesn't hang. No blue screen happens.
+
+### WIN-09 · Levels and latency (both parts)
+
+**Part 1: levels through the driver.** Set up the reference chain.
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| 1. Console 1: `cachyq-vadctl play "CachyQ (System)" 20000`. Console 2, a second later: `cachyq-vadctl rec "CachyQ (Stream Mic)" 10000`. | The recorder's peak is 0.5 (−6.02 dBFS) ±1.5 dB, meaning between 0.42 and 0.59. Its `longest_silence` is small (no gap), and its `largest_step` is at most 0.07. In the app, the System and B1 meters show a peak of about −6 and an RMS of about −9 dBFS. | Both outputs, and a screenshot of the meters. |
+| 2. Engine-inside latency (960 frames at most). | **Not measurable by hand.** It is covered by the engine test against the fake driver (480 frames) and W4's runs. If the coordinator provides a test build with the measurement, run it here. | |
+
+**Part 2: through real hardware.** Connect the loopback cable from output O to input I.
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| 1. In the app, add a hardware strip on input I and route it **only** to an A bus on output O. Set the A bus fader to about −12 dB. The loop then gives a train of echoes that dies away. | | Screenshot of the routing. |
+| 2. Play one short click into O: tap the microphone, or play a click file into the A bus's device. Record input I with a recorder that saves a WAV (for example *Sound Recorder* with I chosen as its device). Do this 20 times. | The echoes are evenly spaced. **The spacing is the delay the mixer adds, plus a few milliseconds of hardware.** The limit is Windows' engine buffering, plus the render device's queued periods, plus **40 ms**, on average over the 20. Report the **average** and the **largest** spacing. | The WAV files. A session can measure the spacing from them. |
+| 3. From the log, copy the lines `capturing from …` and `playing to …` for I and O. | They give each device's rate and period (`period_frames`). The engine keeps **two** of the device's periods queued. That count is recorded for the one-or-two-periods decision (spec 70 §2.3). | `WIN-09\loopback.log` |
+
+(A proper measuring tool for part 2 is not built; see "Not placed".)
+
+### WIN-16 · Hardware devices, memory integrity on
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| 1. Put the mono USB mic on a hardware strip routed to B1. Speak. | B1's two meter bars move **equally**. Run `cachyq-vadctl rec "CachyQ (Stream Mic)" 5000` while speaking: the peak is clearly above 0. Recording B1 with Sound Recorder gives the voice on both channels (this is also X-03). | Screenshot of the meters, the tool output, the WAV. |
+| 2. Set the headset to **44.1 kHz** (Sound settings → the headset → *Output settings* → Format, 2 channels 16 bit 44100 Hz) and put it on A2. Play music into a virtual strip routed to A2, for **10 minutes**. | The pitch is right. There are no clicks or dropouts. The log has no `playback to … ran dry` line for the headset after the first second. | The log, `WIN-16\headset.log`. |
+| 3. Unplug the headset, wait 5 s, and plug it back in. | A2 goes **offline**, then comes back **with sound** by itself. | The log lines, screenshots. |
+| 4. In an administrator Command Prompt, run `net stop audiosrv` (answer **Y** if it asks to stop dependent services). Wait 10 s, run `cachyq-vadctl list`, then run `net start audiosrv`. | While the service is stopped, every hardware strip and A bus shows offline, and the CachyQ endpoints are **still listed**. After the start, everything is back. The engine is **not restarted**: the log shows no second `driver contract` line. | `list` output, the log, screenshots. |
+
+**Also on this PC: the hardware items W3 left**
+
+| Item | Steps | What to look for | Evidence |
+|---|---|---|---|
+| **Capture-start underrun** (W3: about 200 ms on the VM's emulated card, 1.5 to 3 s on a busy VM; the owner left it for this PC) | Start CachyQ with the mic on a hardware strip. Look in the log for `capture from <mic>: the ring ran dry N time(s)`. Quit, start, and repeat **10 times**, once with the PC idle and once while something else is busy (for example, a game launcher updating). Also switch a hardware strip's device to the mic 5 times while the app runs. | Does `ran dry` appear? How many times, and how long after the `capturing from <mic>` line (compare the timestamps)? None means real hardware doesn't do it. | All logs, in `capture-start\`. Write a short table: start number, count, seconds after open. |
+| **A device silent after sleep** (W3 finding 6) | With audio playing through a hardware A bus and the mic on a strip: Start → Power → **Sleep**. Wake it after a minute. | Within about 2 s of waking, sound comes back on the speakers and the mic meter moves, with no action from you. The log may show `the stream on … ended:` and then a new `playing to` / `capturing from` line. | The log, `sleep\`. |
+| **A slow Bluetooth open** (W3 finding 5) | Pair the Bluetooth headset. Play music into another A bus on the speakers, then switch an A bus to the Bluetooth headset. | The app does **not** freeze. The Bluetooth bus shows offline at first and goes online once Windows has opened it. The speakers' music does not stutter while that happens. | The log, a screen recording. |
+
+### WIN-19 · The shell on the real PC
+
+Do the whole row at **100 %**, **150 %**, **200 %** and **300 %** scaling
+(Settings → System → Display → Scale). Sign out and back in if the app looks
+blurry. 300 % appears only on a high-resolution screen; if it isn't offered,
+note that. Write down, for every step that fails, the scale and what you saw.
+These were already passed on the VM at 100 %: the tray menu, close-to-tray,
+the Explorer restart, the resize grips, maximise and restore, the move by the
+top bar, the second launch, `--minimized`, `taskkill`, the stuck-engine restart.
+Repeat them here quickly anyway.
+
+**Tray**
+
+| Step | What to look for |
+|---|---|
+| 1. Hover over the tray icon. Left-click it, then right-click it. | The tooltip says "CachyQ Virtual Audio Mixer". Both clicks open a two-item menu: Show mixer, Quit. (The `^` flyout closes when the pointer moves; drag the icon onto the taskbar first.) |
+| 2. Task Manager → Windows Explorer → Restart. | The icon is back **within 2 s** of the taskbar coming back. |
+
+**Icon colours**: the tray icon *and* the window's taskbar button. Change the
+taskbar's theme at Settings → Personalization → Colors → *Choose your mode*
+(Light or Dark; with *Custom*, it is *Choose your default Windows mode*). Set
+MAIN APP in the app's Colors panel (gear → Colors). Do all eight cells:
+
+| MAIN APP | Light taskbar | Dark taskbar |
+|---|---|---|
+| stock (RESET; `#3B3D3C`) | black | white |
+| `#29C878` | green | green |
+| `#FFFFFF` | black | white |
+| `#000000` | black | white |
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| 3. Switch the theme with Snipping Tool recording the taskbar. Then change MAIN APP. | Both icons redraw **within 2 s** of the switch or the change. The 2 s is judged here, not on the VM. | The recordings. The log's `app icon: …` lines carry the times. |
+| 4. Look at the icons at each scale. | Solid and sharp, with no faint glow. Clearly visible on both taskbars. | Zoomed screenshots (Win+Shift+S). |
+
+**Window**
+
+| Step | What to look for |
+|---|---|
+| 5. Close the window; run the app again; run it with `--minimized` while it runs; quit, then start it with `--minimized`; run `taskkill /IM cachyq-audio-mixer.exe` (no `/F`). | Close hides it to the tray. The second run shows the window, with one process in Task Manager. `--minimized` while running does nothing, and from cold it gives the tray icon only. `taskkill` hides the window to the tray. |
+| 6. Look at the window's outline. | There is no Windows border or shadow around the transparent margin. |
+| 7. Resize from all four corners and four sides: from rest, and with the pointer **already moving** as you press. Five tries each. | Every grip resizes on every try. |
+| 8. Drag by the top bar. Maximise with the button, then restore. | The window moves. Maximised, there is no margin. Restored, it is **808 × 428**, not the size it had before. |
+| 9. **Snapping**: Win+Left, Win+Right, then each **quarter** (Win+Left then Win+Up / Win+Down; Win+Right then Win+Up / Win+Down, including the **right-hand quarters**). Then a third from Snap Layouts (hover the maximise button). Drag away to un-snap. Then drag the window flush against a screen edge **without** snapping. | A snapped window has **no margin on any edge**. Un-snapping brings the margin back. The window that was only dragged flush keeps its margin. With a second monitor at another scale, repeat once there. |
+| 10. **Knob turn**: drag any knob (gain or a dial). | The pointer hides and stays put while the turn follows the mouse. The turn doesn't stop at the screen edge, only at the knob's end. The pointer comes back where it was pressed. Esc cancels the turn (X-12). |
+| 11. Quit from the tray. | The process ends, and the icon goes at once, leaving no ghost icon. |
+
+Evidence: one note per scale (`WIN-19\100.txt` …) listing each step as
+pass or fail with what you saw, plus screenshots of any failure and the log
+of each scale's run.
+
+### WIN-21 · Shipped files: the part this PC checks
+
+The import tables, the notices file and the licence allow-list are read on
+the build machine by a session (they need `dumpbin` from the build tools).
+This PC checks **what the running app loads**:
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| 1. With CachyQ running, in PowerShell: `(Get-Process cachyq-audio-mixer).Modules \| Select-Object ModuleName, FileName \| Out-File C:\cachyq-evidence\WIN-21\modules.txt` | Every module is under `C:\Windows\…`, or is the app's own file under `C:\Program Files\CachyQ Virtual Audio Mixer\` (`lsp-plugins.clap` from `clap\`). WebView2's files are under its own Program Files folder. There is **no** `vcruntime140*.dll`, `msvcp140*.dll` or `ucrtbased.dll` from outside `C:\Windows`, and no GPL library. | `modules.txt` |
+| 2. Open `C:\Program Files\CachyQ Virtual Audio Mixer\`. | `LICENSE`, `THIRD-PARTY-NOTICES.md`, the LGPL text and the source offer for the LSP bundle are there, next to `clap\lsp-plugins.clap`. | `dir /s > WIN-21\files.txt` |
+
+### WIN-03 to WIN-05 with memory integrity on (WIN-11, UNKNOWN 13)
+
+These are the three rows above. Their times, run with memory integrity on, are what
+UNKNOWN 13 asks for. On the VM they were too slow. Write the measured times
+in the results table at the end.
+
+---
+
+## Part 3. The driver's open items (`driver/README.md`, W7)
+
+| Item | Steps | What to look for | Evidence |
+|---|---|---|---|
+| **Memory integrity timing** (UNKNOWN 13) | Covered by WIN-03 to WIN-05 above. Also run `cachyq-vadctl play "CachyQ (System)" 5000` with the reference chain and `rec` on Stream Mic. | The player delivers about 240 000 frames in 5 s (the `frames` value). On the VM it was 184 000 in 5.5 s, a late start. | Tool output. |
+| **Sleep** | The app running, a tone playing into System and recorded from Stream Mic (`play … 300000`, `rec … 300000`). Sleep, wait 1 min, wake. | No blue screen. The CachyQ endpoints are still active (`list`). The players either kept going or were told the device went and can open it again. The app's strips are online. | `list`, tool output, the log. |
+| **Hibernate** | In an administrator prompt, run `powercfg /hibernate on`. Then Start → Power → Hibernate (or `shutdown /h`). Power on. | As for sleep. | Same. |
+| **Emptying the working set** (W7 finding 1, fixed but never run) | **Optional; your call.** It needs Sysinternals **RAMMap**, a Microsoft download from learn.microsoft.com (Sysinternals → RAMMap), and nothing else. With the reference chain playing (`play` and `rec` for 2 minutes), run RAMMap → Empty → **Empty System Working Set**, five times, 10 s apart. Stronger: first turn Driver Verifier on for the driver (`verifier /standard /driver cachyqvad.sys`, restart; turn it off afterwards with `verifier /reset` and a restart). | No blue screen, and no gap in the recording (`longest_silence` small, `largest_step` ≤ 0.07). | Tool output. After a blue screen, `C:\Windows\Minidump\*.dmp`. |
+| **Capture read margin** (UNKNOWN 11) | The engine writes one period ahead of where Windows reads. With the reference chain, record B1 for **10 minutes** with memory integrity on, while the PC does other work: `cachyq-vadctl rec "CachyQ (Stream Mic)" 600000`. | `longest_silence` < 48 frames, `largest_step` ≤ 0.07. That shows the current lead is safe on real hardware. Whether a **smaller** lead would do can't be tested without a build that changes it (see "Not placed"). | Tool output. |
+
+If the PC ever shows a blue screen: write down the stop code shown, then after
+the restart copy `C:\Windows\Minidump\` and `C:\Windows\MEMORY.DMP` (if
+there) to `C:\cachyq-evidence\crash\`.
+
+---
+
+## Part 4. The tier-X checks again on Windows (spec 90 §9.1)
+
+Spec 90 §9.1 repeats on Windows the §8 checks that don't name a Linux tool or
+desktop, with Sound settings in place of `pw-dump`. This is the reading used
+here; it is also filed as a spec question.
+
+| X row | On Windows | What to look for | Evidence |
+|---|---|---|---|
+| X-01 | Done by WIN-05 (Quit, Ctrl-C, sign out). | As WIN-05 says. | WIN-05's. |
+| X-02 | Done by WIN-19 step 5. Also check that Sound settings lists **one** set of CachyQ devices. | No duplicates. | Screenshot. |
+| X-03 | Done by WIN-16 step 1. | | |
+| X-04 | Play music in a browser into Music. Switch to a profile that keeps Music, then to one that doesn't, then back. | **Windows form:** in the first switch the browser never pauses or jumps. In the second, without per-app routing, it ends on the default device (the System strip if the takeover is on) and **one** notice about routing shows. Coming back does **not** send it back to Music; that is the known limit of the first release (spec 70 §2.6). | The log, a screen recording. |
+| X-05 | Rename a virtual strip a browser is playing into. | The browser's or Windows' device list shows `CachyQ (<new name>)`, and the browser keeps playing. | Screenshot. |
+| X-06, X-08 | **Do not apply.** Assign-app moves nothing in the first Windows release, and there is no patchbay. | | |
+| X-07 | Done by WIN-16 step 3. | | |
+| X-09 | Turn takeover on in the app. Open Sound settings, then turn takeover off. | While it's on, `CachyQ (System)` is the default output; in the Sound control panel it is the default for both *Default Device* and *Default Communication Device*. Afterwards the previous speakers and headset defaults are back, each for its own role. The log has no `takeover unavailable` line. | Screenshots before, during and after, and the log. |
+| X-10 | Leave the app in the tray for 10 minutes with audio playing. Reopen it. | In Task Manager, the app's CPU use while it's hidden is near zero. The meters show live levels at once, with no stale peak and no blank canvas. | Task Manager screenshot. |
+| X-11 | Listen: a gate on a speaking voice, a compressor at 4:1 and −18 dB, a +6 dB presence lift, the limiter on the speakers. | No clicks on changes. The gate closes to a −24 dB floor, not to silence. The limiter holds peaks at −1 dB and doesn't raise quiet speech. (It needs the CLAP bundle; the log has no `CLAP bundle … missing` line.) | Notes, the log. |
+| X-12 | Done by WIN-19 step 10. | | |
+| X-13, X-14, X-16, X-20 | **Do not apply** (Flatpak, PipeWire, KDE, the Linux icon). WIN-22 A3 covers the 75 s quit, and WIN-19 covers the window and icon. | | |
+| X-15 | Run X-15's layout steps in the Windows window: drag columns, minimise one, resize small and large, reach the smallest size, maximise and restore, open menus near the right and bottom edges, resize slowly inward and outward. | As X-15 says: nothing overflows; the smallest mixer is 637 × 274 (full layout) or 484 × 357 (Mini); menus show all their items; the zoom only shrinks while the window shrinks and glides between scales. | Screenshots of anything wrong. |
+| X-17 | X-17's Mini-profile checks in the Windows window. | As X-17 says. | Same. |
+| X-18 | X-18 with an empty settings folder: rename `%APPDATA%\cachyq-audio-mixer` away first, and put it back afterwards. | As X-18 says. | Same. |
+| X-19 | The look at 150 %, maximised, compared with the design. | **The owner's call.** Note any differences. | Screenshots. |
+
+---
+
+## Part 5. Results
+
+Fill this in as you go: **pass**, **fail** (with the evidence file), or
+**waiting**.
+
+| Row | Result | Times measured / notes | Evidence |
+|---|---|---|---|
+| WIN-22 part 1 (release-signed) | **waiting** (UNKNOWN 2) | | |
+| WIN-22 part 2 (test-signed) | | | `WIN-22\` |
+| WIN-03 (memory integrity on) | | first-run appear: ___ s; later appear: ___ s; removal: ___ s | `WIN-03\` |
+| WIN-04 (memory integrity on) | | rename: ___ s | `WIN-04\` |
+| WIN-05 (memory integrity on) | | Quit ___ ms, Ctrl-C ___, sign out —, /F ___, End task ___, crash: not run | `WIN-05\` |
+| WIN-09 part 1 | | peak ___ | `WIN-09\` |
+| WIN-09 part 2 | | average ___ ms, largest ___ ms, queued periods 2 × ___ frames | `WIN-09\` |
+| WIN-16 | | | `WIN-16\` |
+| Capture-start underrun | | ran dry: ___ of 10 starts, at ___ s | `capture-start\` |
+| Sleep (device), Bluetooth open | | | `sleep\`, `bt\` |
+| WIN-19 at 100 / 150 / 200 / 300 % | | | `WIN-19\` |
+| WIN-21 (loaded modules) | | | `WIN-21\` |
+| Driver: sleep, hibernate | | | |
+| Driver: working set (optional) | | | |
+| Driver: capture margin | | | |
+| X rows of Part 4 | | | |
+
+---
+
+## Not placed: things this list cannot cover yet
+
+- **WIN-05's crash case.** WIN-05 asks for a test-only switch that aborts the
+  process in the middle of a block. No such switch is in the shipped app.
+  `taskkill /F` and End task cover the same driver cleanup, but not a crash.
+- **WIN-09 part 2's measurement.** There is no tool that plays an impulse and
+  measures the loopback delay. The echo-spacing method above includes a few
+  milliseconds of hardware and needs someone to read the WAVs afterwards. A
+  `cachyq-vadctl` step for this would make it exact.
+- **WIN-09 part 1's engine-inside latency.** It is only measurable by a test
+  build. The fake-driver test and W4's VM runs cover it.
+- **UNKNOWN 11's smaller lead.** Testing a lead below one period needs a build
+  where the lead can be changed. This list only shows that the current lead is safe.
+- **WIN-21's import tables** are read on the build VM, not here.
+- **The files of section 1.3** must be handed over by the coordinator. The
+  installer doesn't carry `cachyq-vadctl.exe` or the test certificate.
