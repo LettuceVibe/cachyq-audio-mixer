@@ -8,6 +8,7 @@
 
 pub mod app_icon;
 pub mod autostart;
+pub mod cursor_hold;
 pub mod edge_band;
 pub mod edge_resize;
 pub mod exit;
@@ -109,6 +110,10 @@ pub fn run() {
             }
         }))
         .invoke_handler(tauri::generate_handler![
+            cursor_hold::note_cursor,
+            cursor_hold::clip_cursor,
+            cursor_hold::unclip_cursor,
+            cursor_hold::restore_cursor,
             commands::get_state,
             commands::get_ui_prefs,
             commands::set_ui_prefs,

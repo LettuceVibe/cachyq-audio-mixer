@@ -19,10 +19,15 @@ export interface Lockable {
   ownerDocument: Pick<Document, "addEventListener" | "removeEventListener" | "exitPointerLock"> & {
     pointerLockElement: Element | null;
   };
-  requestPointerLock?: () => unknown;
+  requestPointerLock?: (options?: { unadjustedMovement?: boolean }) => unknown;
 }
 
-export function holdPointer(el: Lockable, onLost: () => void): PointerHold {
+export function holdPointer(
+  el: Lockable,
+  onLost: () => void,
+  /** The lock arrived; `raw` says it reads the mouse's raw movement (so the cursor itself may be pinned). */
+  onLocked?: (raw: boolean) => void,
+): PointerHold {
   const doc = el.ownerDocument;
   const locked = () => doc.pointerLockElement === (el as unknown as Element);
   /** A request is in flight: the grant (or refusal) has not arrived yet. */
@@ -30,6 +35,8 @@ export function holdPointer(el: Lockable, onLost: () => void): PointerHold {
   /** The lock was held at some point. */
   let held = false;
   let released = false;
+  /** The lock in flight asked for raw movement. */
+  let raw = false;
 
   const stop = () => {
     doc.removeEventListener("pointerlockchange", changed);
@@ -41,7 +48,10 @@ export function holdPointer(el: Lockable, onLost: () => void): PointerHold {
       // Granted after the drag was already over: undo it. The change event
       // this causes finds the pointer free and cleans up.
       if (released) doc.exitPointerLock();
-      else held = true;
+      else {
+        held = true;
+        onLocked?.(raw);
+      }
       return;
     }
     if (held && !released) {
@@ -59,14 +69,24 @@ export function holdPointer(el: Lockable, onLost: () => void): PointerHold {
   doc.addEventListener("pointerlockerror", failed);
   if (typeof el.requestPointerLock === "function") {
     pending = true;
-    try {
-      // Chromium answers with a promise that rejects when the request is refused.
-      const answer = el.requestPointerLock();
-      if (answer instanceof Promise) answer.catch(() => (pending = false));
-    } catch {
-      // Unsupported or refused: the drag simply keeps its visible cursor.
-      pending = false;
-    }
+    const ask = (rawMovement: boolean) => {
+      raw = rawMovement;
+      try {
+        // Chromium answers with a promise that rejects when the request is refused.
+        const answer = el.requestPointerLock?.(rawMovement ? { unadjustedMovement: true } : undefined);
+        if (answer instanceof Promise)
+          answer.catch(() => {
+            // Raw movement not offered: an ordinary lock, with a free cursor.
+            if (rawMovement && !released) ask(false);
+            else pending = false;
+          });
+      } catch {
+        // Unsupported or refused: the drag simply keeps its visible cursor.
+        if (rawMovement && !released) ask(false);
+        else pending = false;
+      }
+    };
+    ask(true);
   }
 
   return {

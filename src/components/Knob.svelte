@@ -6,6 +6,7 @@
   import { openMenu } from "../lib/state/ui.svelte";
   import { Detent, stepTo } from "../lib/utils/detent";
   import { knobAngle, knobT, knobValue, type KnobSpec } from "../lib/utils/knob";
+  import { clipCursor, noteCursor, restoreCursor } from "../lib/utils/cursorHold";
   import { holdPointer, type PointerHold } from "../lib/utils/pointerHold";
   import { clamp, roundTo } from "../lib/utils/round";
   import { screenScale } from "../lib/utils/screen";
@@ -106,7 +107,8 @@
     detent.begin(pos, tDefault);
     turning = true;
     onturnstart?.();
-    hold = holdPointer(el, cancel);
+    noteCursor();
+    hold = holdPointer(el, cancel, (raw) => raw && turning && clipCursor());
     document.addEventListener("mousemove", onmousemove);
     document.addEventListener("mouseup", finish);
     document.addEventListener("visibilitychange", onHidden);
@@ -128,7 +130,9 @@
 
   function stop() {
     turning = false;
+    const wasLocked = document.pointerLockElement != null;
     hold?.release();
+    restoreCursor(wasLocked);
     hold = null;
     document.removeEventListener("mousemove", onmousemove);
     document.removeEventListener("mouseup", finish);
