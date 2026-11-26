@@ -18,6 +18,7 @@
   import EqPanel from "./components/EqPanel.svelte";
   import Frame from "./components/Frame.svelte";
   import EasyRoute from "./components/EasyRoute.svelte";
+  import KeyBinds from "./components/KeyBinds.svelte";
   import StripRack from "./components/StripRack.svelte";
   import { startHotkeys } from "./lib/state/hotkeys";
   import TopBar from "./components/TopBar.svelte";
@@ -84,6 +85,7 @@
     {#if ui.colorStrip !== null}<VoiceColorPanel strip={ui.colorStrip} />{/if}
     {#if ui.colorsOpen}<ColorsPanel />{/if}
     {#if ui.easyRouteOpen && mixer.connected}<EasyRoute />{/if}
+    {#if ui.keyBindsOpen && mixer.connected}<KeyBinds />{/if}
   {/snippet}
   {#snippet layer()}
     <ContextMenu />

@@ -83,6 +83,7 @@
       onclick={() => prefs.setEasyRoute(!prefs.easyRoute.on)}><span class="switch" class:on={prefs.easyRoute.on}></span></button
     >
   </div>
+  <button class="mi" onclick={() => run(() => (ui.keyBindsOpen = true))}>Binds</button>
   <div class="msep"></div>
   <div class="mlabel">Inputs</div>
   {#each addStripItems() as item (item.label)}

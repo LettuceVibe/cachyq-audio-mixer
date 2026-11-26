@@ -28,6 +28,8 @@ class UiState {
   colorStrip = $state<number | null>(null);
   /** The Easy route window is open (owner request, 2026-11-12). */
   easyRouteOpen = $state(false);
+  /** The Key binds panel (General settings) is open. */
+  keyBindsOpen = $state(false);
   /** The Colors settings panel (knob + meter colours) is open. */
   colorsOpen = $state(false);
   /** Where the Colors panel was left, so it reopens there: tab, swatch, and
