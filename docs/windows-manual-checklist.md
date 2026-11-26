@@ -347,7 +347,8 @@ its "Voice Clarity" noise suppression on CachyQ's capture endpoints in that
 mode, and a tone arrived about 30 dB down. The driver now makes them line-in
 endpoints, which Windows leaves alone. This row checks that on this PC; the
 VM ran an Insider build of Windows 11, so note this PC's Windows version
-(`winver`). The pass mark is spec 90 WIN-32's.
+(`winver`). The pass mark is spec 90 WIN-32's (spec 20d0b2b). WIN-32 is in
+**GATE-W2** (the VM) and **GATE-W4** (this PC).
 
 Use the reference chain, then the same with System routed to **B2 only**.
 Keep `CACHYQ_VADCTL_RAW` cleared (`set CACHYQ_VADCTL_RAW=`) except where a
@@ -359,7 +360,7 @@ step sets it.
 | 2. **Tone, default mode.** Console 1: `cachyq-vadctl play "CachyQ (System)" 15000`. Console 2, a second later: `cachyq-vadctl rec-after "CachyQ (Stream Mic)" 10000 500 > WIN-32\b1-tone-default.txt`. | Note the peak and `largest_step`. | the file |
 | 3. **Tone, raw mode.** In console 2, `set CACHYQ_VADCTL_RAW=capture`, repeat step 2 into `b1-tone-raw.txt`, then `set CACHYQ_VADCTL_RAW=`. | The default peak is within **±0.1 dB** of the raw peak (a ratio from 0.9886 to 1.0116; at 0.5000 raw, 0.4943 to 0.5058). Both are 0.5 (±0.1 dB), and `largest_step` is about the same in both, at most 0.07. | the file |
 | 4. **Impulse, default mode.** `cachyq-vadctl latency "CachyQ (System)" "CachyQ (Stream Mic)" 20 500 1 > WIN-32\b1-impulse-default.txt` (the last `1` makes each impulse a single sample). | All 20 arrive. The *loudest sample recorded* is 0.5 (±0.1 dB: 0.4943 to 0.5058). | the file |
-| 5. **Impulse, raw mode.** `set CACHYQ_VADCTL_RAW=capture`, repeat step 4 into `b1-impulse-raw.txt`, then `set CACHYQ_VADCTL_RAW=`. | The default run's *from the write* average is no more than **1 ms** above the raw run's. In the VM, before the fix, it was about 31 ms. | the file |
+| 5. **Impulse, raw mode.** `set CACHYQ_VADCTL_RAW=capture`, repeat step 4 into `b1-impulse-raw.txt`, then `set CACHYQ_VADCTL_RAW=`. | The default run's *from the write* average is within **48 frames** (1 ms at the endpoints' 48 kHz) of the raw run's, either way. In the VM, before the fix, it was about 31 ms later. | the file |
 | 6. Route System to **B2 only**, and repeat steps 2 to 5 on `CachyQ (Aux)` (files `b2-…`). | As for B1. | the files |
 | 7. Optional: record B1 with *Sound Recorder* for 10 s while the tone plays, and listen. | A steady, clean tone, not a faint or pumping one. | the recording |
 
@@ -510,7 +511,7 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 | WIN-28 (extra), soon after start / after 1 h | | back online in ___ s / ___ s; same ids; profile unchanged | `WIN-28\` |
 | WIN-09 part 1 | | peak ___ | `WIN-09\` |
 | WIN-09 part 2 | | baseline ___ ms; mixer ___ ms avg, ___ ms largest; added ___ ms; queued periods 2 × ___ frames | `WIN-09\` |
-| WIN-32 (B1, B2) | | effects: ___; tone default/raw ___ / ___; impulse peak ___; arrival default − raw ___ ms | `WIN-32\` |
+| WIN-32 (B1, B2) | | effects: ___; tone default/raw ___ / ___; impulse peak ___; arrival default − raw ___ ms (limit 48 frames = 1 ms) | `WIN-32\` |
 | WIN-16 | | | `WIN-16\` |
 | Capture-start underrun | | ran dry: ___ of 10 starts, at ___ s | `capture-start\` |
 | Sleep (device), Bluetooth open | | | `sleep\`, `bt\` |
