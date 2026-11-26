@@ -32,13 +32,13 @@ function Say($text) {
 $env:CACHYQ_TEST_DRIVER = '1'
 $name = 'CachyQ (Test Cycle)'
 
-# The driver's block of `verifier /query`, whole, and its non-paged figures.
+# The driver's block of `verifier /query`, whole, and its pool figures (NonPaged / Paged).
 function Pool($when) {
     $all = (& verifier /query 2>&1 | Out-String)
     $at = $all.IndexOf('cachyqvad.sys')
     $block = if ($at -ge 0) { $all.Substring($at, [Math]::Min(1500, $all.Length - $at)) } else { '' }
     Set-Content -Path (Join-Path $Out "verifier-$when.txt") -Value $all
-    $figures = @($block -split "`r?`n" | Where-Object { $_ -match 'NonPaged' } | ForEach-Object { $_.Trim() })
+    $figures = @($block -split "`r?`n" | Where-Object { $_ -match 'Pool (Allocations|Bytes)' } | ForEach-Object { $_.Trim() })
     Say ("pool {0}: {1}" -f $when, $(if ($at -lt 0) { 'cachyqvad.sys is not in verifier /query: is Driver Verifier on for it?' } else { $figures -join '; ' })) | Out-Null
     return $figures
 }
