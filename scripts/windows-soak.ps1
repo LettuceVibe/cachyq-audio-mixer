@@ -30,7 +30,10 @@
 # - writes the engine's private memory and handle count, and Driver
 #   Verifier's pool figures for the driver, at the start, at 1 h and every
 #   hour after, to soak.csv;
-# - at the end, quits the app and writes the recorder's and players' reports.
+# - at the end, quits the app through its normal exit path (the end-of-session
+#   messages, so the engine writes its stop line, which the log copies here),
+#   killing it only if it has not left after -QuitSeconds, and writes the
+#   recorder's and players' reports.
 # The judgement against the row's limits is made from those files and the
 # app's log (%LOCALAPPDATA%\cachyq-audio-mixer\logs).
 
@@ -46,7 +49,10 @@ param(
     [int] $CycleSeconds = 600,
     # How often the window is shown, sampled and hidden (60: every hour, as
     # the row says; shorter for a trial run).
-    [double] $WindowMinutes = 60
+    [double] $WindowMinutes = 60,
+    # How long the app has to leave after the end-of-session messages before
+    # it is killed.
+    [int] $QuitSeconds = 30
 )
 
 $ErrorActionPreference = 'Stop'
@@ -71,6 +77,7 @@ namespace Soak {
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
         [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
         [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] public static extern IntPtr SendMessageTimeoutW(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
         // The process's top-level windows that have a title.
         public static List<IntPtr> Titled(uint pid) {
             var found = new List<IntPtr>();
@@ -92,6 +99,9 @@ namespace Soak {
 }
 '@
 $WM_CLOSE = 0x0010
+$WM_QUERYENDSESSION = 0x0011
+$WM_ENDSESSION = 0x0016
+$SMTO_ABORTIFHUNG = 0x0002
 
 # The app's main window, by its title: the process also owns a console
 # window and a tray helper, and closing the console would end the app.
@@ -105,6 +115,29 @@ function Show-Window {
     Start-Sleep -Seconds 5
     $shown = Visible-Windows
     Say ("window shown: {0} visible window(s) {1}" -f $shown.Count, (($shown | ForEach-Object { [Soak.Win]::Title($_) }) -join ', '))
+}
+# The app's normal exit path, the one that writes the engine's stop line
+# (the audio thread's totals, which the row reports): the end-of-session
+# messages Windows sends at a logoff, to the main window, shown or hidden.
+# It works for a build with or without a console. Only if the app has not
+# ended after $QuitSeconds is it killed, and the log says so.
+function Quit-App {
+    $main = @([Soak.Win]::Titled([uint32]$proc.Id) | Where-Object { [Soak.Win]::Title($_) -eq $MainTitle })
+    if ($main.Count -eq 0) {
+        Say "quit: no window titled $MainTitle"
+    } else {
+        $r = [IntPtr]::Zero
+        [Soak.Win]::SendMessageTimeoutW($main[0], $WM_QUERYENDSESSION, [IntPtr]::Zero, [IntPtr]::Zero, $SMTO_ABORTIFHUNG, 5000, [ref]$r) | Out-Null
+        # The app leaves while it handles this one, so the call may come back
+        # with no answer: that is the normal case.
+        [Soak.Win]::SendMessageTimeoutW($main[0], $WM_ENDSESSION, [IntPtr]1, [IntPtr]::Zero, $SMTO_ABORTIFHUNG, 10000, [ref]$r) | Out-Null
+    }
+    if ($proc.WaitForExit($QuitSeconds * 1000)) {
+        Say "quit: the app left through its exit path (exit $($proc.ExitCode))"
+    } else {
+        Stop-Process -Id $proc.Id -Force
+        Say "quit: the app had not ended $QuitSeconds s after the end-of-session messages; it was killed (Stop-Process), so its log has no stop line"
+    }
 }
 function Hide-Window {
     foreach ($h in (Visible-Windows)) { [Soak.Win]::PostMessageW($h, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
@@ -189,7 +222,11 @@ Sample $started $proc
 Say "recorder: $((Get-Content (Join-Path $Out 'recorder.txt') -ErrorAction SilentlyContinue) -join ' / ')"
 # The players end on their own a minute after the recorder.
 foreach ($p in @($play1, $play2)) { if (-not $p.WaitForExit(180000)) { $p.Kill() } }
-# The row judges nothing about how the app ends; it is stopped.
-if (-not $proc.HasExited) { Stop-Process -Id $proc.Id }
+# The app ends through its normal exit path, so the engine writes its stop
+# line (the row reports its figures).
+if (-not $proc.HasExited) { Quit-App }
+$appLog = Join-Path $env:LOCALAPPDATA 'cachyq-audio-mixer\logs\cachyq-audio-mixer.log'
+$stopLine = Select-String -Path $appLog -Pattern 'the audio thread ran' -ErrorAction SilentlyContinue | Select-Object -Last 1
+if ($stopLine) { Say "engine: $($stopLine.Line)" } else { Say "engine: no stop line in $appLog" }
 Say "players: $((Get-Content (Join-Path $Out 'player1.txt') -ErrorAction SilentlyContinue) -join ' / ') ; $((Get-Content (Join-Path $Out 'player2.txt') -ErrorAction SilentlyContinue) -join ' / ')"
 Say "done; the app's log is in $env:LOCALAPPDATA\cachyq-audio-mixer\logs"
