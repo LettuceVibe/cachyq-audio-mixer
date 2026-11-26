@@ -109,6 +109,8 @@
     hold = holdPointer(el, cancel);
     document.addEventListener("mousemove", onmousemove);
     document.addEventListener("mouseup", finish);
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("blur", finish);
     window.addEventListener("keydown", onEscape, true);
   }
 
@@ -130,7 +132,16 @@
     hold = null;
     document.removeEventListener("mousemove", onmousemove);
     document.removeEventListener("mouseup", finish);
+    document.removeEventListener("visibilitychange", onHidden);
+    window.removeEventListener("blur", finish);
     window.removeEventListener("keydown", onEscape, true);
+  }
+
+  /** The window was hidden or deactivated while the button was held: the
+   *  release would never arrive, so the turn ends here, keeping its value,
+   *  rather than carrying on at the next mouse move from a stale position. */
+  function onHidden() {
+    if (document.visibilityState !== "visible") finish();
   }
 
   function finish() {

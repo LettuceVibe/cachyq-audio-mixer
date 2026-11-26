@@ -27,6 +27,7 @@ import BusStrip from "./BusStrip.svelte";
 import ContextMenu from "./ContextMenu.svelte";
 import DeviceMenu from "./DeviceMenu.svelte";
 import DynamicsPanel from "./DynamicsPanel.svelte";
+import Fader from "./Fader.svelte";
 import ColorsPanel from "./ColorsPanel.svelte";
 import InputStrip from "./InputStrip.svelte";
 import ProfileMenu from "./ProfileMenu.svelte";
@@ -316,6 +317,46 @@ describe("Knob press keeps the press's mouse events (build regression)", () => {
     document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 50, clientY: 40 }));
     flushSync();
     expect(spy.mock.calls.length, "after release, movement no longer turns it").toBe(calls);
+  });
+});
+
+describe("A press whose release never arrives does not stay armed", () => {
+  /** The window can be hidden (or lose focus) while a button is held, and the
+   *  mouseup or pointerup then never comes. The turn or drag must end at that
+   *  point: otherwise the next move over the page carries it on from a stale
+   *  position and changes a gain nobody pressed. */
+  it("a knob turn ends when the window loses focus", () => {
+    const spy = vi.spyOn(mixer, "setGate").mockImplementation(() => {});
+    const root = render(InputStrip, { strip: mixer.strip(1)! });
+    const knob = must(root.querySelector('[role="slider"][aria-label="GATE"]'), "GATE knob");
+    knob.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 50, clientY: 100, button: 0 }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 50, clientY: 90 }));
+    flushSync();
+    expect(spy, "the turn works while the window has focus").toHaveBeenCalled();
+    window.dispatchEvent(new Event("blur"));
+    flushSync();
+    const calls = spy.mock.calls.length;
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 50, clientY: 20 }));
+    flushSync();
+    expect(spy.mock.calls.length, "after the focus loss, movement does not turn it").toBe(calls);
+  });
+
+  it("a fader drag ends when the window loses focus", () => {
+    const changes: number[] = [];
+    const commits: number[] = [];
+    const root = render(Fader, { value: 0, onchange: (db: number) => changes.push(db), oncommit: () => commits.push(1) });
+    const fader = must(root.querySelector('[role="slider"]'), "fader");
+    fader.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true, clientX: 10, clientY: 100, button: 0 }));
+    fader.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 10, clientY: 90 }));
+    flushSync();
+    const moved = changes.length;
+    expect(moved, "the press and the move changed the gain").toBeGreaterThan(1);
+    window.dispatchEvent(new Event("blur"));
+    flushSync();
+    expect(commits.length, "the drag was committed once").toBe(1);
+    fader.dispatchEvent(new MouseEvent("pointermove", { bubbles: true, clientX: 10, clientY: 10 }));
+    flushSync();
+    expect(changes.length, "after the focus loss, movement does not change it").toBe(moved);
   });
 });
 

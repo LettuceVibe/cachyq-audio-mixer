@@ -127,7 +127,11 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={onWindowKeydown} />
+<!-- A drag whose release never arrives (the window hidden or deactivated while a
+     button is held) must not stay armed: the next pointer move would carry it on
+     from a stale position. -->
+<svelte:window onkeydowncapture={onWindowKeydown} onblur={end} />
+<svelte:document onvisibilitychange={() => document.visibilityState !== "visible" && end()} />
 
 <div
   bind:this={el}
@@ -145,6 +149,7 @@
   {onpointermove}
   {onpointerup}
   onpointercancel={onpointerup}
+  onlostpointercapture={end}
   ondblclick={() => once(0)}
   {onkeydown}
   {oncontextmenu}
