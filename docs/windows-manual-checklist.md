@@ -108,8 +108,20 @@ The other steps of the tool are used in the rows below: `wait-active NAME MS`,
 `wait-inactive NAME MS` (NAME matches any endpoint whose name contains it),
 `play NAME MS` (a 1 kHz tone at half scale), `rec NAME MS` (records and
 reports the peak, the longest run of exact zeros and the largest sample
-step), and `check`, `check-limit`, `check-hello-race` (the driver's own
-checks, run only while the app is **not** running).
+step), `rec-after NAME MS SKIP` (the same, measuring only what arrives after
+the first SKIP ms), `play-hz NAME MS HZ` (a tone of any pitch), `effects NAME`
+(the processing Windows lists for the endpoint), `latency OUT IN N GAP`
+(WIN-09 part 2), and `check`, `check-limit`, `check-hello-race` (the driver's
+own checks, run only while the app is **not** running).
+
+**Record the B buses in raw mode.** Windows runs noise suppression on
+CachyQ's capture endpoints in its default mode (W4's finding, spec question
+e0533a6). It cuts a steady tone by about 30 dB and adds about 31 ms. Until
+the spec answers, run `set CACHYQ_VADCTL_RAW=capture` in the tool console
+before every `rec`, `rec-after` or `latency` on `CachyQ (Stream Mic)` or
+`CachyQ (Aux)`. The only exception is the row "Windows' processing on the
+capture endpoints", which compares both modes. (`=1` makes both sides raw,
+and `=render` only the player.)
 
 ### 1.6 Install order, with WIN-22's first half on the way
 
@@ -286,15 +298,42 @@ epoch at Hello was the case that failed before (spec 70 §1.5).
 | 1. Console 1: `cachyq-vadctl play "CachyQ (System)" 20000`. Console 2, a second later: `cachyq-vadctl rec "CachyQ (Stream Mic)" 10000`. | The recorder's peak is 0.5 (−6.02 dBFS) ±1.5 dB, meaning between 0.42 and 0.59. Its `longest_silence` is small (no gap), and its `largest_step` is at most 0.07. In the app, the System and B1 meters show a peak of about −6 and an RMS of about −9 dBFS. | Both outputs, and a screenshot of the meters. |
 | 2. Engine-inside latency (960 frames at most). | **Not measurable by hand.** It is covered by the engine test against the fake driver (480 frames) and W4's runs. If the coordinator provides a test build with the measurement, run it here. | |
 
-**Part 2: through real hardware.** Connect the loopback cable from output O to input I.
+**Part 2: through real hardware.** Connect the loopback cable from output O
+to input I. Run `cachyq-vadctl list` to get their names as Windows gives
+them; below they're `<O>` and `<I>`. Turn I's level to where a 1 ms impulse
+at half scale arrives clearly but not clipped. Make sure nothing else plays
+or records on O or I. The tool counts "stray loud moments" and warns if it
+hears anything else.
+
+`latency OUT IN N GAP` plays N impulses of 1 ms at half scale, GAP ms apart,
+into OUT, and times when each one arrives at IN. It prints each impulse's
+time, then a summary line: *from the write average … ms, largest … ms; from
+the play-out average … ms, largest … ms; … frames queued ahead*. In the VM,
+System to Stream Mic measured 93.3 ms on average, 62–63 ms with the capture
+side raw.
 
 | Step | What to look for | Evidence |
 |---|---|---|
-| 1. In the app, add a hardware strip on input I and route it **only** to an A bus on output O. Set the A bus fader to about −12 dB. The loop then gives a train of echoes that dies away. | | Screenshot of the routing. |
-| 2. Play one short click into O: tap the microphone, or play a click file into the A bus's device. Record input I with a recorder that saves a WAV (for example *Sound Recorder* with I chosen as its device). Do this 20 times. | The echoes are evenly spaced. **The spacing is the delay the mixer adds, plus a few milliseconds of hardware.** The limit is Windows' engine buffering, plus the render device's queued periods, plus **40 ms**, on average over the 20. Report the **average** and the **largest** spacing. | The WAV files. A session can measure the spacing from them. |
-| 3. From the log, copy the lines `capturing from …` and `playing to …` for I and O. | They give each device's rate and period (`period_frames`). The engine keeps **two** of the device's periods queued. That count is recorded for the one-or-two-periods decision (spec 70 §2.3). | `WIN-09\loopback.log` |
+| 1. **The hardware alone (the baseline).** Make sure the app doesn't route anything to O and has no strip on I, or quit it. In the tool console, run `set CACHYQ_VADCTL_RAW=capture`, then `cachyq-vadctl latency "<O>" "<I>" 20 500 > WIN-09\baseline.txt`. | All 20 impulses arrive, with no strays. This is Windows' own render and capture buffering plus the cable and converters. | `baseline.txt` |
+| 2. **Through the mixer.** Start the app. Route the System strip **only** to an A bus on O. Don't put a hardware strip on I, or route one to nothing, so there's no feedback loop. Set gate, compressor, EQ and the limiter off, and keep strip and bus at 0 dB. In the same console, run `cachyq-vadctl latency "CachyQ (System)" "<I>" 20 500 > WIN-09\mixer.txt`. | All 20 arrive, with no strays. **The delay the mixer adds** is mixer.txt's *from the play-out* average minus baseline.txt's. The limit is the render device's queued periods plus **40 ms**, on average over the 20 (spec 90 WIN-09; Windows' own buffering is in both runs and cancels out). Note the **largest** of the 20 too. | `mixer.txt` |
+| 3. From the log, copy the `playing to …` line for O. | It gives O's rate and period (`period_frames`). The engine keeps **two** of O's periods queued. That count is recorded for the one-or-two-periods decision (spec 70 §2.3). | `WIN-09\loopback.log` |
+| 4. Repeat steps 1 and 2 with `GAP` 1000 if any impulse was lost, and once with the PC busy. | The same within a few ms. | `baseline-2.txt`, `mixer-2.txt` |
 
-(A proper measuring tool for part 2 is not built; see "Not placed".)
+### Windows' processing on the capture endpoints `waiting` (spec question e0533a6)
+
+W4 found in the VM that Windows lists **noise suppression on** for both
+CachyQ capture endpoints in default mode, which a program cannot switch. A
+default-mode recorder got a 1 kHz tone at about 30 dB down. In raw mode it
+was clean. The spec hasn't decided yet whether the driver must turn this off,
+so this row only **records what this PC does**. It's marked waiting, not
+failed. Use the reference chain.
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| 1. In the tool console (with `CACHYQ_VADCTL_RAW` **not** set: run `set CACHYQ_VADCTL_RAW=` first), run `cachyq-vadctl effects "CachyQ (Stream Mic)" effects "CachyQ (Aux)" effects "CachyQ (System)" effects "<your USB mic>" > effects\list.txt`. | For each endpoint, every effect Windows lists, on or off, and whether a program can switch it. Note whether noise suppression is on for the two CachyQ inputs, as in the VM. | `list.txt` |
+| 2. **Default mode.** Console 1: `cachyq-vadctl play "CachyQ (System)" 15000`. Console 2, a second later: `cachyq-vadctl rec-after "CachyQ (Stream Mic)" 10000 1000 > effects\default.txt`. | Note the peak. In the VM it was 0.013 to 0.04 after the first moment, where it should be 0.5. | `default.txt` |
+| 3. **Raw mode.** In console 2, run `set CACHYQ_VADCTL_RAW=capture`. Repeat step 2, saving to `effects\raw.txt`. | The peak is 0.5 (0.42 to 0.59), and `largest_step` is at most 0.07. | `raw.txt` |
+| 4. Optional: record B1 with *Sound Recorder* for 10 s while the tone plays, and listen. | Note whether it sounds like the tone or like a faint, pumping one. That's what a chat or streaming program would get. | The recording. |
 
 ### WIN-16 · Hardware devices, memory integrity on
 
@@ -442,7 +481,8 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 | WIN-07 (extra, debug build) | | longest silence ___ frames, free-running ___ | `WIN-07\` |
 | WIN-28 (extra), soon after start / after 1 h | | back online in ___ s / ___ s; same ids; profile unchanged | `WIN-28\` |
 | WIN-09 part 1 | | peak ___ | `WIN-09\` |
-| WIN-09 part 2 | | average ___ ms, largest ___ ms, queued periods 2 × ___ frames | `WIN-09\` |
+| WIN-09 part 2 | | baseline ___ ms; mixer ___ ms avg, ___ ms largest; added ___ ms; queued periods 2 × ___ frames | `WIN-09\` |
+| Windows' processing on the capture endpoints | **waiting** (spec question e0533a6) | default-mode peak ___ / raw ___ | `effects\` |
 | WIN-16 | | | `WIN-16\` |
 | Capture-start underrun | | ran dry: ___ of 10 starts, at ___ s | `capture-start\` |
 | Sleep (device), Bluetooth open | | | `sleep\`, `bt\` |
@@ -457,10 +497,6 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 
 ## Not placed: things this list cannot cover yet
 
-- **WIN-09 part 2's measurement.** There is no tool that plays an impulse and
-  measures the loopback delay. The echo-spacing method above includes a few
-  milliseconds of hardware and needs someone to read the WAVs afterwards. A
-  `cachyq-vadctl` step for this would make it exact.
 - **WIN-09 part 1's engine-inside latency.** It is only measurable by a test
   build. The fake-driver test and W4's VM runs cover it.
 - **WIN-21's import tables** are read on the build VM, not here.
