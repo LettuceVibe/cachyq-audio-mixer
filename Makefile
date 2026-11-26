@@ -95,6 +95,7 @@ handover-windows: installer
 	@test "$$OS" = Windows_NT || { echo "make handover-windows runs on Windows (the test VM) only"; exit 2; }
 	cargo build --release -p cachyq-vadctl
 	cargo build -p cachyq-audio-mixer --features tauri/custom-protocol
+	CARGO_TARGET_DIR=target/soak CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release -p cachyq-audio-mixer --features tauri/custom-protocol
 	packaging/windows/handover.sh build/windows/handover
 
 test-ui: node_modules
