@@ -5,7 +5,8 @@
 //! Linux the shell watches the GTK top-level's `window-state-event` and keeps
 //! the four per-edge flags here; the command "get window tiled" answers them
 //! and every change goes to the interface as the window-tiled notice. On every
-//! other platform nothing is connected and the flags stay all `false`.
+//! other platform but Windows nothing is connected and the flags stay all
+//! `false`; Windows tells a snapped window by its shape (`snapped_edges`).
 //! The same Linux handlers also feed the window-geometry holder of §7.18.
 
 use std::sync::{Arc, Mutex};
@@ -53,6 +54,37 @@ impl TiledState {
         *kept = new;
         true
     }
+}
+
+/// A rectangle in screen pixels: `right` and `bottom` are exclusive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// How far an edge may be from the work area's and still be flush with it.
+const FLUSH: i32 = 2;
+
+/// Windows reports no tiled state, so a snapped window is told by its shape:
+/// not maximised, and either a column (flush with the work area's top and
+/// bottom and one side, narrower than the work area) or a quarter (flush with
+/// a corner, half the work area wide and high). A snapped window is tiled on
+/// all four edges, as the Linux desktop reports a half-tiled one; any other
+/// window is tiled on none.
+pub fn snapped_edges(win: Rect, work: Rect, maximized: bool) -> Tiled {
+    let flush = |a: i32, b: i32| (a - b).abs() <= FLUSH;
+    let (w, h) = (win.right - win.left, win.bottom - win.top);
+    let (ww, wh) = (work.right - work.left, work.bottom - work.top);
+    let side = flush(win.left, work.left) || flush(win.right, work.right);
+    let band = flush(win.top, work.top) && flush(win.bottom, work.bottom);
+    let corner = side && (flush(win.top, work.top) || flush(win.bottom, work.bottom));
+    let column = side && band && w < ww - FLUSH;
+    let quarter = corner && flush(w, ww / 2) && flush(h, wh / 2);
+    let all = !maximized && ww > 0 && wh > 0 && (column || quarter);
+    Tiled { top: all, right: all, bottom: all, left: all }
 }
 
 #[cfg(target_os = "linux")]
@@ -259,6 +291,39 @@ mod gtk_watcher {
 
 #[cfg(test)]
 mod tests {
+    const WORK: Rect = Rect { left: 0, top: 0, right: 1280, bottom: 752 };
+
+    fn all(v: bool) -> Tiled {
+        Tiled { top: v, right: v, bottom: v, left: v }
+    }
+
+    #[test]
+    fn a_half_a_quarter_and_a_column_are_snapped_and_the_rest_are_not() {
+        // Left and right halves (Win+Left, Win+Right).
+        assert_eq!(snapped_edges(Rect { left: 0, top: 0, right: 640, bottom: 752 }, WORK, false), all(true));
+        assert_eq!(snapped_edges(Rect { left: 640, top: 0, right: 1280, bottom: 752 }, WORK, false), all(true));
+        // A third column and a quarter in each corner.
+        assert_eq!(snapped_edges(Rect { left: 0, top: 0, right: 427, bottom: 752 }, WORK, false), all(true));
+        assert_eq!(snapped_edges(Rect { left: 640, top: 376, right: 1280, bottom: 752 }, WORK, false), all(true));
+        assert_eq!(snapped_edges(Rect { left: 0, top: 0, right: 640, bottom: 376 }, WORK, false), all(true));
+        // A pixel off still counts.
+        assert_eq!(snapped_edges(Rect { left: 0, top: 0, right: 641, bottom: 751 }, WORK, false), all(true));
+        // The default window, one dragged flush against an edge, and one
+        // that is full height but away from the sides.
+        assert_eq!(snapped_edges(Rect { left: 100, top: 100, right: 908, bottom: 528 }, WORK, false), all(false));
+        assert_eq!(snapped_edges(Rect { left: 0, top: 100, right: 808, bottom: 528 }, WORK, false), all(false));
+        assert_eq!(snapped_edges(Rect { left: 100, top: 0, right: 700, bottom: 752 }, WORK, false), all(false));
+    }
+
+    #[test]
+    fn maximised_and_the_full_work_area_are_not_snapped() {
+        let full = Rect { left: 0, top: 0, right: 1280, bottom: 752 };
+        assert_eq!(snapped_edges(full, WORK, true), all(false));
+        assert_eq!(snapped_edges(full, WORK, false), all(false));
+        assert_eq!(snapped_edges(Rect { left: 0, top: 0, right: 640, bottom: 752 }, WORK, true), all(false));
+        assert_eq!(snapped_edges(full, Rect { left: 0, top: 0, right: 0, bottom: 0 }, false), all(false));
+    }
+
     use super::*;
 
     #[test]

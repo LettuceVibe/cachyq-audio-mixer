@@ -9,9 +9,10 @@ use std::os::windows::io::IntoRawHandle;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cachyq_protocol::product::{APP, APP_NAME};
-use tauri::{AppHandle, Manager, Size, WebviewWindow, Window, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Size, WebviewWindow, Window, WindowEvent};
 use windows::core::BOOL;
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Console::{
     AttachConsole, GetConsoleWindow, SetConsoleCtrlHandler, SetStdHandle, ATTACH_PARENT_PROCESS, STD_ERROR_HANDLE,
     STD_OUTPUT_HANDLE,
@@ -20,11 +21,12 @@ use windows::Win32::UI::Shell::{
     DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, LoadIconW, IDI_APPLICATION, SM_CXSMICON, WM_SETTINGCHANGE};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, LoadIconW, IDI_APPLICATION, SM_CXSMICON, WM_SETTINGCHANGE, GetWindowRect};
 
 use crate::app::Shell;
 use crate::log_file::{self, Tee, TeeWriter};
 use crate::session_events::{console_event_leaves, on_window_message, Reply};
+use crate::tiled::{snapped_edges, Rect, TiledState, EVENT_WINDOW_TILED};
 use crate::window_geometry::MaximiseWatch;
 use crate::MAIN_WINDOW;
 
@@ -103,16 +105,52 @@ pub fn setup_window(app: &tauri::App) {
 static MAXIMISE: Mutex<MaximiseWatch> = Mutex::new(MaximiseWatch::new());
 
 /// Tauri's window events: leaving maximise restores 808 × 428 logical px
-/// (chapter 70 §3.5), once per transition.
+/// (chapter 70 §3.5), once per transition, and a snapped window is told to the
+/// page as tiled on every edge, as on Linux, so that it has no margin.
 pub fn on_window_event(window: &Window, event: &WindowEvent) {
-    if !matches!(event, WindowEvent::Resized(_)) || window.label() != MAIN_WINDOW {
+    if !matches!(event, WindowEvent::Resized(_) | WindowEvent::Moved(_)) || window.label() != MAIN_WINDOW {
         return;
     }
     let Ok(maximized) = window.is_maximized() else { return };
-    let restore = lock(&MAXIMISE).on_state(maximized);
-    if let Some((w, h)) = restore {
-        if let Err(e) = window.set_size(Size::Logical(tauri::LogicalSize::new(f64::from(w), f64::from(h)))) {
-            log::warn!("window: cannot restore the default size: {e}");
+    if matches!(event, WindowEvent::Resized(_)) {
+        let restore = lock(&MAXIMISE).on_state(maximized);
+        if let Some((w, h)) = restore {
+            if let Err(e) = window.set_size(Size::Logical(tauri::LogicalSize::new(f64::from(w), f64::from(h)))) {
+                log::warn!("window: cannot restore the default size: {e}");
+            }
+        }
+    }
+    report_tiled(window, maximized);
+}
+
+/// The window's rectangle and the work area of its monitor, in screen pixels.
+fn rects(window: &Window) -> Option<(Rect, Rect)> {
+    let hwnd = window.hwnd().ok()?;
+    // SAFETY: plain queries on the window's own handle; the out-structures
+    // are local and `cbSize` is set before the call that needs it.
+    unsafe {
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).ok()?;
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return None;
+        }
+        let w = info.rcWork;
+        Some((Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, Rect { left: w.left, top: w.top, right: w.right, bottom: w.bottom }))
+    }
+}
+
+/// Keeps the tiled flags for the window's shape and tells the page when they
+/// change (chapter 30 §7.16).
+fn report_tiled(window: &Window, maximized: bool) {
+    let Some((win, work)) = rects(window) else { return };
+    let tiled = snapped_edges(win, work, maximized);
+    let Some(state) = window.app_handle().try_state::<TiledState>() else { return };
+    if state.update(tiled) {
+        log::debug!("{}", tiled.log_line());
+        if let Err(e) = window.app_handle().emit(EVENT_WINDOW_TILED, tiled) {
+            log::warn!("window tiled: cannot tell the page ({e})");
         }
     }
 }
