@@ -16,9 +16,12 @@
 use std::sync::{Mutex, OnceLock};
 
 use cachyq_protocol::UiPrefs;
-use tauri::{AppHandle, Manager};
+use tauri::AppHandle;
+#[cfg(not(windows))]
+use tauri::Manager;
 
 use crate::prefs::clean_colour;
+#[cfg(not(windows))]
 use crate::MAIN_WINDOW;
 
 /// The stock MAIN APP colour (`MAIN_DEFAULT` in `src/lib/utils/mainColor.ts`;
@@ -222,6 +225,13 @@ impl IconSink for AppSink<'_> {
         crate::tray::set_icons(pictures);
     }
 
+    #[cfg(windows)]
+    fn window(&mut self, p: Picture) {
+        // The same black or white symbol as the tray's.
+        crate::tray::set_window_icon(self.0, &p);
+    }
+
+    #[cfg(not(windows))]
     fn window(&mut self, p: Picture) {
         if let Some(window) = self.0.get_webview_window(MAIN_WINDOW) {
             if let Err(e) = window.set_icon(tauri::image::Image::new_owned(p.rgba, p.size, p.size)) {

@@ -18,7 +18,7 @@ use cachyq_protocol::product::APP_NAME;
 use tauri::image::Image;
 use tauri::menu::{Menu, MenuEvent, MenuItem};
 use tauri::tray::{TrayIcon, TrayIconBuilder};
-use tauri::AppHandle;
+use tauri::{AppHandle, Manager};
 
 use crate::app::Shell;
 use crate::app_icon::{pick_tray_size, tray_ink, tray_ink_is_white, Picture, TRAY_SIZES};
@@ -58,12 +58,37 @@ fn system_uses_light_theme() -> Option<u32> {
     }
 }
 
-/// Draws the icon again after the taskbar's light or dark theme changed.
+/// The window's icon (the taskbar button, Alt-Tab), as the same black or
+/// white symbol as the tray's, and the handle that draws it again.
+static WINDOW: Mutex<Option<(AppHandle, Picture)>> = Mutex::new(None);
+
+/// Sets the window's icon from `p`, in the symbol's colour for this taskbar.
+pub fn set_window_icon(app: &AppHandle, p: &Picture) {
+    if let Ok(mut held) = WINDOW.lock() {
+        *held = Some((app.clone(), p.clone()));
+    }
+    draw_window_icon();
+}
+
+fn draw_window_icon() {
+    let Some((app, p)) = WINDOW.lock().ok().and_then(|g| g.clone()) else { return };
+    let white = tray_ink_is_white(system_uses_light_theme());
+    let image = Image::new_owned(tray_ink(&p.rgba, white), p.size, p.size);
+    if let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) {
+        if let Err(e) = window.set_icon(image) {
+            log::warn!("app icon: cannot set the window's icon: {e}");
+        }
+    }
+}
+
+/// Draws the tray icon and the window's icon again after the taskbar's light
+/// or dark theme changed.
 pub fn refresh() {
     let pictures = LAST.lock().map(|g| g.clone()).unwrap_or_default();
     if !pictures.is_empty() {
         set_icons(&pictures);
     }
+    draw_window_icon();
 }
 
 /// The picture for this system's notification-area size, from those offered,
