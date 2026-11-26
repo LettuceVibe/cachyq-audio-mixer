@@ -117,19 +117,50 @@ pub fn recolour(rgba: &mut [u8], m: &[[f64; 3]; 3]) {
 /// symbol its alpha is doubled, which makes the palm and its frame solid.
 pub const TRAY_INK_ALPHA_GAIN: u32 = 2;
 
-/// Whether the Windows tray symbol is white. It is black on a light taskbar
-/// and white only when the taskbar is dark: `system_uses_light_theme` is the
-/// value of `SystemUsesLightTheme` in the user's Personalize key (0 = dark
-/// taskbar); a missing value is a light taskbar.
-pub fn tray_ink_is_white(system_uses_light_theme: Option<u32>) -> bool {
-    system_uses_light_theme == Some(0)
+/// The red, green and blue of a `#RRGGBB` colour.
+fn rgb_of(hex: &str) -> Option<[u8; 3]> {
+    let h = hex.strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 
-/// The picture as a single-colour symbol: every pixel black or white, its
-/// alpha taken from the artwork's and multiplied by `TRAY_INK_ALPHA_GAIN`.
-pub fn tray_ink(rgba: &[u8], white: bool) -> Vec<u8> {
-    let ink = if white { 255 } else { 0 };
-    rgba.chunks_exact(4).flat_map(|px| [ink, ink, ink, (u32::from(px[3]) * TRAY_INK_ALPHA_GAIN).min(255) as u8]).collect()
+/// The colour the Windows tray symbol and window icon are drawn in. It is the
+/// MAIN APP colour; the stock colour (nothing chosen) is drawn black on a light
+/// taskbar and white on a dark one. Two exceptions keep it visible: a white or
+/// near-white colour on a light taskbar is drawn black, and a black or
+/// near-black one on a dark taskbar is drawn white. `system_uses_light_theme`
+/// is the value of `SystemUsesLightTheme` in the user's Personalize key (0 =
+/// dark taskbar); a missing value is a light taskbar.
+pub fn tray_ink_rgb(colour: &str, system_uses_light_theme: Option<u32>) -> [u8; 3] {
+    let dark_bar = system_uses_light_theme == Some(0);
+    let (black, white) = ([0, 0, 0], [255, 255, 255]);
+    let theme = if dark_bar { white } else { black };
+    if colour.eq_ignore_ascii_case(MAIN_DEFAULT) {
+        return theme;
+    }
+    let Some(rgb) = rgb_of(colour) else { return theme };
+    let luma = (0.2126 * f64::from(rgb[0]) + 0.7152 * f64::from(rgb[1]) + 0.0722 * f64::from(rgb[2])) / 255.0;
+    if !dark_bar && luma >= NEAR_WHITE {
+        black
+    } else if dark_bar && luma <= NEAR_BLACK {
+        white
+    } else {
+        rgb
+    }
+}
+
+/// How light a colour is (0 to 1) for "white or near white", and how dark for
+/// "black or nearly black".
+const NEAR_WHITE: f64 = 0.85;
+const NEAR_BLACK: f64 = 0.15;
+
+/// The picture as a single-colour symbol: every pixel `rgb`, its alpha taken
+/// from the artwork's and multiplied by `TRAY_INK_ALPHA_GAIN`.
+pub fn tray_ink(rgba: &[u8], rgb: [u8; 3]) -> Vec<u8> {
+    rgba.chunks_exact(4).flat_map(|px| [rgb[0], rgb[1], rgb[2], (u32::from(px[3]) * TRAY_INK_ALPHA_GAIN).min(255) as u8]).collect()
 }
 
 /// The pink sources, decoded once.
@@ -171,6 +202,9 @@ pub fn tray_pictures(colour: &str) -> Vec<Picture> {
 /// Where the icon goes: the tray item (its host is told the icon changed)
 /// and the window.
 pub trait IconSink {
+    /// The colour about to be shown, before `tray` and `window` get pictures
+    /// drawn in it (only Windows uses it).
+    fn colour(&mut self, _colour: &str) {}
     fn tray(&mut self, pictures: &[Picture]);
     fn window(&mut self, picture: Picture);
 }
@@ -199,6 +233,7 @@ impl Follower {
         if self.applied.as_deref() == Some(colour.as_str()) {
             return false;
         }
+        sink.colour(&colour);
         sink.tray(&tray_pictures(&colour));
         if let Some(p) = pictures(&colour, &[WINDOW_SIZE]).pop() {
             sink.window(p);
@@ -221,6 +256,11 @@ impl Follower {
 struct AppSink<'a>(&'a AppHandle);
 
 impl IconSink for AppSink<'_> {
+    #[cfg(windows)]
+    fn colour(&mut self, colour: &str) {
+        crate::tray::set_colour(colour);
+    }
+
     fn tray(&mut self, pictures: &[Picture]) {
         crate::tray::set_icons(pictures);
     }
@@ -281,19 +321,35 @@ pub fn after_save<E>(app: &AppHandle, saved: &Result<UiPrefs, E>) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn the_tray_ink_is_black_unless_the_taskbar_is_dark() {
-        assert!(!tray_ink_is_white(None));
-        assert!(!tray_ink_is_white(Some(1)));
-        assert!(tray_ink_is_white(Some(0)));
+    fn the_stock_colour_is_black_on_a_light_taskbar_and_white_on_a_dark_one() {
+        assert_eq!(tray_ink_rgb("#3B3D3C", None), [0, 0, 0]);
+        assert_eq!(tray_ink_rgb("#3b3d3c", Some(1)), [0, 0, 0]);
+        assert_eq!(tray_ink_rgb("#3B3D3C", Some(0)), [255, 255, 255]);
+    }
+
+    #[test]
+    fn a_chosen_colour_is_used_unless_it_would_disappear() {
+        // An ordinary colour is drawn as chosen on either taskbar.
+        assert_eq!(tray_ink_rgb("#29C878", Some(1)), [0x29, 0xC8, 0x78]);
+        assert_eq!(tray_ink_rgb("#29C878", Some(0)), [0x29, 0xC8, 0x78]);
+        // White and near white on a light taskbar become black, and are kept on a dark one.
+        assert_eq!(tray_ink_rgb("#FFFFFF", Some(1)), [0, 0, 0]);
+        assert_eq!(tray_ink_rgb("#F2F2F2", None), [0, 0, 0]);
+        assert_eq!(tray_ink_rgb("#FFFFFF", Some(0)), [255, 255, 255]);
+        // Black and near black on a dark taskbar become white, and are kept on a light one.
+        assert_eq!(tray_ink_rgb("#000000", Some(0)), [255, 255, 255]);
+        assert_eq!(tray_ink_rgb("#101010", Some(0)), [255, 255, 255]);
+        assert_eq!(tray_ink_rgb("#000000", Some(1)), [0, 0, 0]);
+        assert_eq!(tray_ink_rgb("#101010", Some(1)), [0x10, 0x10, 0x10]);
+        // A colour that cannot be read falls back to the theme's ink.
+        assert_eq!(tray_ink_rgb("nonsense", Some(0)), [255, 255, 255]);
     }
 
     #[test]
     fn the_tray_ink_is_one_colour_with_the_alpha_doubled() {
         let src = [10, 200, 30, 0, 90, 90, 90, 100, 1, 2, 3, 200, 255, 255, 255, 255];
-        let black = tray_ink(&src, false);
-        assert_eq!(black, vec![0, 0, 0, 0, 0, 0, 0, 200, 0, 0, 0, 255, 0, 0, 0, 255]);
-        let white = tray_ink(&src, true);
-        assert_eq!(white, vec![255, 255, 255, 0, 255, 255, 255, 200, 255, 255, 255, 255, 255, 255, 255, 255]);
+        assert_eq!(tray_ink(&src, [0, 0, 0]), vec![0, 0, 0, 0, 0, 0, 0, 200, 0, 0, 0, 255, 0, 0, 0, 255]);
+        assert_eq!(tray_ink(&src, [1, 2, 3]), vec![1, 2, 3, 0, 1, 2, 3, 200, 1, 2, 3, 255, 1, 2, 3, 255]);
     }
 
     use super::*;

@@ -1,8 +1,10 @@
 //! The tray item on Windows (chapter 70 §3.1): Tauri's own tray, whose
 //! Windows implementation uses the notification area's system interface and
 //! loads no GPL library. The same two menu items as on Linux, the tooltip,
-//! and the icon as a black or white symbol: black on a light taskbar, white
-//! only when the Windows taskbar is dark (it does not follow MAIN APP here).
+//! and the icon as a single-colour symbol in the MAIN APP colour, which is black
+//! (light taskbar) or white (dark taskbar) while none is chosen, and is drawn
+//! black or white where the colour would disappear against the taskbar
+//! (`tray_ink_rgb`).
 //!
 //! Explorer restarts: the notification area forgets every icon when Explorer
 //! does, and the item has to add itself again when Windows announces that the
@@ -21,7 +23,7 @@ use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::{AppHandle, Manager};
 
 use crate::app::Shell;
-use crate::app_icon::{pick_tray_size, tray_ink, tray_ink_is_white, Picture, TRAY_SIZES};
+use crate::app_icon::{pick_tray_size, tray_ink, tray_ink_rgb, Picture, MAIN_DEFAULT, TRAY_SIZES};
 use crate::window_policy::on_show_mixer;
 
 const TRAY_ID: &str = "main";
@@ -30,6 +32,23 @@ const QUIT: &str = "quit";
 
 /// The running item, so its icon can follow the MAIN APP colour (`app_icon`).
 static RUNNING: OnceLock<TrayIcon> = OnceLock::new();
+
+/// The MAIN APP colour in force, set before the pictures are.
+static COLOUR: Mutex<String> = Mutex::new(String::new());
+
+/// Keeps the MAIN APP colour the icons are drawn in.
+pub fn set_colour(colour: &str) {
+    if let Ok(mut c) = COLOUR.lock() {
+        *c = colour.to_string();
+    }
+}
+
+/// The ink for the taskbar's theme and the colour in force.
+fn ink() -> [u8; 3] {
+    let colour = COLOUR.lock().map(|c| c.clone()).unwrap_or_default();
+    let colour = if colour.is_empty() { MAIN_DEFAULT.to_string() } else { colour };
+    tray_ink_rgb(&colour, system_uses_light_theme())
+}
 
 /// The pictures last given, so the icon can be redrawn when the taskbar's
 /// theme changes.
@@ -72,8 +91,7 @@ pub fn set_window_icon(app: &AppHandle, p: &Picture) {
 
 fn draw_window_icon() {
     let Some((app, p)) = WINDOW.lock().ok().and_then(|g| g.clone()) else { return };
-    let white = tray_ink_is_white(system_uses_light_theme());
-    let image = Image::new_owned(tray_ink(&p.rgba, white), p.size, p.size);
+    let image = Image::new_owned(tray_ink(&p.rgba, ink()), p.size, p.size);
     if let Some(window) = app.get_webview_window(crate::MAIN_WINDOW) {
         if let Err(e) = window.set_icon(image) {
             log::warn!("app icon: cannot set the window's icon: {e}");
@@ -97,8 +115,7 @@ fn choose(pictures: &[Picture]) -> Option<Image<'static>> {
     let sizes: Vec<u32> = pictures.iter().map(|p| p.size).collect();
     let want = pick_tray_size(crate::win::small_icon_metric(), &sizes).or_else(|| TRAY_SIZES.first().copied())?;
     let p = pictures.iter().find(|p| p.size == want)?;
-    let white = tray_ink_is_white(system_uses_light_theme());
-    Some(Image::new_owned(tray_ink(&p.rgba, white), p.size, p.size))
+    Some(Image::new_owned(tray_ink(&p.rgba, ink()), p.size, p.size))
 }
 
 /// Shows `pictures` as the item's icon. Nothing before the item runs.
