@@ -163,33 +163,30 @@ fn win30_a_dead_audio_thread_is_started_again_then_left_stopped() {
     assert_eq!(logged_count(stopped), 1, "one error line");
     assert_eq!(logged_count(restart), 2);
 
-    // Frames show silence, though the program still plays.
+    // The engine still answers commands. Meters are on from the start, so
+    // the frames sent so far (some silent, from the gaps between deaths,
+    // and some loud, from the threads between them) are still queued: they
+    // are turned off first, and the strip's snapshot comes after the last
+    // of those frames, so everything before it is skipped.
+    h.cmd_tx.send(EngineCommand::SetMetersEnabled { on: false }).unwrap();
+    let before = first.strips.len();
+    h.cmd_tx.send(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false }).unwrap();
+    state_where(&h, "one strip more", Duration::from_secs(5), |s| s.strips.len() == before + 1);
+
+    // Turned on again, what was measured before is thrown away: every
+    // frame shows silence, though the program still plays.
     h.cmd_tx.send(EngineCommand::SetMetersEnabled { on: true }).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut frames = 0;
     while frames < 4 {
         assert!(Instant::now() < deadline, "no meter frames");
         sys.advance_clock(FAKE_PERIOD);
-        match h.evt_rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(EngineEvent::Meters(frame)) => {
-                let level = frame.strips.get(at).copied().expect("the strip's meter");
-                // The first frames drain what was measured before the death;
-                // once silent, they stay silent.
-                let silent = level.iter().all(|l| *l <= -89.0);
-                if frames > 0 {
-                    assert!(silent, "silence, not {level:?}");
-                }
-                if silent {
-                    frames += 1;
-                }
-            }
-            _ => continue,
+        if let Ok(EngineEvent::Meters(frame)) = h.evt_rx.recv_timeout(Duration::from_millis(50)) {
+            let level = frame.strips.get(at).copied().expect("the strip's meter");
+            assert!(level.iter().all(|l| *l <= -89.0), "silence, not {level:?}");
+            frames += 1;
         }
     }
-    // The engine still answers commands.
-    let before = first.strips.len();
-    h.cmd_tx.send(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false }).unwrap();
-    state_where(&h, "one strip more", Duration::from_secs(5), |s| s.strips.len() == before + 1);
     shutdown(h);
 }
 
