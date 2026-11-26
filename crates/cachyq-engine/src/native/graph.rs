@@ -243,6 +243,51 @@ impl MeterRecord {
 /// spike saw its writes end 960 to 1 100 frames ahead.) Frames that far
 /// ahead, one buffer length back, may be new audio already.
 const WRITE_AHEAD_FRAMES: u64 = 3 * PERIOD_FRAMES as u64;
+
+/// The test-only variable that changes how far ahead of the position the
+/// engine writes a capture endpoint's audio, in periods (`0.5` is half a
+/// period). It exists to settle chapter 70's UNKNOWN 11 on real hardware.
+pub const CAPTURE_LEAD_VAR: &str = "CACHYQ_TEST_CAPTURE_LEAD";
+/// The longest lead the variable can ask for, in periods: a block that far
+/// ahead still ends a period short of the frames Windows has yet to read.
+pub const MOST_CAPTURE_LEAD_PERIODS: f64 = 3.0;
+
+/// The capture lead in frames, and why the variable was ignored if it was.
+/// The contract's one period holds unless all of this is true: the build
+/// is a debug build, `CACHYQ_TEST_DRIVER` is `1` (so a stray variable on a
+/// user's machine changes nothing), and `CACHYQ_TEST_CAPTURE_LEAD` is a
+/// number of periods from 0 to `MOST_CAPTURE_LEAD_PERIODS`.
+pub fn capture_lead_frames(debug_build: bool, lead: Option<&str>, test_driver: Option<&str>) -> (u64, Option<&'static str>) {
+    let contract = CAPTURE_WRITE_AHEAD_PERIODS * u64::from(PERIOD_FRAMES);
+    let Some(lead) = lead.map(str::trim).filter(|l| !l.is_empty()) else { return (contract, None) };
+    if !debug_build {
+        return (contract, Some("this is not a debug build"));
+    }
+    if test_driver != Some("1") {
+        return (contract, Some("CACHYQ_TEST_DRIVER is not 1"));
+    }
+    match lead.parse::<f64>() {
+        Ok(periods) if (0.0..=MOST_CAPTURE_LEAD_PERIODS).contains(&periods) => {
+            ((periods * f64::from(PERIOD_FRAMES)).round() as u64, None)
+        }
+        _ => (contract, Some("it is not a number of periods from 0 to 3")),
+    }
+}
+
+/// The capture lead this process runs with, read once from the environment.
+fn capture_lead_from_env() -> u64 {
+    let lead = std::env::var(CAPTURE_LEAD_VAR).ok();
+    let driver = std::env::var(crate::persist::TEST_DRIVER_VAR).ok();
+    let (frames, ignored) = capture_lead_frames(cfg!(debug_assertions), lead.as_deref(), driver.as_deref());
+    match (ignored, &lead) {
+        (Some(why), _) => log::warn!("{CAPTURE_LEAD_VAR} is ignored: {why}"),
+        (None, Some(_)) => log::warn!(
+            "{CAPTURE_LEAD_VAR}: capture endpoints are written {frames} frames ahead of the position (a test switch)"
+        ),
+        (None, None) => {}
+    }
+    frames
+}
 /// The shortest cyclic buffer the engine works on: the period it reads,
 /// the one the position is in, and Windows' writing ahead.
 const LEAST_BUFFER_FRAMES: u32 = 5 * PERIOD_FRAMES;
@@ -280,6 +325,9 @@ struct EndpointPort {
     /// Streams whose buffer the engine cannot use (a length the block has
     /// no room for, or too short to work on).
     odd_streams: AtomicU64,
+    /// A capture endpoint: how far ahead of the position a block is
+    /// written, in frames.
+    lead: i64,
     rt: RtCell<PortRt>,
 }
 
@@ -320,8 +368,16 @@ impl EndpointPort {
             usable: mapping.len >= EndpointLayout::LEN,
             revoked: AtomicBool::new(false),
             odd_streams: AtomicU64::new(0),
+            lead: (CAPTURE_WRITE_AHEAD_PERIODS * u64::from(PERIOD_FRAMES)) as i64,
             rt: RtCell::new(PortRt::default()),
         }
+    }
+
+    /// The same port writing `frames` ahead of the position (see
+    /// `capture_lead_frames`).
+    fn with_lead(mut self, frames: u64) -> EndpointPort {
+        self.lead = frames as i64;
+        self
     }
 
     /// The control page, unless the endpoint must not be touched.
@@ -490,8 +546,7 @@ impl EndpointPort {
         if at.late > 0 {
             return;
         }
-        let ahead = CAPTURE_WRITE_AHEAD_PERIODS as i64 * i64::from(PERIOD_FRAMES);
-        let Ok(first) = u64::try_from(position + ahead) else { return };
+        let Ok(first) = u64::try_from(position + self.lead) else { return };
         let int = |v: f32| {
             let scaled = (f64::from(v) * 2_147_483_648.0).clamp(-2_147_483_648.0, 2_147_483_647.0);
             f32::from_bits(if v.is_nan() { 0 } else { scaled as i32 as u32 })
@@ -1016,12 +1071,16 @@ pub struct Engine {
     /// Meter records gathered per channel since the last drain.
     measured: BTreeMap<u32, MeterRecord>,
     late: Watched,
+    /// How far ahead of the position capture endpoints are written, in
+    /// frames: the contract's period, unless a test build was told otherwise.
+    capture_lead: u64,
 }
 
 impl Engine {
     /// The audio side on `clock`. `opener` opens hardware streams; without
     /// one, hardware strips and A buses stay silent.
     pub fn new(clock: Box<dyn BlockClock>, opener: Option<Arc<dyn StreamOpener>>) -> Engine {
+        let capture_lead = capture_lead_from_env();
         let (changes, change_rx) = rt::ring(CHANGE_QUEUE);
         let (retired_tx, retired) = rt::ring(RETIRED_QUEUE);
         let (meter_tx, meter_records) = rt::ring(METER_QUEUE);
@@ -1051,6 +1110,7 @@ impl Engine {
             next_cell: 0,
             measured: BTreeMap::new(),
             late: Watched::default(),
+            capture_lead,
         }
     }
 
@@ -1426,7 +1486,7 @@ impl AudioLink for Engine {
                 self.rebuild();
             }
             AudioChange::EndpointUp { key, kind, mapping } => {
-                let port = Arc::new(EndpointPort::new(kind, mapping, self.format));
+                let port = Arc::new(EndpointPort::new(kind, mapping, self.format).with_lead(self.capture_lead));
                 if !port.usable {
                     log::error!("endpoint {key}: its memory is {} bytes, too small; it stays silent", mapping.len);
                 }
@@ -1616,6 +1676,66 @@ mod tests {
                     }
                 }
                 assert!(last.is_some() && last_written.is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn the_capture_lead_changes_only_in_a_debug_build_on_a_test_machine() {
+        // Chapter 70's UNKNOWN 11: the contract's one period is 480 frames.
+        assert_eq!(capture_lead_frames(true, None, Some("1")), (480, None));
+        assert_eq!(capture_lead_frames(true, Some(""), Some("1")), (480, None));
+        // The override takes effect, in whole and in part periods.
+        assert_eq!(capture_lead_frames(true, Some("0.5"), Some("1")), (240, None));
+        assert_eq!(capture_lead_frames(true, Some("0"), Some("1")), (0, None));
+        assert_eq!(capture_lead_frames(true, Some(" 2 "), Some("1")), (960, None));
+        assert_eq!(capture_lead_frames(true, Some("3"), Some("1")), (1440, None));
+        assert_eq!(capture_lead_frames(true, Some("0.25"), Some("1")), (120, None));
+        // A release build ignores it, whatever else is set.
+        for lead in ["0.5", "0", "2"] {
+            let (frames, why) = capture_lead_frames(false, Some(lead), Some("1"));
+            assert_eq!(frames, 480, "a release build with {lead}");
+            assert!(why.is_some());
+        }
+        // So does a machine that is not marked as a test machine.
+        for driver in [None, Some("0"), Some("yes")] {
+            let (frames, why) = capture_lead_frames(true, Some("0.5"), driver);
+            assert_eq!(frames, 480, "CACHYQ_TEST_DRIVER {driver:?}");
+            assert!(why.is_some());
+        }
+        // And a value that is no lead at all.
+        for lead in ["-1", "3.5", "half", "NaN", "inf", "1,5"] {
+            let (frames, why) = capture_lead_frames(true, Some(lead), Some("1"));
+            assert_eq!(frames, 480, "{lead}");
+            assert!(why.is_some(), "{lead}");
+        }
+    }
+
+    #[test]
+    fn a_capture_block_is_written_its_lead_ahead_of_the_position() {
+        let (epoch, hz) = (987_654_321i64, 10_000_000i64);
+        for lead in [None, Some(0u64), Some(120), Some(240), Some(960), Some(1440)] {
+            let mut block = HandBlock::new();
+            let port = EndpointPort::new(EndpointKind::Capture, block.mapping(), SampleFormat::Int32);
+            let port = match lead {
+                Some(frames) => port.with_lead(frames),
+                None => port,
+            };
+            // The stream runs from block 3's boundary on.
+            let run_qpc = boundary_qpc(epoch, hz, 3);
+            block.run(run_qpc);
+            let mut scratch = vec![0f32; BLOCK * 2];
+            for n in 3..12u64 {
+                let boundary = boundary_qpc(epoch, hz, n);
+                let at = BlockTime { block: n, late: 0, epoch, hz, now: boundary };
+                let marks: Vec<f32> = (0..BLOCK).map(|i| (n * 480 + i as u64 + 1) as f32 / 2_147_483_648.0).collect();
+                port.write(&at, &mut scratch, &marks, &marks);
+                let position = stream_position(boundary - run_qpc, hz);
+                let first = (0..2560u64).find(|f| *block.sample(*f) as u64 == n * 480 + 1).expect("the block was written");
+                let want = (position + lead.unwrap_or(480)) % 2560;
+                assert_eq!(first, want, "lead {lead:?}, block {n}, position {position}");
+                // The whole block follows, round the buffer's end.
+                assert_eq!(*block.sample(first + 479) as u64, n * 480 + 480, "lead {lead:?}, block {n}");
             }
         }
     }
