@@ -16,6 +16,8 @@
 !define CQ_SHORTCUT "CachyQ"
 !define CQ_SETUP_EXE "$INSTDIR\cachyq-drvsetup.exe"
 
+!include "${__FILEDIR__}\installer-driver-step.nsh"
+
 ; Windows 11 is build 22000. The registry's build number is not subject to
 ; the compatibility shims a version call can be under.
 !macro CQ_CheckWindows11
@@ -64,18 +66,8 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
-  ; The driver package and the root node. Exit code 3010 means done, with a
-  ; restart due; anything else but 0 is a failure.
-  DetailPrint "Installing the audio driver"
-  nsExec::ExecToLog '"${CQ_SETUP_EXE}" install "$INSTDIR\driver\cachyqvad.inf"'
-  Pop $0
-  IntCmp $0 0 cq_drv_ok 0 0
-  IntCmp $0 3010 cq_drv_reboot 0 0
-  MessageBox MB_OK|MB_ICONSTOP "The audio driver could not be installed (code $0). The setup log has the details." /SD IDOK
-  Abort "The audio driver could not be installed."
-  cq_drv_reboot:
-  SetRebootFlag true
-  cq_drv_ok:
+  ; The driver package and the root node (installer-driver-step.nsh).
+  !insertmacro CQ_DriverInstall "${CQ_SETUP_EXE}" "$INSTDIR\driver\cachyqvad.inf"
 
   ; The shortcut is named CachyQ. Renaming the template's keeps what it
   ; carries (the app's identity for notifications).

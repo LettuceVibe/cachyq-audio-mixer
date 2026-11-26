@@ -30,6 +30,7 @@ cp target/debug/cachyq-audio-mixer.exe target/release/cachyq-audio-mixer-policy.
 cp build/windows/lsp/clap/lsp-plugins.clap "$out/cachyq-debug/clap/"
 
 name="$(basename "${installers[0]}")"
+thumb="$(sha1sum "$out/cachyq-test.cer" | cut -d" " -f1)"
 cat > "$out/README.txt" <<README
 CachyQ on a real Windows PC: what is on this stick
 ===================================================
@@ -37,8 +38,15 @@ CachyQ on a real Windows PC: what is on this stick
   $name
       the installer (test-signed driver inside)
   cachyq-test.cer
-      the test certificate the driver is signed with; Windows must trust it
-      before the install (checklist section 1.6, step 2)
+      the test certificate THIS build's driver is signed with. Every build
+      makes its own, so use this file, not one from an earlier hand-over.
+      Before you run the installer, trust it as administrator, in both the
+      Root and the TrustedPublisher store (checklist section 1.6, step 2):
+          certutil -addstore Root cachyq-test.cer
+          certutil -addstore TrustedPublisher cachyq-test.cer
+      Without that the driver step fails (error 0x800B0109) and the
+      installer ends with exit code 3. Its SHA-1 thumbprint is
+      $thumb
   cachyq-vadctl.exe
       the driver test tool; copy it to C:\\cachyq-tools\\ (section 1.5). It is
       not part of the installer.
@@ -60,7 +68,7 @@ Follow the checklist in order. Bring the evidence folder back (section 1.4).
 This is a test-signed build: it is for a test PC, not a release.
 
 SHA-256:
-$(cd "$out" && sha256sum "$name" cachyq-test.cer cachyq-vadctl.exe cachyq-debug/cachyq-audio-mixer.exe)
+$(cd "$out" && sha256sum "$name" cachyq-test.cer cachyq-vadctl.exe cachyq-debug/cachyq-audio-mixer.exe cachyq-debug/cachyq-audio-mixer-policy.exe cachyq-debug/clap/lsp-plugins.clap)
 README
 echo "handover folder: $out"
 ls -l "$out"

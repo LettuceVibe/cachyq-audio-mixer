@@ -1,7 +1,7 @@
 # Developer entry points. Everything runs in order, never in parallel: the
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
-.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap lsp-clap-windows driver installer handover-windows test-ui test-audio test-guard test-windows \
+.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap test-driver-step lsp-clap-windows driver installer handover-windows test-ui test-audio test-guard test-windows \
         release notices check-licences notices-windows check-licences-windows check-imports-windows flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
@@ -61,6 +61,11 @@ test-clap:
 # MinGW-W64, GNU Make and PHP. Its result is build/windows/lsp/.
 test-lsp-clap:
 	packaging/windows/test-lsp-clap.sh
+
+# The installer's driver step against stand-in helpers, run silently (Windows,
+# MSYS2 shell, after one cargo tauri build for makensis). Installs no driver.
+test-driver-step:
+	packaging/windows/test-driver-step.sh
 
 lsp-clap-windows:
 	packaging/windows/build-lsp-clap.sh --out build/windows/lsp --work build/windows/lsp-work

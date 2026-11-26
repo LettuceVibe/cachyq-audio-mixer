@@ -27,8 +27,11 @@ the uninstall entry and the shortcut, per machine. The hooks add:
    offer to kill; the hook runs first and holds until no
    `cachyq-audio-mixer.exe` runs in any session. Silent runs wait two minutes
    and stop.
-3. **Driver**: `cachyq-drvsetup install` after the files are copied (exit
-   3010 sets the restart flag). An upgrade is the same installer over the old
+3. **Driver** (`installer-driver-step.nsh`): `cachyq-drvsetup install` after the
+   files are copied (exit 3010 sets the restart flag). Any other result, or a
+   helper that cannot be started, fails the install visibly: a stop dialog, and
+   in a silent run exit code 3 (`make test-driver-step` checks it, without
+   installing a driver). The copied files stay; the uninstall entry exists. An upgrade is the same installer over the old
    one; the old uninstaller runs in update mode and leaves the driver alone,
    so `cachyq-drvsetup` updates it and keeps one package.
 4. **Shortcut** renamed to `CachyQ`.

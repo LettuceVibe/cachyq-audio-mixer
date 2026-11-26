@@ -164,6 +164,11 @@ it on). Do these steps in order.
    The last command must print the certificate's name. The Trusted Publishers
    store sometimes ignores the certificate for a few seconds after it was
    added; if nothing prints, run the second command again.
+   Do this **before** the installer runs, and with the `cachyq-test.cer` that
+   came with **this** installer: every build makes its own certificate, so one
+   from an earlier hand-over does not match (the thumbprint is in `README.txt`).
+   Without it the installer's driver step fails with error 0x800B0109, and a
+   silent run ends with exit code 3.
 3. **Install CachyQ** (double-click the installer). Note any message it shows.
 4. **WIN-22, test-signed build without test signing.** See row WIN-22
    (part 2), steps A1 to A4. Do them now, before step 5.
