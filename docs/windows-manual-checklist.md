@@ -62,7 +62,7 @@ From the build (ask the coordinator session to put these on a USB stick):
 | `CachyQ Virtual Audio Mixer_<version>_x64-setup.exe` | the installer (`make installer`) |
 | `cachyq-test.cer` | the test certificate the driver package is signed with (`driver\cachyq-test.cer` on the build VM) |
 | `cachyq-vadctl.exe` | the driver test tool (`cargo build -p cachyq-vadctl --release`); not part of the installer |
-| `cachyq-debug\` | a **debug** build of the app, for the capture-lead test of Part 3 only. It's a folder holding `cachyq-audio-mixer.exe` (`cargo build`, no `--release`), `cachyq-audio-mixer-policy.exe` and `clap\lsp-plugins.clap` beside it. The installer carries no debug build. |
+| `cachyq-debug\` | a **debug** build of the app, for the test switches only: WIN-05's crash, WIN-07's stall and Part 3's capture lead. They take effect only in a debug build with `CACHYQ_TEST_DRIVER=1` set. It's a folder holding `cachyq-audio-mixer.exe` (`cargo build`, no `--release`), `cachyq-audio-mixer-policy.exe` and `clap\lsp-plugins.clap` beside it. The installer carries no debug build. |
 
 Hardware: a **mono USB microphone**, a **headset** (USB or analogue) besides
 the speakers, a **loopback cable** (an audio cable from a line or headphone
@@ -244,10 +244,20 @@ exit, note the modification times of the files in
 | Sign out | Start menu → your account → Sign out. Sign back in, and run `cachyq-vadctl list`. | No CachyQ endpoint active. Saved (the file times are from the sign-out). | `list` output, `dir` output. |
 | `taskkill /F` | In the tool console, run `taskkill /F /IM cachyq-audio-mixer.exe & cachyq-vadctl wait-inactive CachyQ 1000`. | None active within **1 s**. **Nothing** saved (file times unchanged). | Tool output, `dir` output. |
 | End task | Task Manager → CachyQ → End task. Then run `wait-inactive` at once. | As for `taskkill /F`. | Same. |
-| A crash | **No switch for it in the shipped build** (see "Not placed" at the end). Skip it, or run it on a test build if the coordinator provides one. | | |
+| A crash | Use the **debug build** (`C:\cachyq-debug\`). Quit the installed app from the tray. Note the profile file times. In a Command Prompt, run `set CACHYQ_TEST_DRIVER=1` and `set CACHYQ_TEST_ABORT_AFTER_MS=20000`. Then run `start "" /wait C:\cachyq-debug\cachyq-audio-mixer.exe`. When it returns, run `echo exit %errorlevel%` on its own line. Start the test player on `CachyQ (System)` as soon as the endpoints appear. Once the app is gone, run `cachyq-vadctl wait-inactive CachyQ 1000` at once in the tool console. | The log shows `CACHYQ_TEST_ABORT_AFTER_MS: the engine will end the whole process 20000 ms after it starts running (a test switch)`. If that line is missing, the switch didn't take effect and the run doesn't count. About 20 s after the mixer shows, the process ends by itself. The exit code is **-1073740791** (0xC0000409). No CachyQ endpoint is active within **1 s**. **Nothing** is saved (file times unchanged). Windows may show a "stopped working" dialog; close it. | Tool output, the `exit` line, the log, `dir` output. |
 
 Every time: the test player reports its device gone (`ended_with`
 0x88890004) and doesn't hang. No blue screen happens.
+
+### WIN-07 · A stalled audio thread (extra: not in GATE-W4, worth running here)
+
+This uses the **debug build** (`C:\cachyq-debug\`) and the reference chain.
+
+| Step | What to look for | Evidence |
+|---|---|---|
+| 1. Quit the installed app. In a Command Prompt, run `set CACHYQ_TEST_DRIVER=1` and `set CACHYQ_TEST_STALL_AFTER_MS=30000`, then start `C:\cachyq-debug\cachyq-audio-mixer.exe`. Set up the reference chain if needed. | The log shows `CACHYQ_TEST_STALL_AFTER_MS: the audio thread will stand still for 200 ms, 30000 ms after the engine starts running (a test switch)`. | The log. |
+| 2. Before 30 s are up: in console 1 run `cachyq-vadctl play "CachyQ (System)" 40000`, and in console 2 run `cachyq-vadctl rec "CachyQ (Stream Mic)" 35000`. | The player runs to the end with no `ended_with`, so it saw no error. The recorder's `longest_silence` is at most **10 560 frames** at 48 kHz (200 ms + 2 periods), and it is more than 0, so the gap was really there. After the stall the tone comes back. | Both outputs. |
+| 3. Read the log around the 30 s mark. | One `endpoint cachyq.strip.2: the driver started free-running 1 time(s)` (the System strip). There may also be a line that the audio thread woke more than a period late. Nothing else breaks. | The log, as `WIN-07\stall.log`. |
 
 ### WIN-09 · Levels and latency (both parts)
 
@@ -409,7 +419,8 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 | WIN-22 part 2 (test-signed) | | | `WIN-22\` |
 | WIN-03 (memory integrity on) | | first-run appear: ___ s; later appear: ___ s; removal: ___ s | `WIN-03\` |
 | WIN-04 (memory integrity on) | | rename: ___ s | `WIN-04\` |
-| WIN-05 (memory integrity on) | | Quit ___ ms, Ctrl-C ___, sign out —, /F ___, End task ___, crash: not run | `WIN-05\` |
+| WIN-05 (memory integrity on) | | Quit ___ ms, Ctrl-C ___, sign out —, /F ___, End task ___, crash ___ (exit code ___) | `WIN-05\` |
+| WIN-07 (extra, debug build) | | longest silence ___ frames, free-running ___ | `WIN-07\` |
 | WIN-09 part 1 | | peak ___ | `WIN-09\` |
 | WIN-09 part 2 | | average ___ ms, largest ___ ms, queued periods 2 × ___ frames | `WIN-09\` |
 | WIN-16 | | | `WIN-16\` |
@@ -426,9 +437,6 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 
 ## Not placed: things this list cannot cover yet
 
-- **WIN-05's crash case.** WIN-05 asks for a test-only switch that aborts the
-  process in the middle of a block. No such switch is in the shipped app.
-  `taskkill /F` and End task cover the same driver cleanup, but not a crash.
 - **WIN-09 part 2's measurement.** There is no tool that plays an impulse and
   measures the loopback delay. The echo-spacing method above includes a few
   milliseconds of hardware and needs someone to read the WAVs afterwards. A
