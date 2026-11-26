@@ -62,6 +62,7 @@ From the build (ask the coordinator session to put these on a USB stick):
 | `CachyQ Virtual Audio Mixer_<version>_x64-setup.exe` | the installer (`make installer`) |
 | `cachyq-test.cer` | the test certificate the driver package is signed with (`driver\cachyq-test.cer` on the build VM) |
 | `cachyq-vadctl.exe` | the driver test tool (`cargo build -p cachyq-vadctl --release`); not part of the installer |
+| `cachyq-debug\` | a **debug** build of the app, for the capture-lead test of Part 3 only. It's a folder holding `cachyq-audio-mixer.exe` (`cargo build`, no `--release`), `cachyq-audio-mixer-policy.exe` and `clap\lsp-plugins.clap` beside it. The installer carries no debug build. |
 
 Hardware: a **mono USB microphone**, a **headset** (USB or analogue) besides
 the speakers, a **loopback cable** (an audio cable from a line or headphone
@@ -362,7 +363,7 @@ in the results table at the end.
 | **Sleep** | The app running, a tone playing into System and recorded from Stream Mic (`play … 300000`, `rec … 300000`). Sleep, wait 1 min, wake. | No blue screen. The CachyQ endpoints are still active (`list`). The players either kept going or were told the device went and can open it again. The app's strips are online. | `list`, tool output, the log. |
 | **Hibernate** | In an administrator prompt, run `powercfg /hibernate on`. Then Start → Power → Hibernate (or `shutdown /h`). Power on. | As for sleep. | Same. |
 | **Emptying the working set** (W7 finding 1, fixed but never run) | **Optional; your call.** It needs Sysinternals **RAMMap**, a Microsoft download from learn.microsoft.com (Sysinternals → RAMMap), and nothing else. With the reference chain playing (`play` and `rec` for 2 minutes), run RAMMap → Empty → **Empty System Working Set**, five times, 10 s apart. Stronger: first turn Driver Verifier on for the driver (`verifier /standard /driver cachyqvad.sys`, restart; turn it off afterwards with `verifier /reset` and a restart). | No blue screen, and no gap in the recording (`longest_silence` small, `largest_step` ≤ 0.07). | Tool output. After a blue screen, `C:\Windows\Minidump\*.dmp`. |
-| **Capture read margin** (UNKNOWN 11) | The engine writes one period ahead of where Windows reads. With the reference chain, record B1 for **10 minutes** with memory integrity on, while the PC does other work: `cachyq-vadctl rec "CachyQ (Stream Mic)" 600000`. | `longest_silence` < 48 frames, `largest_step` ≤ 0.07. That shows the current lead is safe on real hardware. Whether a **smaller** lead would do can't be tested without a build that changes it (see "Not placed"). | Tool output. |
+| **Capture read margin** (UNKNOWN 11) | The engine writes one period ahead of where Windows reads (the "lead"). **Run 1, the installed app (lead 1 period):** with the reference chain, record B1 for **10 minutes** with memory integrity on, while the PC does other work. In console 1 run `cachyq-vadctl play "CachyQ (System)" 620000`, and in console 2 run `cachyq-vadctl rec "CachyQ (Stream Mic)" 600000`. **Runs 2 to 4, smaller leads:** quit the installed app from the tray. In a Command Prompt, run `set CACHYQ_TEST_DRIVER=1`, then `set CACHYQ_TEST_CAPTURE_LEAD=0.5`, then start `C:\cachyq-debug\cachyq-audio-mixer.exe` from that prompt. Set up the reference chain if the layout differs, and repeat the same 10-minute recording. Then quit, and do it again with `0.25` and with `0`. Quit the debug app afterwards and go back to the installed one. | The log of each debug run must show `CACHYQ_TEST_CAPTURE_LEAD: capture endpoints are written N frames ahead of the position (a test switch)`, with N = 240 for 0.5, 120 for 0.25 and 0 for 0 at the usual 480-frame period. If it says `… is ignored: …` instead, that run doesn't count; note the reason. For each lead, the recording passes with `longest_silence` < 48 frames and `largest_step` ≤ 0.07; also look for `ran dry` lines in the log. **The smallest lead that passes** is the answer to UNKNOWN 11. A lead that fails isn't a failure of the gate: the shipped lead stays one period. | Tool output and the log of each run, saved as `margin\lead-1.txt`, `lead-0.5.txt`, `lead-0.25.txt` and `lead-0.txt`, each with its log. |
 
 If the PC ever shows a blue screen: write down the stop code shown, then after
 the restart copy `C:\Windows\Minidump\` and `C:\Windows\MEMORY.DMP` (if
@@ -418,7 +419,7 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 | WIN-21 (loaded modules) | | | `WIN-21\` |
 | Driver: sleep, hibernate | | | |
 | Driver: working set (optional) | | | |
-| Driver: capture margin | | | |
+| Driver: capture margin (UNKNOWN 11) | | lead 1: ___; 0.5: ___; 0.25: ___; 0: ___; smallest that passes: ___ | `margin\` |
 | X rows of Part 4 | | | |
 
 ---
@@ -434,8 +435,6 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
   `cachyq-vadctl` step for this would make it exact.
 - **WIN-09 part 1's engine-inside latency.** It is only measurable by a test
   build. The fake-driver test and W4's VM runs cover it.
-- **UNKNOWN 11's smaller lead.** Testing a lead below one period needs a build
-  where the lead can be changed. This list only shows that the current lead is safe.
 - **WIN-21's import tables** are read on the build VM, not here.
 - **The files of section 1.3** must be handed over by the coordinator. The
   installer doesn't carry `cachyq-vadctl.exe` or the test certificate.
