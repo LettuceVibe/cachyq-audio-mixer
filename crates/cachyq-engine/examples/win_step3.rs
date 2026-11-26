@@ -8,6 +8,7 @@
 //!
 //! `cargo run -p cachyq-engine --example win_step3 -- win03 win04 win06 win28 [wait-min N win28]`
 //!
+//! `win32` runs WIN-32 through the engine.
 //! `hold DIR MIN` runs an engine on an existing test folder for MIN minutes.
 //! `soak-layout` writes WIN-10's layout into a fresh test folder, through
 //! the engine's own commands, for the app to open with that folder.
@@ -555,6 +556,100 @@ mod step3 {
         println!("  recorder: CachyQ ({})", bus1.label);
     }
 
+    /// WIN-32 through the engine (chapter 90): strip 1 routed to B1 and B2
+    /// only, transparent, both limiters off. On each B bus Windows lists no
+    /// effect switched on; a 1 kHz tone at 0.5 recorded in default and raw
+    /// mode peaks within 0.1 dB of 0.5 and of each other after 500 ms; and
+    /// single-sample impulses from one player arrive within 0.1 dB of 0.5 in
+    /// both modes, at the same place in their period within 48 frames
+    /// (Windows refuses two streams at once on one of the driver's capture
+    /// endpoints, so the two recorders run one after the other).
+    fn win32() {
+        println!("== WIN-32: no Windows processing on capture, through the engine");
+        let dir = fresh_dir("win32");
+        let h = spawn_in(&dir);
+        let Some(s) = next_state(&h, Duration::from_secs(20)) else {
+            check(false, "a first snapshot");
+            return;
+        };
+        let strip1 = s.strips.iter().find(|x| x.kind == StripKind::Virtual).unwrap().clone();
+        let bs: Vec<_> = s.buses.iter().filter(|b| !b.id.is_a()).take(2).cloned().collect();
+        check(bs.len() == 2, "two B buses");
+        for other in s.strips.iter() {
+            for bus in s.buses.iter().map(|b| b.id) {
+                let on = other.id == strip1.id && bs.iter().any(|b| b.id == bus);
+                h.cmd_tx.send(EngineCommand::SetRoute { strip: other.id, bus, on }).unwrap();
+            }
+        }
+        h.cmd_tx.send(EngineCommand::SetGain { target: Target::Strip(strip1.id), db: 0.0 }).unwrap();
+        let (mut gate, mut comp, mut eq) = (strip1.gate.clone(), strip1.comp.clone(), strip1.eq.clone());
+        gate.enabled = false;
+        comp.enabled = false;
+        eq.enabled = false;
+        h.cmd_tx.send(EngineCommand::SetGate { strip: strip1.id, gate }).unwrap();
+        h.cmd_tx.send(EngineCommand::SetComp { strip: strip1.id, comp }).unwrap();
+        h.cmd_tx.send(EngineCommand::SetEq { strip: strip1.id, eq }).unwrap();
+        for b in &bs {
+            let mut limiter = b.limiter.clone();
+            limiter.enabled = false;
+            h.cmd_tx.send(EngineCommand::SetLimiter { bus: b.id, limiter }).unwrap();
+            h.cmd_tx.send(EngineCommand::SetGain { target: Target::Bus(b.id), db: 0.0 }).unwrap();
+            h.cmd_tx.send(EngineCommand::SetMute { target: Target::Bus(b.id), on: false }).unwrap();
+        }
+        let ids: Vec<BusId> = bs.iter().map(|b| b.id).collect();
+        let set = state_where(&h, "the WIN-32 chain", Duration::from_secs(10), |s| {
+            let one = s.strips.iter().find(|x| x.id == strip1.id).unwrap();
+            let alone = s.strips.iter().all(|x| x.id == strip1.id || ids.iter().all(|b| !x.routes.get(b).copied().unwrap_or(false)));
+            alone
+                && one.routes.iter().all(|(b, on)| *on == ids.contains(b))
+                && !one.gate.enabled
+                && s.buses.iter().filter(|b| ids.contains(&b.id)).all(|b| !b.limiter.enabled)
+        });
+        check(set.is_some(), "strip 1 alone on B1 and B2, transparent, limiters off");
+        let player = format!("CachyQ ({})", strip1.label);
+        let peak = |out: &str| -> Option<f64> {
+            let at = out.find("peak: ")? + 6;
+            out[at..].split(',').next()?.trim().parse::<f64>().ok()
+        };
+        let db = |a: f64, b: f64| 20.0 * (a / b).log10();
+        for b in &bs {
+            let bus = format!("CachyQ ({})", b.label);
+            println!("  -- {bus}");
+            let effects = vadctl(&["effects", &bus]);
+            print!("{}", effects.lines().map(|l| format!("  {l}\n")).collect::<String>());
+            check(!effects.lines().any(|l| l.contains(": on")), &format!("{bus}: Windows lists no effect switched on"));
+
+            let mut tone = vadctl_child(&["play", &player, "9000"]);
+            thread::sleep(Duration::from_millis(1000));
+            let default = vadctl(&["rec-after", &bus, "2500", "500"]);
+            let raw_out = Command::new(vadctl_path())
+                .args(["rec-after", &bus, "2500", "500"])
+                .env("CACHYQ_VADCTL_RAW", "capture")
+                .output()
+                .expect("cachyq-vadctl runs");
+            let raw = String::from_utf8_lossy(&raw_out.stdout).into_owned();
+            let _ = tone.wait();
+            match (peak(&default), peak(&raw)) {
+                (Some(d), Some(r)) => {
+                    println!("  tone: default mode peaks at {d:.5} ({:+.3} dB), raw at {r:.5} ({:+.3} dB)", db(d, 0.5), db(r, 0.5));
+                    check(db(r, 0.5).abs() <= 0.1, &format!("{bus}: the raw recording's tone within 0.1 dB of 0.5"));
+                    check(db(d, 0.5).abs() <= 0.1 && db(d, r).abs() <= 0.1, &format!("{bus}: the default recording's tone within 0.1 dB of 0.5 and of the raw one"));
+                }
+                other => check(false, &format!("{bus}: both recordings measured ({other:?}): {default} / {raw}")),
+            }
+
+            let impulses = vadctl(&["places", &player, &bus, "300", "3000"]);
+            for line in impulses.lines().filter(|l| l.starts_with("places") || l.starts_with("ok") || l.starts_with("FAIL")) {
+                println!("  {line}");
+            }
+            check(
+                impulses.contains(" 0 failed") && impulses.contains("ok    default-mode impulses at the same place"),
+                &format!("{bus}: single-sample impulses alike in default and raw mode"),
+            );
+        }
+        shutdown(h);
+    }
+
     pub fn run() -> i32 {
         let _ = log::set_logger(&Logger);
         log::set_max_level(log::LevelFilter::Info);
@@ -572,6 +667,7 @@ mod step3 {
                 "win04" => win04(),
                 "win06" => win06(),
                 "soak-layout" => soak_layout(),
+                "win32" => win32(),
                 // Runs an engine on an existing test folder for MIN minutes
                 // (for measurements on a prepared layout): hold DIR MIN
                 "hold" => {

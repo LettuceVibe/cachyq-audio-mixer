@@ -472,24 +472,21 @@ pub struct LatencyReport {
     pub ended_with: Option<u32>,
 }
 
-/// WIN-09's latency measurement: plays `count` impulses (1 ms at 0.5), `gap` apart, into the render endpoint `out`, and times each one's
-/// arrival on the capture endpoint `inp` by Windows' own time stamp of the
-/// packet it came in. Silence is played between impulses.
-pub fn latency(out: &str, inp: &str, count: u32, gap: Duration, impulse_frames: usize) -> std::result::Result<LatencyReport, String> {
-    use crate::latency::{first_loud, Matcher, Sent};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{mpsc, Arc};
+type Loud = (u64, f32);
 
-    let (out_info, out_device) = find_active_flow(out, true).map_err(|e| format!("{e}"))?.ok_or(format!("no active render endpoint like {out}"))?;
-    let (in_info, _) = find_active_flow(inp, false).map_err(|e| format!("{e}"))?.ok_or(format!("no active capture endpoint like {inp}"))?;
-    let mut report = LatencyReport { out_name: out_info.name, in_name: in_info.name.clone(), ..Default::default() };
-
-    // The recorder, on a thread of its own (it finds its device again there).
-    let stop = Arc::new(AtomicBool::new(false));
-    let (loud_tx, loud_rx) = mpsc::channel::<u64>();
+/// A recorder on its own thread (it finds its device again there): sends
+/// the time and level of every loud moment; `raw` as `open_as` takes it.
+#[allow(clippy::type_complexity)]
+fn spawn_recorder(
+    in_id: String,
+    raw: Option<bool>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> (std::thread::JoinHandle<(Option<u32>, f32)>, std::sync::mpsc::Receiver<Loud>, std::sync::mpsc::Receiver<std::result::Result<u32, String>>) {
+    use crate::latency::first_loud;
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc;
+    let (loud_tx, loud_rx) = mpsc::channel::<Loud>();
     let (ready_tx, ready_rx) = mpsc::channel::<std::result::Result<u32, String>>();
-    let in_id = in_info.id.clone();
-    let recorder_stop = stop.clone();
     let recorder = std::thread::spawn(move || -> (Option<u32>, f32) {
         let device = match find_active_flow(&in_id, false) {
             Ok(Some((_, d))) => d,
@@ -498,7 +495,7 @@ pub fn latency(out: &str, inp: &str, count: u32, gap: Duration, impulse_frames: 
                 return (None, 0.0);
             }
         };
-        let opened = match open(&device) {
+        let opened = match open_as(&device, raw) {
             Ok(o) => o,
             Err(e) => {
                 let _ = ready_tx.send(Err(format!("capture open failed: {e}")));
@@ -520,7 +517,7 @@ pub fn latency(out: &str, inp: &str, count: u32, gap: Duration, impulse_frames: 
             let _ = ready_tx.send(Ok(opened.rate));
             let silent = windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_SILENT.0 as u32;
             let (mut ended, mut peak) = (None, 0f32);
-            'stream: while !recorder_stop.load(Ordering::Relaxed) {
+            'stream: while !stop.load(Ordering::Relaxed) {
                 if WaitForSingleObject(opened.event, 100) != WAIT_OBJECT_0 {
                     continue;
                 }
@@ -536,8 +533,8 @@ pub fn latency(out: &str, inp: &str, count: u32, gap: Duration, impulse_frames: 
                     if flags & silent == 0 {
                         let samples = std::slice::from_raw_parts(data as *const f32, frames as usize * opened.channels as usize);
                         peak = samples.iter().fold(peak, |p, x| p.max(x.abs()));
-                        if let Some(i) = first_loud(samples, opened.channels as usize) {
-                            let _ = loud_tx.send(stamp + i as u64 * 10_000_000 / opened.rate as u64);
+                        if let Some((i, level)) = first_loud(samples, opened.channels as usize) {
+                            let _ = loud_tx.send((stamp + i as u64 * 10_000_000 / opened.rate as u64, level));
                         }
                     }
                     if let Err(e) = capture.ReleaseBuffer(frames) {
@@ -551,14 +548,52 @@ pub fn latency(out: &str, inp: &str, count: u32, gap: Duration, impulse_frames: 
             (ended, peak)
         }
     });
-    report.in_rate = match ready_rx.recv_timeout(Duration::from_secs(5)) {
-        Ok(Ok(rate)) => rate,
-        Ok(Err(e)) => return Err(e),
-        Err(_) => return Err("the capture stream did not start within 5 s".into()),
-    };
+    (recorder, loud_rx, ready_rx)
+}
+
+/// WIN-09's latency measurement: plays `count` impulses (`impulse_frames`
+/// long, at 0.5), `gap` apart, into the render endpoint `out`, and times
+/// each one's arrival on the capture endpoint `inp` by Windows' own time
+/// stamp of the packet it came in. Silence is played between impulses.
+/// `raw` chooses the recorder's mode as `open_as` takes it. (Windows
+/// refuses a second stream on one of the driver's capture endpoints, so a
+/// default-mode and a raw-mode recorder cannot run at once.)
+pub fn latency(
+    out: &str,
+    inp: &str,
+    count: u32,
+    gap: Duration,
+    impulse_frames: usize,
+    raw: Option<bool>,
+) -> std::result::Result<LatencyReport, String> {
+    use crate::latency::{Matcher, Sent};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let (out_info, out_device) = find_active_flow(out, true).map_err(|e| format!("{e}"))?.ok_or(format!("no active render endpoint like {out}"))?;
+    let (in_info, _) = find_active_flow(inp, false).map_err(|e| format!("{e}"))?.ok_or(format!("no active capture endpoint like {inp}"))?;
+    let mut report = LatencyReport { out_name: out_info.name, in_name: in_info.name.clone(), ..Default::default() };
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut recorders = Vec::new();
+    {
+        let (handle, loud_rx, ready_rx) = spawn_recorder(in_info.id.clone(), raw, stop.clone());
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(rate)) => report.in_rate = rate,
+            Ok(Err(e)) => {
+                stop.store(true, Ordering::Relaxed);
+                return Err(e);
+            }
+            Err(_) => {
+                stop.store(true, Ordering::Relaxed);
+                return Err("the capture stream did not start within 5 s".into());
+            }
+        }
+        recorders.push((handle, loud_rx, Matcher::default()));
+    }
 
     // The player.
-    let mut matcher = Matcher::default();
+    let mut sent_count = 0u32;
     let played = (|| -> Result<()> {
         let opened = open(&out_device)?;
         report.out_rate = opened.rate;
@@ -571,8 +606,10 @@ pub fn latency(out: &str, inp: &str, count: u32, gap: Duration, impulse_frames: 
             let mut next = start + Duration::from_millis(500);
             let ends = start + Duration::from_millis(500) + gap * count + Duration::from_millis(1200);
             while Instant::now() < ends {
-                while let Ok(at) = loud_rx.try_recv() {
-                    matcher.loud(at);
+                for (_, rx, matcher) in recorders.iter_mut() {
+                    while let Ok((at, level)) = rx.try_recv() {
+                        matcher.loud(at, level);
+                    }
                 }
                 if WaitForSingleObject(opened.event, 500) != WAIT_OBJECT_0 {
                     continue;
@@ -591,15 +628,18 @@ pub fn latency(out: &str, inp: &str, count: u32, gap: Duration, impulse_frames: 
                 let data = render.GetBuffer(room)?;
                 let samples = std::slice::from_raw_parts_mut(data as *mut f32, room as usize * opened.channels as usize);
                 samples.fill(0.0);
-                let impulse = report.sent < count && Instant::now() >= next;
+                let impulse = sent_count < count && Instant::now() >= next;
                 if impulse {
                     let frames = impulse_frames.max(1).min(room as usize);
                     samples[..frames * opened.channels as usize].fill(0.5);
                 }
                 render.ReleaseBuffer(room, 0)?;
                 if impulse {
-                    matcher.sent(Sent { written: now_100ns(), queued_ahead: padding, rate: opened.rate });
-                    report.sent += 1;
+                    let sent = Sent { written: now_100ns(), queued_ahead: padding, rate: opened.rate };
+                    for (_, _, matcher) in recorders.iter_mut() {
+                        matcher.sent(sent);
+                    }
+                    sent_count += 1;
                     next += gap;
                 }
             }
@@ -608,21 +648,147 @@ pub fn latency(out: &str, inp: &str, count: u32, gap: Duration, impulse_frames: 
         }
         Ok(())
     })();
+    report.sent = sent_count;
     stop.store(true, Ordering::Relaxed);
-    let (capture_end, in_peak) = recorder.join().unwrap_or((None, 0.0));
-    report.in_peak = in_peak;
-    while let Ok(at) = loud_rx.try_recv() {
-        matcher.loud(at);
-    }
-    matcher.finish();
     if let Err(e) = played {
         report.ended_with = Some(code(&e));
     }
-    report.ended_with = report.ended_with.or(capture_end);
-    report.arrivals = matcher.arrivals;
-    report.lost = matcher.lost;
-    report.strays = matcher.strays;
+    for (handle, rx, mut matcher) in recorders {
+        let (capture_end, in_peak) = handle.join().unwrap_or((None, 0.0));
+        while let Ok((at, level)) = rx.try_recv() {
+            matcher.loud(at, level);
+        }
+        matcher.finish();
+        report.ended_with = report.ended_with.or(capture_end);
+        report.arrivals = matcher.arrivals;
+        report.lost = matcher.lost;
+        report.strays = matcher.strays;
+        report.in_peak = in_peak;
+    }
     Ok(report)
+}
+
+/// WIN-32's placement check: one player on `out` puts a single-sample
+/// impulse at 0.5 every `gap` (at exact frames of its own stream, so the
+/// impulses keep their spacing however Windows' timers fall), while a
+/// default-mode and then a raw-mode recorder on `inp` record `each` in turn.
+/// Returns, per recorder (raw?), where in the period each impulse arrived
+/// (ms from the player's first write, by the packets' time stamps) and its
+/// level. One player for both keeps the render side's delay the same; what
+/// differs between the two is the capture side only.
+#[allow(clippy::type_complexity)]
+pub fn impulse_places(out: &str, inp: &str, gap: Duration, each: Duration) -> std::result::Result<Vec<(bool, Vec<f64>, Vec<f32>)>, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+    let (_, _) = find_active_flow(out, true).map_err(|e| format!("{e}"))?.ok_or(format!("no active render endpoint like {out}"))?;
+    let (in_info, _) = find_active_flow(inp, false).map_err(|e| format!("{e}"))?.ok_or(format!("no active capture endpoint like {inp}"))?;
+    let out_name = out.to_string();
+    let stop_player = Arc::new(AtomicBool::new(false));
+    let (start_tx, start_rx) = mpsc::channel::<std::result::Result<(u64, u32), String>>();
+    let player_stop = stop_player.clone();
+    let player = std::thread::spawn(move || {
+        let device = match find_active_flow(&out_name, true) {
+            Ok(Some((_, d))) => d,
+            other => {
+                let _ = start_tx.send(Err(format!("the render endpoint went: {other:?}")));
+                return;
+            }
+        };
+        let run = || -> Result<()> {
+            let opened = open(&device)?;
+            unsafe {
+                let render: IAudioRenderClient = opened.client.GetService()?;
+                let every = (gap.as_millis() as u64 * opened.rate as u64 / 1000).max(1);
+                let mut written = 0u64;
+                let mut started = false;
+                opened.client.Start()?;
+                while !player_stop.load(Ordering::Relaxed) {
+                    if WaitForSingleObject(opened.event, 500) != WAIT_OBJECT_0 {
+                        continue;
+                    }
+                    let room = opened.buffer_frames - opened.client.GetCurrentPadding()?;
+                    if room == 0 {
+                        continue;
+                    }
+                    let data = render.GetBuffer(room)?;
+                    let samples = std::slice::from_raw_parts_mut(data as *mut f32, room as usize * opened.channels as usize);
+                    samples.fill(0.0);
+                    for k in 0..room as u64 {
+                        let frame = written + k;
+                        if frame > 0 && frame % every == 0 {
+                            let at = k as usize * opened.channels as usize;
+                            samples[at..at + opened.channels as usize].fill(0.5);
+                        }
+                    }
+                    render.ReleaseBuffer(room, 0)?;
+                    if !started {
+                        // Frame 0 of the stream: queued after what was there (nothing), now.
+                        let _ = start_tx.send(Ok((now_100ns(), opened.rate)));
+                        started = true;
+                    }
+                    written += room as u64;
+                }
+                let _ = opened.client.Stop();
+                let _ = CloseHandle(opened.event);
+            }
+            Ok(())
+        };
+        if let Err(e) = run() {
+            let _ = start_tx.send(Err(format!("player: {e}")));
+        }
+    });
+    let finish = |stop: &AtomicBool| stop.store(true, Ordering::Relaxed);
+    let (start, _rate) = match start_rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(s)) => s,
+        Ok(Err(e)) => {
+            finish(&stop_player);
+            let _ = player.join();
+            return Err(e);
+        }
+        Err(_) => {
+            finish(&stop_player);
+            let _ = player.join();
+            return Err("the player did not start within 5 s".into());
+        }
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let period_ms = gap.as_secs_f64() * 1000.0;
+    let mut runs = Vec::new();
+    for raw in [false, true] {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (handle, loud_rx, ready_rx) = spawn_recorder(in_info.id.clone(), Some(raw), stop.clone());
+        match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => {
+                finish(&stop_player);
+                let _ = player.join();
+                return Err(e);
+            }
+            Err(_) => {
+                finish(&stop_player);
+                let _ = player.join();
+                return Err("the capture stream did not start within 5 s".into());
+            }
+        }
+        // Its first 500 ms are not judged.
+        let judged_from = now_100ns() + 5_000_000;
+        std::thread::sleep(each);
+        stop.store(true, Ordering::Relaxed);
+        let _ = handle.join();
+        let (mut times, mut levels, mut last) = (Vec::new(), Vec::new(), None::<u64>);
+        while let Ok((at, level)) = loud_rx.try_recv() {
+            if at < judged_from || last.is_some_and(|l| at.saturating_sub(l) < crate::latency::RINGING) {
+                continue;
+            }
+            last = Some(at);
+            times.push(at as f64 / 10_000.0);
+            levels.push(level);
+        }
+        runs.push((raw, crate::latency::places(&times, start as f64 / 10_000.0, period_ms), levels));
+    }
+    finish(&stop_player);
+    let _ = player.join();
+    Ok(runs)
 }
 
 /// The effects Windows lists for a shared stream on the endpoint (the

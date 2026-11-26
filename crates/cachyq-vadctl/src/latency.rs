@@ -40,6 +40,8 @@ impl Sent {
 pub struct Arrival {
     pub sent: Sent,
     pub arrived: u64,
+    /// The loudest sample of the frame it arrived in.
+    pub level: f32,
 }
 
 impl Arrival {
@@ -70,8 +72,9 @@ impl Matcher {
         self.waiting.push_back(s);
     }
 
-    /// A sample louder than the threshold at time `at`.
-    pub fn loud(&mut self, at: u64) {
+    /// A sample louder than the threshold at time `at`, `level` the loudest
+    /// sample of that frame.
+    pub fn loud(&mut self, at: u64, level: f32) {
         if self.last_arrival.is_some_and(|last| at.saturating_sub(last) < RINGING) {
             return;
         }
@@ -79,7 +82,7 @@ impl Matcher {
         match self.waiting.front() {
             Some(s) if s.written <= at => {
                 let sent = self.waiting.pop_front().unwrap();
-                self.arrivals.push(Arrival { sent, arrived: at });
+                self.arrivals.push(Arrival { sent, arrived: at, level });
                 self.last_arrival = Some(at);
             }
             _ => self.strays += 1,
@@ -131,11 +134,47 @@ pub fn summarise(arrivals: &[Arrival]) -> Option<Summary> {
 }
 
 /// The first frame in an interleaved packet with a sample louder than the
-/// threshold, if any.
-pub fn first_loud(samples: &[f32], channels: usize) -> Option<usize> {
-    samples.chunks(channels.max(1)).position(|frame| frame.iter().any(|s| s.abs() > THRESHOLD))
+/// threshold, if any, and the loudest sample of that frame.
+pub fn first_loud(samples: &[f32], channels: usize) -> Option<(usize, f32)> {
+    samples
+        .chunks(channels.max(1))
+        .enumerate()
+        .find(|(_, frame)| frame.iter().any(|s| s.abs() > THRESHOLD))
+        .map(|(i, frame)| (i, frame.iter().fold(0f32, |p, s| p.max(s.abs()))))
 }
 
+/// Where in a period of `period` ms each arrival time (ms, on any common
+/// clock) falls, from 0 up to the period.
+pub fn places(times_ms: &[f64], start_ms: f64, period: f64) -> Vec<f64> {
+    times_ms.iter().map(|t| (t - start_ms).rem_euclid(period)).collect()
+}
+
+/// The circular mean of places in a period, or None for no places.
+fn circular_mean(places: &[f64], period: f64) -> Option<f64> {
+    if places.is_empty() {
+        return None;
+    }
+    let tau = std::f64::consts::TAU;
+    let (s, c) = places.iter().fold((0.0, 0.0), |(s, c), p| (s + (p / period * tau).sin(), c + (p / period * tau).cos()));
+    Some((s.atan2(c) / tau * period).rem_euclid(period))
+}
+
+/// The signed distance a − b around a period, in −period/2 … period/2.
+fn around(a: f64, b: f64, period: f64) -> f64 {
+    (a - b + period / 2.0).rem_euclid(period) - period / 2.0
+}
+
+/// How far the places of `a` lie from those of `b` on average (ms,
+/// positive when later), around the period.
+pub fn circular_apart(a: &[f64], b: &[f64], period: f64) -> Option<f64> {
+    Some(around(circular_mean(a, period)?, circular_mean(b, period)?, period))
+}
+
+/// The widest distance of any place from the places' circular mean (ms).
+pub fn spread(places: &[f64], period: f64) -> f64 {
+    let Some(mean) = circular_mean(places, period) else { return 0.0 };
+    places.iter().map(|p| around(*p, mean, period).abs()).fold(0.0, f64::max)
+}
 
 /// How far level `a` is from level `b`, in decibels.
 pub fn decibels(a: f32, b: f32) -> f64 {
@@ -179,9 +218,9 @@ mod tests {
     fn an_arrival_is_paired_with_the_oldest_waiting_impulse() {
         let mut m = Matcher::default();
         m.sent(sent(1000, 960));
-        m.loud(1050 * MS);
+        m.loud(1050 * MS, 0.5);
         m.sent(sent(2000, 480));
-        m.loud(2030 * MS);
+        m.loud(2030 * MS, 0.5);
         assert_eq!(m.arrivals.len(), 2);
         assert_eq!(m.arrivals[0].from_write_ms(), 50.0);
         // 960 frames at 48 kHz are 20 ms of render buffer ahead of it.
@@ -195,13 +234,13 @@ mod tests {
     fn ringing_after_an_arrival_is_not_a_new_one() {
         let mut m = Matcher::default();
         m.sent(sent(1000, 0));
-        m.loud(1040 * MS);
-        m.loud(1041 * MS);
-        m.loud(1139 * MS);
+        m.loud(1040 * MS, 0.5);
+        m.loud(1041 * MS, 0.5);
+        m.loud(1139 * MS, 0.5);
         assert_eq!(m.arrivals.len(), 1);
         assert_eq!(m.strays, 0);
         // Past the ringing, with nothing waiting: a stray.
-        m.loud(1141 * MS);
+        m.loud(1141 * MS, 0.5);
         assert_eq!(m.strays, 1);
     }
 
@@ -209,9 +248,9 @@ mod tests {
     fn a_loud_moment_before_any_impulse_is_a_stray() {
         let mut m = Matcher::default();
         m.sent(sent(1000, 0));
-        m.loud(900 * MS);
+        m.loud(900 * MS, 0.5);
         assert_eq!((m.arrivals.len(), m.strays), (0, 1));
-        m.loud(1010 * MS);
+        m.loud(1010 * MS, 0.5);
         assert_eq!(m.arrivals.len(), 1);
     }
 
@@ -221,7 +260,7 @@ mod tests {
         m.sent(sent(1000, 0));
         m.sent(sent(2500, 0));
         // The first was lost; this arrival belongs to the second.
-        m.loud(2540 * MS);
+        m.loud(2540 * MS, 0.5);
         assert_eq!(m.lost, 1);
         assert_eq!(m.arrivals.len(), 1);
         assert_eq!(m.arrivals[0].sent.written, 2500 * MS);
@@ -236,7 +275,7 @@ mod tests {
         for (i, delay) in [40, 50, 60].into_iter().enumerate() {
             let at = 1000 * (i as u64 + 1);
             m.sent(sent(at, 480));
-            m.loud((at + delay) * MS);
+            m.loud((at + delay) * MS, 0.5);
         }
         let s = summarise(&m.arrivals).unwrap();
         assert_eq!(s.count, 3);
@@ -249,8 +288,26 @@ mod tests {
     }
 
     #[test]
+    fn places_in_a_period_and_their_distance_wrap_around() {
+        let p = places(&[1000.0 + 299.6, 1300.0 + 299.8, 1600.0 + 0.1], 1000.0, 300.0);
+        assert!((p[0] - 299.6).abs() < 1e-9 && (p[1] - 299.8).abs() < 1e-9 && (p[2] - 0.1).abs() < 1e-9);
+        // Around 0: -0.4, -0.2 and +0.1 ms.
+        assert!(spread(&p, 300.0) < 0.31, "{}", spread(&p, 300.0));
+        let raw = places(&[1900.0 + 299.0, 2200.0 + 299.0], 1000.0, 300.0);
+        let apart = circular_apart(&p, &raw, 300.0).unwrap();
+        assert!((apart - 0.833).abs() < 0.01, "{apart}");
+        assert_eq!(circular_apart(&[], &raw, 300.0), None);
+    }
+
+    #[test]
+    fn a_level_in_decibels() {
+        assert!(decibels(0.5, 0.5).abs() < 1e-12);
+        assert!((decibels(0.25, 0.5) + 6.0206).abs() < 1e-3);
+    }
+
+    #[test]
     fn the_first_loud_frame_is_found_on_any_channel() {
-        assert_eq!(first_loud(&[0.0, 0.0, 0.0, 0.05, 0.0, -0.3], 2), Some(2));
+        assert_eq!(first_loud(&[0.0, 0.0, 0.0, 0.05, 0.0, -0.3], 2), Some((2, 0.3)));
         assert_eq!(first_loud(&[0.0, 0.09, 0.1, 0.0], 2), None, "at the threshold is not above it");
         assert_eq!(first_loud(&[], 2), None);
     }

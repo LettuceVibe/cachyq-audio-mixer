@@ -42,11 +42,42 @@ mod windows_main {
   play-hz NAME MS HZ    play a sine of HZ at 0.5 into it, shared mode
   rec NAME MS           record from it and measure what arrives
   rec-after NAME MS SKIP  record like rec, measuring only what arrives after SKIP ms
+  places OUT IN GAP [MS]  one player puts a single-sample impulse at 0.5 every GAP ms (exact
+                        stream frames) into OUT; a default-mode then a raw-mode recorder on
+                        IN, MS each (3000), find where in the period each arrives (WIN-32)
   latency OUT IN N GAP [FRAMES]  play N impulses (FRAMES long, 48 = 1 ms by default, at 0.5),
                         GAP ms apart, into render endpoint OUT; time each one's arrival
                         on capture endpoint IN (WIN-09)
   wait MS               sleep
   hang                  sleep for ever (to be killed)";
+
+    fn print_latency(r: &cachyq_vadctl::audio::LatencyReport, frames: usize, mode: &str) {
+        println!("latency{mode}: {} ({} Hz, buffer {} frames) to {} ({} Hz)", r.out_name, r.out_rate, r.out_buffer_frames, r.in_name, r.in_rate);
+        for (k, a) in r.arrivals.iter().enumerate() {
+            println!(
+                "latency {}: {:.2} ms from the write, {:.2} ms from the estimated play-out ({} frames queued ahead), level {:.4}",
+                k + 1,
+                a.from_write_ms(),
+                a.from_play_out_ms(),
+                a.sent.queued_ahead,
+                a.level
+            );
+        }
+        match cachyq_vadctl::latency::summarise(&r.arrivals) {
+            Some(s) => println!(
+                "latency{mode}: {} of {} arrived; from the write average {:.2} ms, largest {:.2} ms; from the play-out average {:.2} ms, largest {:.2} ms; {:.0} frames queued ahead on average",
+                s.count, r.sent, s.from_write_avg, s.from_write_max, s.from_play_out_avg, s.from_play_out_max, s.queued_avg
+            ),
+            None => println!("latency{mode}: none of {} arrived", r.sent),
+        }
+        println!(
+            "latency{mode}: impulses of {frames} frame(s); {} lost, {} stray loud moments, loudest sample recorded {:.4}, ended with {:x?}",
+            r.lost, r.strays, r.in_peak, r.ended_with
+        );
+        if r.strays > 0 {
+            println!("latency{mode}: {} is not quiet: something else reaches it, so arrivals may be paired with the wrong sound; mute or unroute everything else on that path", r.in_name);
+        }
+    }
 
     pub fn run() -> i32 {
         let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,7 +92,7 @@ mod windows_main {
         // Windows carries no audio for a program started outside a desktop
         // session (over SSH, say) unless a user is logged on at the desktop:
         // streams run, and only silence passes.
-        if args.iter().any(|a| matches!(a.as_str(), "play" | "play-hz" | "rec" | "rec-after" | "engine" | "latency")) && !cachyq_vadctl::audio::someone_is_logged_on() {
+        if args.iter().any(|a| matches!(a.as_str(), "play" | "play-hz" | "rec" | "rec-after" | "engine" | "latency" | "places")) && !cachyq_vadctl::audio::someone_is_logged_on() {
             println!("WARNING: nobody is logged on at the desktop; Windows will pass only silence");
         }
         let mut report = Report::new();
@@ -186,6 +217,45 @@ mod windows_main {
                     }
                     used = 3;
                 }
+                "places" if rest.len() >= 3 => {
+                    use cachyq_vadctl::latency::{circular_apart, decibels, spread};
+                    let gap = Duration::from_millis(number(&rest[2]) as u64);
+                    let each = Duration::from_millis(number(&rest.get(3).cloned().unwrap_or_else(|| "3000".into())) as u64);
+                    if rest.len() >= 4 {
+                        used = 1;
+                    }
+                    match cachyq_vadctl::audio::impulse_places(&rest[0], &rest[1], gap, each) {
+                        Ok(runs) => {
+                            let period = gap.as_secs_f64() * 1000.0;
+                            for (raw, places, levels) in &runs {
+                                let mode = if *raw { "raw" } else { "default" };
+                                let (lo, hi) = levels.iter().map(|l| decibels(*l, 0.5)).fold((f64::MAX, f64::MIN), |(lo, hi), d| (lo.min(d), hi.max(d)));
+                                println!(
+                                    "places, {mode} mode: {} impulses, at {:?} ms in the {period:.0} ms period (spread {:.2} ms), {lo:+.3} to {hi:+.3} dB of 0.5",
+                                    places.len(),
+                                    places.iter().map(|p| (p * 100.0).round() / 100.0).collect::<Vec<_>>(),
+                                    spread(places, period)
+                                );
+                                report.check(&format!("{mode} mode: at least 5 impulses arrived"), places.len() >= 5, places.len());
+                                report.check(&format!("{mode} mode: every impulse within 0.1 dB of 0.5"), !levels.is_empty() && lo >= -0.1 && hi <= 0.1, (lo, hi));
+                            }
+                            if let [(_, default, _), (_, raw, _)] = &runs[..] {
+                                match circular_apart(default, raw, period) {
+                                    Some(apart) => {
+                                        println!("places: default mode {apart:+.3} ms from raw mode ({:+.1} frames)", apart * 48.0);
+                                        report.check("default-mode impulses at the same place as raw-mode ones, within 48 frames", apart.abs() * 48.0 <= 48.0, apart);
+                                    }
+                                    None => report.check("impulses in both modes", false, (default.len(), raw.len())),
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            println!("places: {e}");
+                            report.check("the streams opened", false, e);
+                        }
+                    }
+                    used += 3;
+                }
                 "latency" if rest.len() >= 4 => {
                     let (count, gap) = (number(&rest[2]), Duration::from_millis(number(&rest[3]) as u64));
                     // An optional fifth argument: the impulse's length in frames.
@@ -196,38 +266,9 @@ mod windows_main {
                         }
                         None => cachyq_vadctl::latency::IMPULSE_FRAMES,
                     };
-                    match cachyq_vadctl::audio::latency(&rest[0], &rest[1], count, gap, frames) {
+                    match cachyq_vadctl::audio::latency(&rest[0], &rest[1], count, gap, frames, None) {
                         Ok(r) => {
-                            println!(
-                                "latency: {} ({} Hz, buffer {} frames) to {} ({} Hz)",
-                                r.out_name, r.out_rate, r.out_buffer_frames, r.in_name, r.in_rate
-                            );
-                            for (k, a) in r.arrivals.iter().enumerate() {
-                                println!(
-                                    "latency {}: {:.2} ms from the write, {:.2} ms from the estimated play-out ({} frames queued ahead)",
-                                    k + 1,
-                                    a.from_write_ms(),
-                                    a.from_play_out_ms(),
-                                    a.sent.queued_ahead
-                                );
-                            }
-                            match cachyq_vadctl::latency::summarise(&r.arrivals) {
-                                Some(s) => println!(
-                                    "latency: {} of {} arrived; from the write average {:.2} ms, largest {:.2} ms; from the play-out average {:.2} ms, largest {:.2} ms; {:.0} frames queued ahead on average",
-                                    s.count, r.sent, s.from_write_avg, s.from_write_max, s.from_play_out_avg, s.from_play_out_max, s.queued_avg
-                                ),
-                                None => println!("latency: none of {} arrived", r.sent),
-                            }
-                            println!(
-                                "latency: impulses of {frames} frame(s); {} lost, {} stray loud moments, loudest sample recorded {:.4}, ended with {:x?}",
-                                r.lost, r.strays, r.in_peak, r.ended_with
-                            );
-                            if r.strays > 0 {
-                                println!(
-                                    "latency: {} is not quiet: something else reaches it, so arrivals may be paired with the wrong sound; mute or unroute everything else on that path",
-                                    r.in_name
-                                );
-                            }
+                            print_latency(&r, frames, "");
                             report.check(&format!("every one of the {count} impulses arrived"), r.sent == count && r.lost == 0 && r.arrivals.len() as u32 == count, r.lost);
                             report.check("nothing else was loud on the capture side", r.strays == 0, r.strays);
                         }
