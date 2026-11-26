@@ -55,14 +55,24 @@ What this does to the machine:
 
 ### 1.3 What you need
 
-From the build (ask the coordinator session to put these on a USB stick):
+From the build: on the build VM, `make handover-windows` collects everything
+into one folder, `build\windows\handover\`. Ask the coordinator session to
+run it and put the folder on a USB stick. Copy the folder to the PC; it
+holds:
 
 | File | What it is |
 |---|---|
-| `CachyQ Virtual Audio Mixer_<version>_x64-setup.exe` | the installer (`make installer`) |
-| `cachyq-test.cer` | the test certificate the driver package is signed with (`driver\cachyq-test.cer` on the build VM) |
-| `cachyq-vadctl.exe` | the driver test tool (`cargo build -p cachyq-vadctl --release`); not part of the installer |
-| `cachyq-debug\` | a **debug** build of the app, for the test switches only: WIN-05's crash, WIN-07's stall and Part 3's capture lead. They take effect only in a debug build with `CACHYQ_TEST_DRIVER=1` set. It's a folder holding `cachyq-audio-mixer.exe` (`cargo build`, no `--release`), `cachyq-audio-mixer-policy.exe` and `clap\lsp-plugins.clap` beside it. The installer carries no debug build. |
+| `CachyQ Virtual Audio Mixer_<version>_x64-setup.exe` | the installer, with the test-signed driver inside |
+| `cachyq-test.cer` | the test certificate the driver package is signed with. Windows must trust it before the install (section 1.6, step 2). |
+| `cachyq-vadctl.exe` | the driver test tool (a release build); not part of the installer. Copy it to `C:\cachyq-tools\` (section 1.5). |
+| `cachyq-debug\` | a **debug** build of the app, for the test switches only: WIN-05's crash, WIN-07's stall and Part 3's capture lead. They take effect only in a debug build with `CACHYQ_TEST_DRIVER=1` set. It holds `cachyq-audio-mixer.exe`, `cachyq-audio-mixer-policy.exe` and `clap\lsp-plugins.clap`. Copy the whole folder to `C:\cachyq-debug\`. The installer carries no debug build. |
+| `windows-manual-checklist.md` | this checklist |
+| `README.txt` | what each file is, and the **SHA-256** of the installer, the certificate, the tool and the debug app |
+
+Before you use them, check that the copies arrived whole. In PowerShell, in
+the folder, run `Get-FileHash <file>` for each file `README.txt` lists, and
+compare the hash with the one in `README.txt` (letter case doesn't matter).
+If one differs, don't use it; ask for a new copy.
 
 Hardware: a **mono USB microphone**, a **headset** (USB or analogue) besides
 the speakers, a **loopback cable** (an audio cable from a line or headphone
@@ -500,5 +510,3 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 - **WIN-09 part 1's engine-inside latency.** It is only measurable by a test
   build. The fake-driver test and W4's VM runs cover it.
 - **WIN-21's import tables** are read on the build VM, not here.
-- **The files of section 1.3** must be handed over by the coordinator. The
-  installer doesn't carry `cachyq-vadctl.exe` or the test certificate.
