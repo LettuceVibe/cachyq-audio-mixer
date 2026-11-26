@@ -44,10 +44,12 @@ CachyQ on a real Windows PC: what is on this stick
       not part of the installer.
   cachyq-debug\\
       a DEBUG build of the app (cachyq-audio-mixer.exe, with the takeover helper
-      and clap\\lsp-plugins.clap beside it), for the capture-lead test of
-      Part 3 only (CACHYQ_TEST_CAPTURE_LEAD): the test-only switches exist in
-      debug builds only. Copy the folder to C:\\cachyq-debug\\ and run it
-      only where the checklist says so; the installed app is the one to test
+      and clap\\lsp-plugins.clap beside it), for the test-only switches and
+      nothing else: CACHYQ_TEST_ABORT_AFTER_MS (WIN-05's crash),
+      CACHYQ_TEST_STALL_AFTER_MS (WIN-07's stall) and CACHYQ_TEST_CAPTURE_LEAD
+      (Part 3's capture lead). They work in debug builds only, with
+      CACHYQ_TEST_DRIVER=1 set. Copy the folder to C:\\cachyq-debug\\ and run
+      it only where the checklist says so; the installed app is the one to test
       otherwise.
   windows-manual-checklist.md
       the checklist. Start at Part 1, section 1.1: use the second PC, and read
