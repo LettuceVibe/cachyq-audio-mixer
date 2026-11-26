@@ -133,9 +133,35 @@ struct Opened {
     buffer_frames: u32,
 }
 
+/// With `CACHYQ_VADCTL_RAW=1` streams are opened in raw mode, past the
+/// endpoint's own processing (Windows' effects), to tell their part apart;
+/// `render` or `capture` opens only that side's streams raw.
+fn raw_asked(render: bool) -> bool {
+    match std::env::var("CACHYQ_VADCTL_RAW").as_deref() {
+        Ok("1") => true,
+        Ok("render") => render,
+        Ok("capture") => !render,
+        _ => false,
+    }
+}
+
 fn open(device: &IMMDevice) -> Result<Opened> {
     unsafe {
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+        let render = windows::core::Interface::cast::<windows::Win32::Media::Audio::IMMEndpoint>(device)
+            .and_then(|e| e.GetDataFlow())
+            .map_or(true, |flow| flow == eRender);
+        if raw_asked(render) {
+            use windows::Win32::Media::Audio::{AudioCategory_Other, AudioClientProperties, IAudioClient2, AUDCLNT_STREAMOPTIONS_RAW};
+            let client2: IAudioClient2 = windows::core::Interface::cast(&client)?;
+            let properties = AudioClientProperties {
+                cbSize: std::mem::size_of::<AudioClientProperties>() as u32,
+                bIsOffload: false.into(),
+                eCategory: AudioCategory_Other,
+                Options: AUDCLNT_STREAMOPTIONS_RAW,
+            };
+            client2.SetClientProperties(&properties)?;
+        }
         let format = client.GetMixFormat()?;
         let (channels, rate) = ((*format).nChannels, (*format).nSamplesPerSec);
         let initialised = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, format, None);
@@ -155,15 +181,20 @@ fn code(e: &windows::core::Error) -> u32 {
 /// Plays a 1 kHz sine of `amplitude` to every channel for `run`, in shared
 /// mode. The shared mix format is 32-bit float on every endpoint seen.
 pub fn play(device: &IMMDevice, run: Duration, amplitude: f32) -> Result<StreamReport> {
-    render_loop(open(device)?, run, amplitude)
+    render_loop(open(device)?, run, amplitude, 1000.0)
 }
 
-fn render_loop(opened: Opened, run: Duration, amplitude: f32) -> Result<StreamReport> {
+/// Plays like `play`, a sine of `hz`.
+pub fn play_hz(device: &IMMDevice, run: Duration, amplitude: f32, hz: f64) -> Result<StreamReport> {
+    render_loop(open(device)?, run, amplitude, hz)
+}
+
+fn render_loop(opened: Opened, run: Duration, amplitude: f32, hz: f64) -> Result<StreamReport> {
     let mut report = StreamReport { sample_rate: opened.rate, channels: opened.channels, ..Default::default() };
     unsafe {
         let render: IAudioRenderClient = opened.client.GetService()?;
         opened.client.Start()?;
-        let step = std::f64::consts::TAU * 1000.0 / opened.rate as f64;
+        let step = std::f64::consts::TAU * hz / opened.rate as f64;
         let mut phase = 0f64;
         let start = Instant::now();
         while start.elapsed() < run {
@@ -208,7 +239,15 @@ fn render_loop(opened: Opened, run: Duration, amplitude: f32) -> Result<StreamRe
 
 /// Records for `run` in shared mode and measures what arrives.
 pub fn record(device: &IMMDevice, run: Duration) -> Result<StreamReport> {
+    record_after(device, run, Duration::ZERO)
+}
+
+/// Records like `record`, but measures (peak, silence, steps) only what
+/// arrives after `skip`: a capture stream starts on a buffer of silence.
+/// `frames` still counts everything.
+pub fn record_after(device: &IMMDevice, run: Duration, skip: Duration) -> Result<StreamReport> {
     let opened = open(device)?;
+    let skip_frames = skip.as_millis() as u64 * opened.rate as u64 / 1000;
     let mut report = StreamReport { sample_rate: opened.rate, channels: opened.channels, ..Default::default() };
     unsafe {
         let capture: IAudioCaptureClient = opened.client.GetService()?;
@@ -230,7 +269,10 @@ pub fn record(device: &IMMDevice, run: Duration) -> Result<StreamReport> {
                     break;
                 }
                 let samples = std::slice::from_raw_parts(data as *const f32, frames as usize * opened.channels as usize);
-                for frame in samples.chunks(opened.channels as usize) {
+                for (k, frame) in samples.chunks(opened.channels as usize).enumerate() {
+                    if report.frames + (k as u64) < skip_frames {
+                        continue;
+                    }
                     let quiet = frame.iter().all(|s| *s == 0.0);
                     silence = if quiet { silence + 1 } else { 0 };
                     report.longest_silence = report.longest_silence.max(silence);
@@ -315,7 +357,7 @@ pub fn play_small_period(device: &IMMDevice, run: Duration, amplitude: f32) -> R
         let event = CreateEventW(None, false, false, PCWSTR::null())?;
         client.SetEventHandle(event)?;
         let buffer_frames = client.GetBufferSize()?;
-        render_loop(Opened { client, event, channels, rate, buffer_frames }, run, amplitude)
+        render_loop(Opened { client, event, channels, rate, buffer_frames }, run, amplitude, 1000.0)
     }
 }
 
@@ -351,5 +393,237 @@ pub fn try_exclusive(device: &IMMDevice) -> Result<()> {
         let _ = client.Stop();
         let _ = CloseHandle(event);
         started
+    }
+}
+
+/// The active endpoint of one direction whose id is `what` or whose name
+/// contains it (a render and a capture endpoint can share a name).
+pub fn find_active_flow(what: &str, render: bool) -> Result<Option<(EndpointInfo, IMMDevice)>> {
+    Ok(all()?
+        .into_iter()
+        .find(|(info, _)| info.render == render && info.state == "active" && (info.id == what || info.name.contains(what))))
+}
+
+/// The performance counter in 100 ns units, the unit of capture packets' time stamps.
+fn now_100ns() -> u64 {
+    let (count, frequency) = (crate::control::qpc() as i128, crate::control::qpc_frequency().max(1) as i128);
+    (count * 10_000_000 / frequency) as u64
+}
+
+#[derive(Debug, Default)]
+pub struct LatencyReport {
+    pub out_name: String,
+    pub in_name: String,
+    pub out_rate: u32,
+    pub in_rate: u32,
+    pub out_buffer_frames: u32,
+    pub sent: u32,
+    pub arrivals: Vec<crate::latency::Arrival>,
+    pub lost: u32,
+    pub strays: u32,
+    /// The loudest sample the recorder saw.
+    pub in_peak: f32,
+    pub ended_with: Option<u32>,
+}
+
+/// WIN-09's latency measurement: plays `count` impulses (1 ms at 0.5), `gap` apart, into the render endpoint `out`, and times each one's
+/// arrival on the capture endpoint `inp` by Windows' own time stamp of the
+/// packet it came in. Silence is played between impulses.
+pub fn latency(out: &str, inp: &str, count: u32, gap: Duration, impulse_frames: usize) -> std::result::Result<LatencyReport, String> {
+    use crate::latency::{first_loud, Matcher, Sent};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{mpsc, Arc};
+
+    let (out_info, out_device) = find_active_flow(out, true).map_err(|e| format!("{e}"))?.ok_or(format!("no active render endpoint like {out}"))?;
+    let (in_info, _) = find_active_flow(inp, false).map_err(|e| format!("{e}"))?.ok_or(format!("no active capture endpoint like {inp}"))?;
+    let mut report = LatencyReport { out_name: out_info.name, in_name: in_info.name.clone(), ..Default::default() };
+
+    // The recorder, on a thread of its own (it finds its device again there).
+    let stop = Arc::new(AtomicBool::new(false));
+    let (loud_tx, loud_rx) = mpsc::channel::<u64>();
+    let (ready_tx, ready_rx) = mpsc::channel::<std::result::Result<u32, String>>();
+    let in_id = in_info.id.clone();
+    let recorder_stop = stop.clone();
+    let recorder = std::thread::spawn(move || -> (Option<u32>, f32) {
+        let device = match find_active_flow(&in_id, false) {
+            Ok(Some((_, d))) => d,
+            other => {
+                let _ = ready_tx.send(Err(format!("the capture endpoint went: {other:?}")));
+                return (None, 0.0);
+            }
+        };
+        let opened = match open(&device) {
+            Ok(o) => o,
+            Err(e) => {
+                let _ = ready_tx.send(Err(format!("capture open failed: {e}")));
+                return (None, 0.0);
+            }
+        };
+        unsafe {
+            let capture: IAudioCaptureClient = match opened.client.GetService() {
+                Ok(c) => c,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(format!("capture client: {e}")));
+                    return (None, 0.0);
+                }
+            };
+            if let Err(e) = opened.client.Start() {
+                let _ = ready_tx.send(Err(format!("capture start: {e}")));
+                return (None, 0.0);
+            }
+            let _ = ready_tx.send(Ok(opened.rate));
+            let silent = windows::Win32::Media::Audio::AUDCLNT_BUFFERFLAGS_SILENT.0 as u32;
+            let (mut ended, mut peak) = (None, 0f32);
+            'stream: while !recorder_stop.load(Ordering::Relaxed) {
+                if WaitForSingleObject(opened.event, 100) != WAIT_OBJECT_0 {
+                    continue;
+                }
+                loop {
+                    let (mut data, mut frames, mut flags, mut stamp) = (std::ptr::null_mut::<u8>(), 0u32, 0u32, 0u64);
+                    if let Err(e) = capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut stamp as *mut u64)) {
+                        ended = Some(code(&e));
+                        break 'stream;
+                    }
+                    if frames == 0 {
+                        break;
+                    }
+                    if flags & silent == 0 {
+                        let samples = std::slice::from_raw_parts(data as *const f32, frames as usize * opened.channels as usize);
+                        peak = samples.iter().fold(peak, |p, x| p.max(x.abs()));
+                        if let Some(i) = first_loud(samples, opened.channels as usize) {
+                            let _ = loud_tx.send(stamp + i as u64 * 10_000_000 / opened.rate as u64);
+                        }
+                    }
+                    if let Err(e) = capture.ReleaseBuffer(frames) {
+                        ended = Some(code(&e));
+                        break 'stream;
+                    }
+                }
+            }
+            let _ = opened.client.Stop();
+            let _ = CloseHandle(opened.event);
+            (ended, peak)
+        }
+    });
+    report.in_rate = match ready_rx.recv_timeout(Duration::from_secs(5)) {
+        Ok(Ok(rate)) => rate,
+        Ok(Err(e)) => return Err(e),
+        Err(_) => return Err("the capture stream did not start within 5 s".into()),
+    };
+
+    // The player.
+    let mut matcher = Matcher::default();
+    let played = (|| -> Result<()> {
+        let opened = open(&out_device)?;
+        report.out_rate = opened.rate;
+        report.out_buffer_frames = opened.buffer_frames;
+        unsafe {
+            let render: IAudioRenderClient = opened.client.GetService()?;
+            opened.client.Start()?;
+            let start = Instant::now();
+            // The first impulse after half a second of silence.
+            let mut next = start + Duration::from_millis(500);
+            let ends = start + Duration::from_millis(500) + gap * count + Duration::from_millis(1200);
+            while Instant::now() < ends {
+                while let Ok(at) = loud_rx.try_recv() {
+                    matcher.loud(at);
+                }
+                if WaitForSingleObject(opened.event, 500) != WAIT_OBJECT_0 {
+                    continue;
+                }
+                let padding = match opened.client.GetCurrentPadding() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        report.ended_with = Some(code(&e));
+                        break;
+                    }
+                };
+                let room = opened.buffer_frames - padding;
+                if room == 0 {
+                    continue;
+                }
+                let data = render.GetBuffer(room)?;
+                let samples = std::slice::from_raw_parts_mut(data as *mut f32, room as usize * opened.channels as usize);
+                samples.fill(0.0);
+                let impulse = report.sent < count && Instant::now() >= next;
+                if impulse {
+                    let frames = impulse_frames.max(1).min(room as usize);
+                    samples[..frames * opened.channels as usize].fill(0.5);
+                }
+                render.ReleaseBuffer(room, 0)?;
+                if impulse {
+                    matcher.sent(Sent { written: now_100ns(), queued_ahead: padding, rate: opened.rate });
+                    report.sent += 1;
+                    next += gap;
+                }
+            }
+            let _ = opened.client.Stop();
+            let _ = CloseHandle(opened.event);
+        }
+        Ok(())
+    })();
+    stop.store(true, Ordering::Relaxed);
+    let (capture_end, in_peak) = recorder.join().unwrap_or((None, 0.0));
+    report.in_peak = in_peak;
+    while let Ok(at) = loud_rx.try_recv() {
+        matcher.loud(at);
+    }
+    matcher.finish();
+    if let Err(e) = played {
+        report.ended_with = Some(code(&e));
+    }
+    report.ended_with = report.ended_with.or(capture_end);
+    report.arrivals = matcher.arrivals;
+    report.lost = matcher.lost;
+    report.strays = matcher.strays;
+    Ok(report)
+}
+
+/// The effects Windows lists for a shared stream on the endpoint (the
+/// documented effects manager of an initialised stream): (name, on, can be
+/// switched by the program).
+pub fn effects(device: &IMMDevice) -> Result<Vec<(String, bool, bool)>> {
+    use windows::Win32::Media::Audio::{IAudioEffectsManager, AUDIO_EFFECT, AUDIO_EFFECT_STATE_ON};
+    // The AUDIO_EFFECT_TYPE_ identifiers, which differ only in their first
+    // 32 bits: 0x6f64adbe … 0x6f64add0, -8211-11e2-8c70-2c27d7f001fa.
+    const NAMES: [(u32, &str); 19] = [
+        (0x6f64adbe, "acoustic echo cancellation"),
+        (0x6f64adbf, "noise suppression"),
+        (0x6f64adc0, "automatic gain control"),
+        (0x6f64adc1, "beamforming"),
+        (0x6f64adc2, "constant tone removal"),
+        (0x6f64adc3, "equalizer"),
+        (0x6f64adc4, "loudness equalizer"),
+        (0x6f64adc5, "bass boost"),
+        (0x6f64adc6, "virtual surround"),
+        (0x6f64adc7, "virtual headphones"),
+        (0x6f64adc8, "speaker fill"),
+        (0x6f64adc9, "room correction"),
+        (0x6f64adca, "bass management"),
+        (0x6f64adcb, "environmental effects"),
+        (0x6f64adcc, "speaker protection"),
+        (0x6f64adcd, "speaker compensation"),
+        (0x6f64adce, "dynamic range compression"),
+        (0x6f64adcf, "far-field beamforming"),
+        (0x6f64add0, "deep noise suppression"),
+    ];
+    let opened = open(device)?;
+    unsafe {
+        let manager: IAudioEffectsManager = opened.client.GetService()?;
+        let (mut list, mut count) = (std::ptr::null_mut::<AUDIO_EFFECT>(), 0u32);
+        manager.GetAudioEffects(&mut list, &mut count)?;
+        let mut out = Vec::new();
+        if list.is_null() || count == 0 {
+            let _ = CloseHandle(opened.event);
+            return Ok(out);
+        }
+        for e in std::slice::from_raw_parts(list, count as usize) {
+            let known = (e.id.data2 == 0x8211 && e.id.data3 == 0x11e2).then(|| NAMES.iter().find(|(d1, _)| *d1 == e.id.data1)).flatten();
+            let name = known.map_or_else(|| format!("{:?}", e.id), |(_, n)| n.to_string());
+            out.push((name, e.state == AUDIO_EFFECT_STATE_ON, e.canSetState.as_bool()));
+        }
+        CoTaskMemFree(Some(list as *const _));
+        let _ = CloseHandle(opened.event);
+        Ok(out)
     }
 }

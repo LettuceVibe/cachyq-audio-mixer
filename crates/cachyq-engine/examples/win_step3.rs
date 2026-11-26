@@ -8,6 +8,10 @@
 //!
 //! `cargo run -p cachyq-engine --example win_step3 -- win03 win04 win06 win28 [wait-min N win28]`
 //!
+//! `hold DIR MIN` runs an engine on an existing test folder for MIN minutes.
+//! `soak-layout` writes WIN-10's layout into a fresh test folder, through
+//! the engine's own commands, for the app to open with that folder.
+//!
 //! Each row starts its own engine on a fresh test folder (`CACHYQ_CONFIG_DIR`
 //! with the test marker); `win28` after `wait-min` reuses the engine that the
 //! previous `win28` left running, so the second run is the one-hour case.
@@ -32,7 +36,7 @@ mod step3 {
 
     use cachyq_engine::engine::{self, EngineHandle};
     use cachyq_engine::steps::StartStep;
-    use cachyq_protocol::{AppState, EngineCommand, EngineEvent, StripKind, Target};
+    use cachyq_protocol::{AppState, BusId, EngineCommand, EngineEvent, StripKind, Target};
 
 
     static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -471,6 +475,86 @@ mod step3 {
         }
     }
 
+    /// WIN-10's layout (chapter 90): the starter layout plus two more
+    /// virtual strips and B2; the reference chain of 9.2 (strip 1 routed to
+    /// B1 only, transparent, B1's limiter off); the last virtual strip routed
+    /// to A1 only, for the second player. Saved in a fresh test folder.
+    fn soak_layout() {
+        println!("== WIN-10's layout");
+        let dir = fresh_dir("soak");
+        let h = spawn_in(&dir);
+        let Some(first) = next_state(&h, Duration::from_secs(20)) else {
+            check(false, "a first snapshot");
+            return;
+        };
+        let virtuals = |s: &AppState| s.strips.iter().filter(|x| x.kind == StripKind::Virtual).count();
+        let starter = virtuals(&first);
+        for _ in 0..2 {
+            h.cmd_tx.send(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false }).unwrap();
+        }
+        let b2 = BusId::b(2);
+        if !first.buses.iter().any(|b| b.id == b2) {
+            h.cmd_tx.send(EngineCommand::AddBus { bus: b2 }).unwrap();
+        }
+        let Some(s) = state_where(&h, "two more virtual strips and B2", Duration::from_secs(10), |s| {
+            virtuals(s) == starter + 2 && s.buses.iter().any(|b| b.id == b2)
+        }) else {
+            check(false, "two more virtual strips and B2");
+            shutdown(h);
+            return;
+        };
+        let mut vs = s.strips.iter().filter(|x| x.kind == StripKind::Virtual);
+        let strip1 = vs.next().unwrap().clone();
+        let second = s.strips.iter().filter(|x| x.kind == StripKind::Virtual).last().unwrap().clone();
+        let b1 = BusId::b(1);
+        let a1 = BusId::a(1);
+        for (strip, only) in [(&strip1, b1), (&second, a1)] {
+            for bus in s.buses.iter().map(|b| b.id) {
+                h.cmd_tx.send(EngineCommand::SetRoute { strip: strip.id, bus, on: bus == only }).unwrap();
+            }
+            h.cmd_tx.send(EngineCommand::SetGain { target: Target::Strip(strip.id), db: 0.0 }).unwrap();
+            h.cmd_tx.send(EngineCommand::SetMute { target: Target::Strip(strip.id), on: false }).unwrap();
+            let mut gate = strip.gate.clone();
+            gate.enabled = false;
+            let mut comp = strip.comp.clone();
+            comp.enabled = false;
+            let mut eq = strip.eq.clone();
+            eq.enabled = false;
+            h.cmd_tx.send(EngineCommand::SetGate { strip: strip.id, gate }).unwrap();
+            h.cmd_tx.send(EngineCommand::SetComp { strip: strip.id, comp }).unwrap();
+            h.cmd_tx.send(EngineCommand::SetEq { strip: strip.id, eq }).unwrap();
+        }
+        // Only strip 1 reaches B1: the test VM's line input carries sound,
+        // and the starter layout routes its strip to B1.
+        for other in s.strips.iter().filter(|x| x.id != strip1.id) {
+            h.cmd_tx.send(EngineCommand::SetRoute { strip: other.id, bus: b1, on: false }).unwrap();
+        }
+        let bus1 = s.buses.iter().find(|b| b.id == b1).expect("B1").clone();
+        let mut limiter = bus1.limiter.clone();
+        limiter.enabled = false;
+        h.cmd_tx.send(EngineCommand::SetLimiter { bus: b1, limiter }).unwrap();
+        h.cmd_tx.send(EngineCommand::SetGain { target: Target::Bus(b1), db: 0.0 }).unwrap();
+        h.cmd_tx.send(EngineCommand::SetMute { target: Target::Bus(b1), on: false }).unwrap();
+        let done = state_where(&h, "the reference chain", Duration::from_secs(10), |s| {
+            let st = |id| s.strips.iter().find(|x| x.id == id).unwrap();
+            let one = st(strip1.id);
+            let two = st(second.id);
+            let only = |x: &cachyq_protocol::StripState, bus: BusId| x.routes.iter().all(|(b, on)| *on == (*b == bus));
+            let bus = s.buses.iter().find(|b| b.id == b1).unwrap();
+            let alone = s.strips.iter().all(|x| x.id == strip1.id || !x.routes.get(&b1).copied().unwrap_or(false));
+            alone && only(one, b1) && only(two, a1) && !one.gate.enabled && !one.comp.enabled && !one.eq.enabled && !bus.limiter.enabled
+        });
+        check(done.is_some(), "the reference chain (strip 1 alone on B1) and the second player's strip are set");
+        // The debounced save runs 5 s after the last change.
+        let files = settled_files(&dir);
+        check(!files.is_empty(), "the layout is saved");
+        shutdown(h);
+        println!("  folder: {}", dir.display());
+        println!("  strip 1 (player 1, 1 kHz, to B1): CachyQ ({})", strip1.label);
+        println!("  second player's strip (440 Hz, to A1): CachyQ ({})", second.label);
+        println!("  recorder: CachyQ ({})", bus1.label);
+    }
+
     pub fn run() -> i32 {
         let _ = log::set_logger(&Logger);
         log::set_max_level(log::LevelFilter::Info);
@@ -487,6 +571,23 @@ mod step3 {
                 "win03" => win03(),
                 "win04" => win04(),
                 "win06" => win06(),
+                "soak-layout" => soak_layout(),
+                // Runs an engine on an existing test folder for MIN minutes
+                // (for measurements on a prepared layout): hold DIR MIN
+                "hold" => {
+                    let dir = PathBuf::from(&args[i + 1]);
+                    let mins: u64 = args[i + 2].parse().unwrap_or(1);
+                    i += 2;
+                    println!("== an engine on {} for {mins} min", dir.display());
+                    let h = spawn_in(&dir);
+                    check(next_state(&h, Duration::from_secs(20)).is_some(), "a first snapshot");
+                    let until = Instant::now() + Duration::from_secs(mins * 60);
+                    while Instant::now() < until {
+                        while h.evt_rx.try_recv().is_ok() {}
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                    shutdown(h);
+                }
                 "win28" => {
                     if live.is_none() {
                         let dir = fresh_dir("win28");

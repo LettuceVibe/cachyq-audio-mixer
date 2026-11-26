@@ -34,11 +34,17 @@ mod windows_main {
   wait-active NAME MS   wait until an endpoint whose id is NAME or whose name contains it is active
   wait-inactive NAME MS wait until none is
   volume NAME           the endpoint's own volume and mute switch
+  effects NAME          the effects Windows lists for a shared stream on it
   pin-names             ask every filter of the driver for its pin names, also into bad buffers
   play3 NAME MS         play with the smallest shared period the endpoint offers
   playx NAME MS         try to open it in exclusive mode
   play NAME MS          play a 1 kHz sine at 0.5 into it, shared mode
+  play-hz NAME MS HZ    play a sine of HZ at 0.5 into it, shared mode
   rec NAME MS           record from it and measure what arrives
+  rec-after NAME MS SKIP  record like rec, measuring only what arrives after SKIP ms
+  latency OUT IN N GAP [FRAMES]  play N impulses (FRAMES long, 48 = 1 ms by default, at 0.5),
+                        GAP ms apart, into render endpoint OUT; time each one's arrival
+                        on capture endpoint IN (WIN-09)
   wait MS               sleep
   hang                  sleep for ever (to be killed)";
 
@@ -55,7 +61,7 @@ mod windows_main {
         // Windows carries no audio for a program started outside a desktop
         // session (over SSH, say) unless a user is logged on at the desktop:
         // streams run, and only silence passes.
-        if args.iter().any(|a| matches!(a.as_str(), "play" | "rec" | "engine")) && !cachyq_vadctl::audio::someone_is_logged_on() {
+        if args.iter().any(|a| matches!(a.as_str(), "play" | "play-hz" | "rec" | "rec-after" | "engine" | "latency")) && !cachyq_vadctl::audio::someone_is_logged_on() {
             println!("WARNING: nobody is logged on at the desktop; Windows will pass only silence");
         }
         let mut report = Report::new();
@@ -142,6 +148,95 @@ mod windows_main {
                         other => println!("{}: no active endpoint like {} ({other:?})", args[i], rest[0]),
                     }
                     used = 2;
+                }
+                "effects" if !rest.is_empty() => {
+                    match cachyq_vadctl::audio::find_active(&rest[0]) {
+                        Ok(Some((info, device))) => match cachyq_vadctl::audio::effects(&device) {
+                            Ok(list) if list.is_empty() => println!("effects {}: none listed", info.name),
+                            Ok(list) => {
+                                for (name, on, settable) in list {
+                                    println!("effects {}: {name}: {}{}", info.name, if on { "on" } else { "off" }, if settable { ", a program can switch it" } else { "" });
+                                }
+                            }
+                            Err(e) => println!("effects {}: {e}", info.name),
+                        },
+                        other => println!("effects: no active endpoint like {} ({other:?})", rest[0]),
+                    }
+                    used = 1;
+                }
+                "rec-after" if rest.len() >= 3 => {
+                    let run = Duration::from_millis(number(&rest[1]) as u64);
+                    let skip = Duration::from_millis(number(&rest[2]) as u64);
+                    match cachyq_vadctl::audio::find_active(&rest[0]) {
+                        Ok(Some((info, device))) => {
+                            println!("rec-after {} [{}], the first {} ms not measured: {:x?}", info.name, info.id, rest[2], cachyq_vadctl::audio::record_after(&device, run, skip));
+                        }
+                        other => println!("rec-after: no active endpoint like {} ({other:?})", rest[0]),
+                    }
+                    used = 3;
+                }
+                "play-hz" if rest.len() >= 3 => {
+                    let run = Duration::from_millis(number(&rest[1]) as u64);
+                    let hz = rest[2].parse::<f64>().unwrap_or(1000.0);
+                    match cachyq_vadctl::audio::find_active(&rest[0]) {
+                        Ok(Some((info, device))) => {
+                            println!("play-hz {} [{}] {hz} Hz: {:x?}", info.name, info.id, cachyq_vadctl::audio::play_hz(&device, run, 0.5, hz));
+                        }
+                        other => println!("play-hz: no active endpoint like {} ({other:?})", rest[0]),
+                    }
+                    used = 3;
+                }
+                "latency" if rest.len() >= 4 => {
+                    let (count, gap) = (number(&rest[2]), Duration::from_millis(number(&rest[3]) as u64));
+                    // An optional fifth argument: the impulse's length in frames.
+                    let frames = match rest.get(4).and_then(|f| f.parse::<usize>().ok()) {
+                        Some(f) => {
+                            used = 1;
+                            f
+                        }
+                        None => cachyq_vadctl::latency::IMPULSE_FRAMES,
+                    };
+                    match cachyq_vadctl::audio::latency(&rest[0], &rest[1], count, gap, frames) {
+                        Ok(r) => {
+                            println!(
+                                "latency: {} ({} Hz, buffer {} frames) to {} ({} Hz)",
+                                r.out_name, r.out_rate, r.out_buffer_frames, r.in_name, r.in_rate
+                            );
+                            for (k, a) in r.arrivals.iter().enumerate() {
+                                println!(
+                                    "latency {}: {:.2} ms from the write, {:.2} ms from the estimated play-out ({} frames queued ahead)",
+                                    k + 1,
+                                    a.from_write_ms(),
+                                    a.from_play_out_ms(),
+                                    a.sent.queued_ahead
+                                );
+                            }
+                            match cachyq_vadctl::latency::summarise(&r.arrivals) {
+                                Some(s) => println!(
+                                    "latency: {} of {} arrived; from the write average {:.2} ms, largest {:.2} ms; from the play-out average {:.2} ms, largest {:.2} ms; {:.0} frames queued ahead on average",
+                                    s.count, r.sent, s.from_write_avg, s.from_write_max, s.from_play_out_avg, s.from_play_out_max, s.queued_avg
+                                ),
+                                None => println!("latency: none of {} arrived", r.sent),
+                            }
+                            println!(
+                                "latency: impulses of {frames} frame(s); {} lost, {} stray loud moments, loudest sample recorded {:.4}, ended with {:x?}",
+                                r.lost, r.strays, r.in_peak, r.ended_with
+                            );
+                            if r.strays > 0 {
+                                println!(
+                                    "latency: {} is not quiet: something else reaches it, so arrivals may be paired with the wrong sound; mute or unroute everything else on that path",
+                                    r.in_name
+                                );
+                            }
+                            report.check(&format!("every one of the {count} impulses arrived"), r.sent == count && r.lost == 0 && r.arrivals.len() as u32 == count, r.lost);
+                            report.check("nothing else was loud on the capture side", r.strays == 0, r.strays);
+                        }
+                        Err(e) => {
+                            println!("latency: {e}");
+                            report.check("the latency streams opened", false, e);
+                        }
+                    }
+                    used += 4;
                 }
                 "wait" if !rest.is_empty() => {
                     std::thread::sleep(Duration::from_millis(number(&rest[0]) as u64));
