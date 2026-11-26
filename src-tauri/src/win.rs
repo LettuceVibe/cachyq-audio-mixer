@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::{
     DefSubclassProc, SetWindowSubclass, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
     NOTIFYICONDATAW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, LoadIconW, IDI_APPLICATION, SM_CXSMICON};
+use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, LoadIconW, IDI_APPLICATION, SM_CXSMICON, WM_SETTINGCHANGE};
 
 use crate::app::Shell;
 use crate::log_file::{self, Tee, TeeWriter};
@@ -133,9 +133,24 @@ struct Exit {
 
 static EXIT: OnceLock<Exit> = OnceLock::new();
 
+/// `WM_SETTINGCHANGE` announcing a colour theme change names "ImmersiveColorSet".
+fn setting_is_theme(lparam: LPARAM) -> bool {
+    if lparam.0 == 0 {
+        return false;
+    }
+    // SAFETY: for this message `lparam` is a pointer to a NUL-ended wide string
+    // (or zero, handled above); at most 32 units are read from it.
+    let name: Vec<u16> = unsafe { (0..32).map(|i| *(lparam.0 as *const u16).add(i)).take_while(|&c| c != 0).collect() };
+    String::from_utf16_lossy(&name) == "ImmersiveColorSet"
+}
+
 /// Window procedure of the subclass on the main window: answers Windows'
 /// end-of-session query and runs the exit path on the end-of-session message.
 unsafe extern "system" fn session_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+    // The taskbar's light or dark theme changed: the tray symbol is redrawn.
+    if msg == WM_SETTINGCHANGE && setting_is_theme(lparam) {
+        crate::tray::refresh();
+    }
     let reply = on_window_message(msg, wparam.0);
     if reply != Reply::PassOn {
         log::debug!("session message {msg:#x} (wparam {}): {reply:?}", wparam.0);

@@ -1,7 +1,8 @@
 //! The tray item on Windows (chapter 70 §3.1): Tauri's own tray, whose
 //! Windows implementation uses the notification area's system interface and
 //! loads no GPL library. The same two menu items as on Linux, the tooltip,
-//! and the icon recoloured with the MAIN APP colour.
+//! and the icon as a black or white symbol: black on a light taskbar, white
+//! only when the Windows taskbar is dark (it does not follow MAIN APP here).
 //!
 //! Explorer restarts: the notification area forgets every icon when Explorer
 //! does, and the item has to add itself again when Windows announces that the
@@ -10,7 +11,7 @@
 //! `platform_impl/windows`), so nothing is done here; the check is on a real
 //! Windows by restarting Explorer.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
 use cachyq_protocol::product::APP_NAME;
@@ -20,7 +21,7 @@ use tauri::tray::{TrayIcon, TrayIconBuilder};
 use tauri::AppHandle;
 
 use crate::app::Shell;
-use crate::app_icon::{pick_tray_size, Picture, TRAY_SIZES};
+use crate::app_icon::{pick_tray_size, tray_ink, tray_ink_is_white, Picture, TRAY_SIZES};
 use crate::window_policy::on_show_mixer;
 
 const TRAY_ID: &str = "main";
@@ -30,16 +31,56 @@ const QUIT: &str = "quit";
 /// The running item, so its icon can follow the MAIN APP colour (`app_icon`).
 static RUNNING: OnceLock<TrayIcon> = OnceLock::new();
 
-/// The picture for this system's notification-area size, from those offered.
+/// The pictures last given, so the icon can be redrawn when the taskbar's
+/// theme changes.
+static LAST: Mutex<Vec<Picture>> = Mutex::new(Vec::new());
+
+/// `SystemUsesLightTheme`: 0 when the taskbar is dark, 1 when it is light.
+fn system_uses_light_theme() -> Option<u32> {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ};
+    // SAFETY: plain registry calls on a key opened here and closed here; the
+    // value is read into a four-byte buffer whose length is passed.
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), None, KEY_READ, &mut key).is_err() {
+            return None;
+        }
+        let mut value = 0u32;
+        let mut bytes = 4u32;
+        let code = RegQueryValueExW(key, w!("SystemUsesLightTheme"), None, None, Some((&mut value as *mut u32).cast()), Some(&mut bytes));
+        let _ = RegCloseKey(key);
+        if code.is_ok() && bytes == 4 {
+            Some(value)
+        } else {
+            None
+        }
+    }
+}
+
+/// Draws the icon again after the taskbar's light or dark theme changed.
+pub fn refresh() {
+    let pictures = LAST.lock().map(|g| g.clone()).unwrap_or_default();
+    if !pictures.is_empty() {
+        set_icons(&pictures);
+    }
+}
+
+/// The picture for this system's notification-area size, from those offered,
+/// as a black or white symbol.
 fn choose(pictures: &[Picture]) -> Option<Image<'static>> {
     let sizes: Vec<u32> = pictures.iter().map(|p| p.size).collect();
     let want = pick_tray_size(crate::win::small_icon_metric(), &sizes).or_else(|| TRAY_SIZES.first().copied())?;
     let p = pictures.iter().find(|p| p.size == want)?;
-    Some(Image::new_owned(p.rgba.clone(), p.size, p.size))
+    let white = tray_ink_is_white(system_uses_light_theme());
+    Some(Image::new_owned(tray_ink(&p.rgba, white), p.size, p.size))
 }
 
 /// Shows `pictures` as the item's icon. Nothing before the item runs.
 pub fn set_icons(pictures: &[Picture]) {
+    if let Ok(mut last) = LAST.lock() {
+        *last = pictures.to_vec();
+    }
     let (Some(tray), Some(image)) = (RUNNING.get(), choose(pictures)) else { return };
     if let Err(e) = tray.set_icon(Some(image)) {
         log::warn!("tray: cannot change the icon: {e}");

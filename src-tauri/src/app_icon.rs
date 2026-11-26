@@ -109,6 +109,26 @@ pub fn recolour(rgba: &mut [u8], m: &[[f64; 3]; 3]) {
     }
 }
 
+/// How much a Windows tray picture's alpha is multiplied. The artwork is a thin
+/// neon glow that all but vanishes at 16 to 24 pixels, so as a single-colour
+/// symbol its alpha is doubled, which makes the palm and its frame solid.
+pub const TRAY_INK_ALPHA_GAIN: u32 = 2;
+
+/// Whether the Windows tray symbol is white. It is black on a light taskbar
+/// and white only when the taskbar is dark: `system_uses_light_theme` is the
+/// value of `SystemUsesLightTheme` in the user's Personalize key (0 = dark
+/// taskbar); a missing value is a light taskbar.
+pub fn tray_ink_is_white(system_uses_light_theme: Option<u32>) -> bool {
+    system_uses_light_theme == Some(0)
+}
+
+/// The picture as a single-colour symbol: every pixel black or white, its
+/// alpha taken from the artwork's and multiplied by `TRAY_INK_ALPHA_GAIN`.
+pub fn tray_ink(rgba: &[u8], white: bool) -> Vec<u8> {
+    let ink = if white { 255 } else { 0 };
+    rgba.chunks_exact(4).flat_map(|px| [ink, ink, ink, (u32::from(px[3]) * TRAY_INK_ALPHA_GAIN).min(255) as u8]).collect()
+}
+
 /// The pink sources, decoded once.
 fn sources() -> &'static [Picture] {
     static DECODED: OnceLock<Vec<Picture>> = OnceLock::new();
@@ -250,6 +270,22 @@ pub fn after_save<E>(app: &AppHandle, saved: &Result<UiPrefs, E>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_tray_ink_is_black_unless_the_taskbar_is_dark() {
+        assert!(!tray_ink_is_white(None));
+        assert!(!tray_ink_is_white(Some(1)));
+        assert!(tray_ink_is_white(Some(0)));
+    }
+
+    #[test]
+    fn the_tray_ink_is_one_colour_with_the_alpha_doubled() {
+        let src = [10, 200, 30, 0, 90, 90, 90, 100, 1, 2, 3, 200, 255, 255, 255, 255];
+        let black = tray_ink(&src, false);
+        assert_eq!(black, vec![0, 0, 0, 0, 0, 0, 0, 200, 0, 0, 0, 255, 0, 0, 0, 255]);
+        let white = tray_ink(&src, true);
+        assert_eq!(white, vec![255, 255, 255, 0, 255, 255, 255, 200, 255, 255, 255, 255, 255, 255, 255, 255]);
+    }
+
     use super::*;
     use cachyq_protocol::Theme;
 
