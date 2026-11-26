@@ -38,14 +38,15 @@ pub fn takeover_text(device: &str) -> String {
     format!("Choose {device} as the default output in Settings › System › Sound.")
 }
 
-/// The System strip's friendly name as programs list it: the device prefix
-/// and the strip's label. Before a snapshot, or without such a strip, the
-/// stock name.
+/// The System strip's friendly name as Windows programs list it, `<short>
+/// (label)` (chapter 70, "The friendly name": the product's short name, then the strip's label
+/// in brackets), not Linux's prefix and label. Before a snapshot, or without
+/// such a strip, the stock name.
 pub fn system_device_name(state: Option<&AppState>) -> String {
     let label = state
         .and_then(|s| s.strips.iter().find(|strip| strip.kind == StripKind::Virtual && strip.label.eq_ignore_ascii_case("system")))
         .map_or("System", |strip| strip.label.as_str());
-    format!("{DEVICE_PREFIX}{label}")
+    format!("{} ({label})", DEVICE_PREFIX.trim_end())
 }
 
 /// Which notifications this launch has shown. The two policy ones are
@@ -120,7 +121,7 @@ mod tests {
     #[test]
     fn the_policy_texts_say_what_to_do_instead() {
         assert!(routing_text().contains("Settings › System › Sound › Volume mixer"));
-        assert_eq!(takeover_text("CachyQ System"), "Choose CachyQ System as the default output in Settings › System › Sound.");
+        assert_eq!(takeover_text("CachyQ (System)"), "Choose CachyQ (System) as the default output in Settings › System › Sound.");
     }
 
     #[test]
@@ -157,7 +158,7 @@ mod tests {
     fn the_takeover_notice_names_the_system_device_and_comes_once() {
         let p = policy(Availability::Available, Availability::Unavailable);
         let (driver, latch) = (DriverLatch::new(), NoticeLatch::new());
-        assert_eq!(due(&look(None, &p), &driver, &latch), ["Choose CachyQ System as the default output in Settings › System › Sound."]);
+        assert_eq!(due(&look(None, &p), &driver, &latch), ["Choose CachyQ (System) as the default output in Settings › System › Sound."]);
         assert!(due(&look(None, &p), &driver, &latch).is_empty());
     }
 
@@ -172,12 +173,12 @@ mod tests {
 
     #[test]
     fn the_system_device_name_follows_the_strips_label() {
-        assert_eq!(system_device_name(None), "CachyQ System");
+        assert_eq!(system_device_name(None), "CachyQ (System)");
         let mut state = AppState { strips: vec![], buses: vec![], devices: vec![], streams: vec![], apps: vec![], profile_name: String::new(), profiles: vec![], take_default_output: false, mini_mode: false, order: Default::default() };
-        assert_eq!(system_device_name(Some(&state)), "CachyQ System");
+        assert_eq!(system_device_name(Some(&state)), "CachyQ (System)");
         state.strips.push(strip(1, StripKind::Virtual, "Discord"));
         state.strips.push(strip(2, StripKind::Virtual, "SYSTEM"));
-        assert_eq!(system_device_name(Some(&state)), "CachyQ SYSTEM");
+        assert_eq!(system_device_name(Some(&state)), "CachyQ (SYSTEM)");
     }
 
     fn strip(id: u32, kind: StripKind, label: &str) -> cachyq_protocol::StripState {
