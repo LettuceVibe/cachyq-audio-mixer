@@ -123,6 +123,12 @@ pub struct StreamReport {
     pub largest_step: f32,
     /// Waits for the stream's event that timed out (500 ms each).
     pub starved: u32,
+    /// Recorder only (`record_after`): the first glitches, with the local
+    /// time they arrived at: a run of 48 or more zero frames, or a step over
+    /// 0.1 (WIN-10's limits).
+    pub glitches: Vec<String>,
+    /// How many glitches there were in all.
+    pub glitch_count: u64,
 }
 
 struct Opened {
@@ -248,6 +254,16 @@ pub fn record(device: &IMMDevice, run: Duration) -> Result<StreamReport> {
     record_after(device, run, Duration::ZERO)
 }
 
+/// Notes a glitch with the local time; the first 50 are kept.
+fn glitch(report: &mut StreamReport, what: String) {
+    report.glitch_count += 1;
+    if report.glitches.len() < 50 {
+        use windows::Win32::System::SystemInformation::GetLocalTime;
+        let t = unsafe { GetLocalTime() };
+        report.glitches.push(format!("{:02}:{:02}:{:02}.{:03} {what}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds));
+    }
+}
+
 /// Records like `record`, but measures (peak, silence, steps) only what
 /// arrives after `skip`: a capture stream starts on a buffer of silence.
 /// `frames` still counts everything.
@@ -280,11 +296,18 @@ pub fn record_after(device: &IMMDevice, run: Duration, skip: Duration) -> Result
                         continue;
                     }
                     let quiet = frame.iter().all(|s| *s == 0.0);
+                    if !quiet && silence >= 48 {
+                        glitch(&mut report, format!("{silence} zero frames"));
+                    }
                     silence = if quiet { silence + 1 } else { 0 };
                     report.longest_silence = report.longest_silence.max(silence);
                     report.peak = frame.iter().fold(report.peak, |p, s| p.max(s.abs()));
                     if let Some(previous) = last {
-                        report.largest_step = report.largest_step.max((frame[0] - previous).abs());
+                        let step = (frame[0] - previous).abs();
+                        if step > 0.1 {
+                            glitch(&mut report, format!("a step of {step:.3}"));
+                        }
+                        report.largest_step = report.largest_step.max(step);
                     }
                     last = Some(frame[0]);
                 }

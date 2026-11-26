@@ -1,0 +1,193 @@
+# WIN-10, the 24-hour soak (chapter 90), on the test machine.
+#
+# Before: the driver installed and Driver Verifier on for it (with a reboot),
+# someone logged on at the desktop, the app built optimised with debug
+# assertions on, which keeps the test switches (an unoptimised debug build's
+# audio thread misses periods on the test VM):
+#
+#   set CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
+#   cargo build --release -p cachyq-audio-mixer --features tauri/custom-protocol
+#
+# (the UI built first, `pnpm build`, into dist\), and the layout
+# written by `win_step3 soak-layout`, which prints the folder and the three
+# endpoint names used here. Run in the logged-on user's desktop session (a
+# scheduled task with /it), not over SSH: Windows carries no audio otherwise.
+#
+#   powershell -ExecutionPolicy Bypass -File scripts\windows-soak.ps1 `
+#     -App <the app's exe> -Vadctl target\release\cachyq-vadctl.exe `
+#     -ConfigDir <the folder> -Strip1 "CachyQ (System)" -Strip2 "CachyQ (Virtual 5)" `
+#     -Recorder "CachyQ (Stream Mic)" -Out C:\cachyq-w4\soak
+#
+# What it does:
+# - starts the app with CACHYQ_TEST_DRIVER=1, the folder, and the soak switch
+#   CACHYQ_TEST_SOAK_EVERY_S=600 (a virtual strip added, renamed and removed
+#   every 10 minutes);
+# - plays a 1 kHz sine at 0.5 into strip 1 and a 440 Hz sine into the second
+#   strip, and records B1 (default mode, after its first 300 ms), for the
+#   whole run, with cachyq-vadctl, each endpoint found once by its exact name;
+# - shows the window every hour (a second launch brings it forward) and hides
+#   it again a minute later (closing the window hides it in the tray);
+# - writes the engine's private memory and handle count, and Driver
+#   Verifier's pool figures for the driver, at the start, at 1 h and every
+#   hour after, to soak.csv;
+# - at the end, quits the app and writes the recorder's and players' reports.
+# The judgement against the row's limits is made from those files and the
+# app's log (%LOCALAPPDATA%\cachyq-audio-mixer\logs).
+
+param(
+    [Parameter(Mandatory)] [string] $App,
+    [Parameter(Mandatory)] [string] $Vadctl,
+    [Parameter(Mandatory)] [string] $ConfigDir,
+    [Parameter(Mandatory)] [string] $Strip1,
+    [Parameter(Mandatory)] [string] $Strip2,
+    [Parameter(Mandatory)] [string] $Recorder,
+    [Parameter(Mandatory)] [string] $Out,
+    [double] $Hours = 24,
+    [int] $CycleSeconds = 600,
+    # How often the window is shown, sampled and hidden (60: every hour, as
+    # the row says; shorter for a trial run).
+    [double] $WindowMinutes = 60
+)
+
+$ErrorActionPreference = 'Stop'
+New-Item -ItemType Directory -Force -Path $Out | Out-Null
+$log = Join-Path $Out 'soak.log'
+function Say($text) {
+    $line = "{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $text
+    Add-Content -Path $log -Value $line
+    Write-Output $line
+}
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+namespace Soak {
+    public static class Win {
+        delegate bool EnumProc(IntPtr h, IntPtr l);
+        [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc f, IntPtr l);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+        [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+        // The process's top-level windows that have a title.
+        public static List<IntPtr> Titled(uint pid) {
+            var found = new List<IntPtr>();
+            EnumWindows((h, l) => {
+                uint owner;
+                GetWindowThreadProcessId(h, out owner);
+                var title = new StringBuilder(256);
+                if (owner == pid && GetWindowTextW(h, title, 256) > 0) found.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+        public static string Title(IntPtr h) {
+            var title = new StringBuilder(256);
+            GetWindowTextW(h, title, 256);
+            return title.ToString();
+        }
+    }
+}
+'@
+$WM_CLOSE = 0x0010
+
+# The app's main window, by its title: the process also owns a console
+# window and a tray helper, and closing the console would end the app.
+$MainTitle = 'cachyq-audio-mixer'
+function Visible-Windows {
+    @([Soak.Win]::Titled([uint32]$proc.Id) | Where-Object { [Soak.Win]::IsWindowVisible($_) -and [Soak.Win]::Title($_) -eq $MainTitle })
+}
+function Show-Window {
+    # A second launch hands over to the running app, which brings its window forward.
+    Start-Process -FilePath $App | Out-Null
+    Start-Sleep -Seconds 5
+    $shown = Visible-Windows
+    Say ("window shown: {0} visible window(s) {1}" -f $shown.Count, (($shown | ForEach-Object { [Soak.Win]::Title($_) }) -join ', '))
+}
+function Hide-Window {
+    foreach ($h in (Visible-Windows)) { [Soak.Win]::PostMessageW($h, $WM_CLOSE, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }
+    Start-Sleep -Seconds 3
+    Say ("window hidden: {0} visible window(s)" -f (Visible-Windows).Count)
+}
+
+$csv = Join-Path $Out 'soak.csv'
+if (-not (Test-Path $csv)) { Set-Content -Path $csv -Value 'time,hours,private_bytes,handles,verifier_pool' }
+function Sample($started, $proc) {
+    $proc.Refresh()
+    $pool = (& verifier /query 2>&1 | Select-String -Pattern 'cachyqvad.sys' -Context 0, 20 | Out-String) -replace "`r?`n", ' | '
+    $hours = ((Get-Date) - $started).TotalHours
+    Add-Content -Path $csv -Value ('{0:s},{1:N2},{2},{3},"{4}"' -f (Get-Date), $hours, $proc.PrivateMemorySize64, $proc.HandleCount, $pool.Trim())
+    Say ("sample at {0:N2} h: private {1} bytes, {2} handles" -f $hours, $proc.PrivateMemorySize64, $proc.HandleCount)
+}
+
+$env:CACHYQ_TEST_DRIVER = '1'
+$env:CACHYQ_CONFIG_DIR = $ConfigDir
+$env:CACHYQ_TEST_SOAK_EVERY_S = "$CycleSeconds"
+
+Say "WIN-10 soak: $Hours h; app $App; folder $ConfigDir"
+$proc = Start-Process -FilePath $App -PassThru
+Start-Sleep -Seconds 15
+if ($proc.HasExited) { Say "the app ended at start-up (exit $($proc.ExitCode))"; exit 1 }
+
+# The three endpoints by their exact names, then by id: a name could
+# otherwise match more than one endpoint (the soak cycle adds strips).
+function EndpointId($name, $render) {
+    $kind = if ($render) { 'render ' } else { 'capture' }
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+        foreach ($line in (& $Vadctl list)) {
+            if ($line -match '^(render |capture) active\s+(\S+) \| (.*)$' -and $Matches[1] -eq $kind -and $Matches[3] -eq $name) {
+                return $Matches[2]
+            }
+        }
+        Start-Sleep -Seconds 1
+    }
+    throw "no active $kind endpoint named $name"
+}
+$strip1Id = EndpointId $Strip1 $true
+$strip2Id = EndpointId $Strip2 $true
+$recId = EndpointId $Recorder $false
+Say "endpoints: $Strip1 $strip1Id; $Strip2 $strip2Id; $Recorder $recId"
+
+$ms = [int64]($Hours * 3600 * 1000) + 60000
+$play1 = Start-Process -FilePath $Vadctl -ArgumentList @('play', $strip1Id, "$ms") `
+    -RedirectStandardOutput (Join-Path $Out 'player1.txt') -NoNewWindow -PassThru
+$play2 = Start-Process -FilePath $Vadctl -ArgumentList @('play-hz', $strip2Id, "$ms", '440') `
+    -RedirectStandardOutput (Join-Path $Out 'player2.txt') -NoNewWindow -PassThru
+# The recorder starts once the tone is flowing (9.2: 500 ms after the streams start).
+Start-Sleep -Seconds 3
+$recMs = [int64]($Hours * 3600 * 1000)
+# A default-mode recorder, as 9.2 says (the driver's capture endpoints carry
+# no Windows processing, WIN-32). The first 300 ms are not measured: a
+# capture stream starts on a buffer of silence.
+$rec = Start-Process -FilePath $Vadctl -ArgumentList @('rec-after', $recId, "$recMs", '300') `
+    -RedirectStandardOutput (Join-Path $Out 'recorder.txt') -NoNewWindow -PassThru
+
+$started = Get-Date
+Sample $started $proc
+$ends = $started.AddHours($Hours)
+$nextHour = $started.AddMinutes($WindowMinutes)
+while ((Get-Date) -lt $ends) {
+    if ($proc.HasExited) { Say "the app ended during the soak (exit $($proc.ExitCode))"; break }
+    if ((Get-Date) -ge $nextHour) {
+        Sample $started $proc
+        Show-Window
+        Start-Sleep -Seconds ([Math]::Min(60, $WindowMinutes * 30))
+        Hide-Window
+        $nextHour = $nextHour.AddMinutes($WindowMinutes)
+    }
+    Start-Sleep -Seconds 10
+}
+
+# The recorder ends on its own at the planned length.
+$rec.WaitForExit(600000) | Out-Null
+Sample $started $proc
+Say "recorder: $((Get-Content (Join-Path $Out 'recorder.txt') -ErrorAction SilentlyContinue) -join ' / ')"
+# The players end on their own a minute after the recorder.
+foreach ($p in @($play1, $play2)) { if (-not $p.WaitForExit(180000)) { $p.Kill() } }
+# The row judges nothing about how the app ends; it is stopped.
+if (-not $proc.HasExited) { Stop-Process -Id $proc.Id }
+Say "players: $((Get-Content (Join-Path $Out 'player1.txt') -ErrorAction SilentlyContinue) -join ' / ') ; $((Get-Content (Join-Path $Out 'player2.txt') -ErrorAction SilentlyContinue) -join ' / ')"
+Say "done; the app's log is in $env:LOCALAPPDATA\cachyq-audio-mixer\logs"
