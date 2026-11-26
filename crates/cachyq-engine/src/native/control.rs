@@ -279,6 +279,16 @@ struct Control {
 
     // ---- the driver ----
     handle_open: bool,
+    /// The driver's root device went (it removed every endpoint itself) and
+    /// has not started again: the handle is closed meanwhile (chapter 70
+    /// §2.1, owner decision of 2026-11-26).
+    root_gone: bool,
+    /// Whether the one line about a Create held back meanwhile was written.
+    told_root_gone: bool,
+    /// From the root device's going until its strips and buses are all back
+    /// (or a real change comes): snapshots do not mark the profile dirty, so
+    /// nothing is saved because of it.
+    root_quiet: bool,
     hello: Option<HelloOut>,
     /// Block 0's counter value, sent with every Hello.
     epoch: i64,
@@ -365,6 +375,9 @@ impl Control {
             streams_sent: Vec::new(),
             apps_sent: Vec::new(),
             handle_open: false,
+            root_gone: false,
+            told_root_gone: false,
+            root_quiet: false,
             hello: None,
             epoch: 0,
             endpoints: BTreeMap::new(),
@@ -648,6 +661,8 @@ impl Control {
             log::error!("the driver's control device could not be opened again ({e}); its strips and buses stay offline");
             self.close_handle();
         } else {
+            self.root_gone = false;
+            self.told_root_gone = false;
             self.sync_endpoints();
             self.settle();
         }
@@ -788,10 +803,27 @@ impl Control {
         changed |= self.refresh_online();
         changed |= self.take_default_for_waiting();
         self.resolve_pending_moves();
+        if self.root_quiet && !self.root_gone && self.all_endpoints_back() {
+            // The strips and buses are as they were saved: quiet ends after
+            // this snapshot.
+            if changed || self.device_list() != before {
+                self.send_mixer();
+                self.full_snapshot();
+            }
+            self.root_quiet = false;
+            return;
+        }
         if changed || self.device_list() != before {
             self.send_mixer();
             self.full_snapshot();
         }
+    }
+
+    /// Every virtual strip and B bus has its endpoint, listed by Windows.
+    fn all_endpoints_back(&self) -> bool {
+        Self::visible_keys(&self.mixer.strips, &self.mixer.buses).iter().all(|k| {
+            self.endpoints.contains_key(k) && self.listing.iter().any(|e| e.driver_key.as_deref() == Some(k.as_str()))
+        })
     }
 
     /// Recomputes every online flag. A virtual strip or B bus is online while
@@ -1021,6 +1053,14 @@ impl Control {
     }
 
     fn try_create(&mut self, key: &str, kind: EndpointKind, name: &str) -> Result<(), DriverError> {
+        if !self.handle_open {
+            if !self.told_root_gone {
+                self.told_root_gone = true;
+                log::warn!("endpoint {key} is not created while the driver's root device is gone; it stays offline");
+            }
+            self.refused.insert(key.to_owned());
+            return Err(DriverError::Refused("not ready (the root device is gone)".into()));
+        }
         let (Ok(k), Ok(n)) = (Name::encode(key), Name::encode(name)) else {
             log::error!("endpoint {key}: the key or the name {name:?} cannot be sent to the driver");
             self.refused.insert(key.to_owned());
@@ -1072,6 +1112,24 @@ impl Control {
                 self.audio.send(AudioChange::EndpointDown { key });
                 any = true;
             }
+        }
+        if any && !self.root_gone {
+            // Only the root device's going removes endpoints the engine did
+            // not ask to remove. It cannot start again while a handle is
+            // open `[observed]`, so this one closes now and a new one opens
+            // when it starts (chapter 70 §2.1, owner decision of 2026-11-26).
+            log::warn!("the driver's root device went: its control handle is closed until the device starts again");
+            self.root_gone = true;
+            self.root_quiet = true;
+            // Windows unlists the rest one by one, but they are gone too, and
+            // the closed handle can no longer be asked about them.
+            for key in std::mem::take(&mut self.endpoints).into_keys() {
+                log::error!("endpoint {key} was removed by the driver; its strip or bus is offline");
+                self.audio.send(AudioChange::EndpointDown { key });
+            }
+            self.removing.clear();
+            self.waiting.clear();
+            self.close_handle();
         }
         any
     }
@@ -1480,7 +1538,9 @@ impl Control {
     // =======================================================================
 
     fn learn(&mut self) {
-        if !self.built || self.change.is_some() {
+        // Nothing is learned while the root device is gone: Windows has moved
+        // the programs off the endpoints that went (chapter 70 §2.1).
+        if !self.built || self.change.is_some() || self.root_quiet {
             return;
         }
         let available: Vec<String> = Self::visible_keys(&self.mixer.strips, &self.mixer.buses)
@@ -1719,7 +1779,9 @@ impl Control {
         self.profiles_sent = self.store.list_profiles();
         self.streams_sent = self.stream_list();
         self.apps_sent = self.app_list();
-        self.dirty = true;
+        if !self.root_quiet {
+            self.dirty = true;
+        }
         let state = self.state();
         self.send(EngineEvent::State(state));
     }

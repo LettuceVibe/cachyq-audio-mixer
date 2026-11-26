@@ -1032,10 +1032,12 @@ fn a_lost_root_device_takes_the_strips_offline() {
     assert!(logged("endpoint cachyq.strip.2 was removed by the driver"));
     let downs = sys.audio_changes().iter().filter(|c| matches!(c, AudioChange::EndpointDown { .. })).count();
     assert_eq!(downs, 5, "the audio thread let go of all five");
-    // A new strip cannot be created now; that is logged, not retried.
+    // The handle is closed meanwhile, so a new strip is not sent to the
+    // driver; that is logged, not retried (owner decision, 2026-11-26).
     h.cmd_tx.send(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false }).unwrap();
     state_where(&h, "five strips", |s| s.strips.len() == 5);
-    assert!(logged("(Win32 21)"));
+    assert!(logged("is not created while the driver's root device is gone"));
+    assert!(!sys.handle_open());
     shutdown(h);
 }
 
@@ -1061,27 +1063,47 @@ fn virtual_online(s: &AppState, online: bool) -> bool {
         && s.buses.iter().filter(|b| !b.id.is_a()).all(|b| b.online == online)
 }
 
+/// The engine's quick timing for the root-device tests: the debounced save
+/// checked every 50 ms instead of every 5 s, so a save would show at once.
+fn quick_saves() -> Timing {
+    Timing { slow: Duration::from_millis(50), young: Duration::from_millis(50), ..Timing::default() }
+}
+
 #[test]
 fn a_returning_root_device_brings_the_strips_back_with_the_old_epoch() {
     // Chapter 70 §2.1 and WIN-28's tier-U part.
     let sys = machine();
     let dir = scratch("native-root-back");
-    let h = start(&sys, &dir);
+    let h = start_with(&sys, &dir, quick_saves(), false);
     next_state(&h, Duration::from_secs(10)).unwrap();
     let before: Vec<(EndpointKind, String, String)> = creates(&sys.calls());
     let ids_before: Vec<String> = sys.driver_endpoints().iter().map(|e| ep(&e.key)).collect();
+    // A program plays into Music, and the app-route memory has learned it.
+    sys.add_session(session(1, 100, "Spotify.exe", &ep("cachyq.strip.3"), Flow::Render));
+    thread::sleep(Duration::from_millis(600));
+    let written = files_written(&dir);
+    let calls_lost = sys.calls().len();
+    // The program is pushed to the hardware default as the endpoints go;
+    // nothing is learned from that.
     sys.lose_root_device();
     state_where(&h, "every virtual strip and B bus offline", |s| virtual_online(s, false));
-    thread::sleep(Duration::from_millis(50));
-    let written = files_written(&dir);
+    // The handle closes when the root device goes: on the test VM the
+    // device cannot start again while one is open (owner decision, 2026-11-26).
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !sys.calls()[calls_lost..].contains(&DriverCall::Close) {
+        assert!(Instant::now() < deadline, "the handle was not closed when the root device went");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(logged("the driver's root device went"));
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(files_written(&dir), written, "nothing was saved while the root device was gone");
     let calls_before = sys.calls().len();
 
-    sys.restore_root_device();
+    assert!(sys.restore_root_device(), "with the handle closed the root device starts");
     let back = state_where(&h, "every virtual strip and B bus online again", |s| virtual_online(s, true));
     let after = sys.calls()[calls_before..].to_vec();
-    assert_eq!(after.first(), Some(&DriverCall::Close), "the old handle is closed first: {after:?}");
-    assert_eq!(after.get(1), Some(&DriverCall::Open));
-    assert!(matches!(after.get(2), Some(DriverCall::Hello { .. })));
+    assert_eq!(after.first(), Some(&DriverCall::Open), "a new handle first: {after:?}");
+    assert!(matches!(after.get(1), Some(DriverCall::Hello { .. })));
     let epochs = sys.hello_epochs();
     assert_eq!(epochs.len(), 2);
     assert_eq!(epochs[0], epochs[1], "Hello carries the existing epoch");
@@ -1096,7 +1118,7 @@ fn a_returning_root_device_brings_the_strips_back_with_the_old_epoch() {
     let starts = sys.audio_changes().iter().filter(|c| matches!(c, AudioChange::Start { .. })).count();
     assert_eq!(starts, 1, "the audio thread keeps its clock");
     assert!(logged("the driver's root device started again"));
-    thread::sleep(Duration::from_millis(100));
+    thread::sleep(Duration::from_millis(300));
     assert_eq!(files_written(&dir), written, "nothing was saved because of it");
     // Another device node starting changes nothing.
     let n = sys.calls().len();
@@ -1105,7 +1127,77 @@ fn a_returning_root_device_brings_the_strips_back_with_the_old_epoch() {
     let more = back.strips.len() + 1;
     state_where(&h, "one strip more", |s| s.strips.len() == more && virtual_online(s, true));
     assert!(!sys.calls()[n..].contains(&DriverCall::Close));
+    // A real change after it is saved as usual.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while files_written(&dir) == written {
+        assert!(Instant::now() < deadline, "the added strip was not saved");
+        thread::sleep(Duration::from_millis(10));
+    }
     shutdown(h);
+}
+
+#[test]
+fn every_strip_goes_offline_when_the_first_endpoint_of_a_gone_root_device_leaves_the_list() {
+    // On the test VM the endpoints leave Windows' list one by one, and the
+    // handle closes at the first: every virtual strip and B bus goes offline
+    // then, not only the one already unlisted.
+    let sys = machine();
+    let h = start(&sys, &scratch("native-root-one-by-one"));
+    next_state(&h, Duration::from_secs(10)).unwrap();
+    sys.lose_root_device_listing(1);
+    state_where(&h, "every virtual strip and B bus offline", |s| virtual_online(s, false));
+    let downs = sys.audio_changes().iter().filter(|c| matches!(c, AudioChange::EndpointDown { .. })).count();
+    assert_eq!(downs, 5, "the audio thread let go of all five");
+    assert!(!sys.handle_open());
+    sys.unlist_the_rest();
+    assert!(sys.restore_root_device());
+    state_where(&h, "every virtual strip and B bus online again", |s| virtual_online(s, true));
+    shutdown(h);
+}
+
+#[test]
+fn while_the_root_device_is_gone_nothing_is_sent_to_the_driver() {
+    // An added strip waits offline; one line says why; the strip comes up
+    // with the others when the device returns.
+    let sys = machine();
+    let h = start(&sys, &scratch("native-root-gone-add"));
+    let first = next_state(&h, Duration::from_secs(10)).unwrap();
+    sys.lose_root_device();
+    state_where(&h, "every virtual strip and B bus offline", |s| virtual_online(s, false));
+    thread::sleep(Duration::from_millis(100));
+    let n = sys.calls().len();
+    for _ in 0..2 {
+        h.cmd_tx.send(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false }).unwrap();
+    }
+    let more = first.strips.len() + 2;
+    let st = state_where(&h, "two strips more", |s| s.strips.len() == more);
+    assert!(virtual_online(&st, false));
+    thread::sleep(Duration::from_millis(100));
+    assert!(sys.calls()[n..].is_empty(), "no call on a closed handle: {:?}", &sys.calls()[n..]);
+    // One line while the device is gone: the first held-back Create (one of
+    // the dropped endpoints, made again at once) writes it; the added strips
+    // add none.
+    assert!(logged("is not created while the driver's root device is gone"));
+    assert_eq!(logged_count("endpoint cachyq.strip.5 is not created"), 0, "one line, not one per strip");
+    assert_eq!(logged_count("endpoint cachyq.strip.6 is not created"), 0, "one line, not one per strip");
+    assert!(sys.restore_root_device());
+    let back = state_where(&h, "everything online again", |s| s.strips.len() == more && virtual_online(s, true));
+    assert_eq!(back.strips.len(), more);
+    shutdown(h);
+}
+
+#[test]
+fn an_enable_while_the_handle_is_open_leaves_the_root_device_failed_in_the_fake() {
+    // The fake follows the test VM: an open control handle keeps the root
+    // device from starting again (problem 31).
+    let sys = FakeSystem::new();
+    let mut seams = sys.seams("/nonexistent");
+    seams.driver.open().unwrap();
+    sys.lose_root_device();
+    assert!(!sys.restore_root_device());
+    assert!(sys.root_start_failed());
+    seams.driver.close();
+    assert!(sys.restore_root_device());
 }
 
 #[test]

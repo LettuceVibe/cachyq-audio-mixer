@@ -334,6 +334,10 @@ struct World {
     refuse_hello: bool,
     /// The driver's root device has gone.
     root_gone: bool,
+    /// An enable came while a control handle was open (problem 31).
+    root_start_failed: bool,
+    /// Endpoints of a gone root device that Windows still lists.
+    unlist_later: Vec<String>,
     /// The epoch of every Hello answered.
     hello_epochs: Vec<i64>,
     /// Endpoints Windows has not listed yet (by key), for settling tests.
@@ -487,6 +491,13 @@ impl FakeSystem {
     /// endpoint reports its removal complete, Windows lists none of them,
     /// and Create is refused as not ready.
     pub fn lose_root_device(&self) {
+        self.lose_root_device_listing(usize::MAX);
+    }
+
+    /// As `lose_root_device`, but Windows unlists only the first `listed`
+    /// endpoints for now, as on the test VM, where they leave the list one by
+    /// one `[observed]`; `unlist_the_rest` takes the others off.
+    pub fn lose_root_device_listing(&self, listed: usize) {
         let mut w = self.w();
         w.root_gone = true;
         let now = Instant::now();
@@ -497,18 +508,45 @@ impl FakeSystem {
             keys.push(e.key.clone());
         }
         w.going.clear();
-        w.hardware.retain(|h| !h.driver_key.as_ref().is_some_and(|k| keys.contains(k)));
+        keys.sort();
+        let (now_off, later) = keys.split_at(listed.min(keys.len()));
+        let (now_off, later) = (now_off.to_vec(), later.to_vec());
+        w.hardware.retain(|h| !h.driver_key.as_ref().is_some_and(|k| now_off.contains(k)));
+        w.unlist_later = later;
         orphans_to_default(&mut w, &keys);
         drop(w);
         self.notify(DeviceEvent::ListChanged);
     }
 
-    /// The root device starts again: Windows reports the device node
-    /// started. The old handle stays as it was (its endpoints removed); a
-    /// new handle works as at start-up.
-    pub fn restore_root_device(&self) {
-        self.w().root_gone = false;
+    /// Windows takes the rest of the gone root device's endpoints off its list.
+    pub fn unlist_the_rest(&self) {
+        let mut w = self.w();
+        let later = std::mem::take(&mut w.unlist_later);
+        w.hardware.retain(|h| !h.driver_key.as_ref().is_some_and(|k| later.contains(k)));
+        drop(w);
+        self.notify(DeviceEvent::ListChanged);
+    }
+
+    /// The root device is enabled again. As on the test VM `[observed]`,
+    /// it starts only if no control handle is open: with one open it fails
+    /// to start (Device Manager's problem 31), stays gone and nothing is
+    /// reported. Started, Windows reports the device node started, and a new
+    /// handle works as at start-up. Answers whether it started.
+    pub fn restore_root_device(&self) -> bool {
+        let mut w = self.w();
+        if w.handle_open {
+            w.root_start_failed = true;
+            return false;
+        }
+        w.root_gone = false;
+        drop(w);
         self.notify(DeviceEvent::DeviceStarted(FAKE_ROOT_INSTANCE.into()));
+        true
+    }
+
+    /// Whether an enable failed because a handle was open.
+    pub fn root_start_failed(&self) -> bool {
+        self.w().root_start_failed
     }
 
     /// Another root-enumerated device node starts.
