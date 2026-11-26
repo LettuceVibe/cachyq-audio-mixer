@@ -127,6 +127,12 @@ pub struct InstanceStats {
     pub lifecycle_elsewhere: AtomicU32,
     pub destroyed: AtomicBool,
     pub main_thread_callbacks: AtomicU32,
+    pub activations: AtomicU32,
+    pub deactivations: AtomicU32,
+    /// `activate` while active, or `deactivate` while inactive or processing.
+    pub lifecycle_out_of_order: AtomicU32,
+    active: AtomicBool,
+    processing: AtomicBool,
 }
 
 /// What the tests script and read.
@@ -380,17 +386,29 @@ unsafe extern "C" fn plugin_destroy(p: *const clap_plugin) {
 unsafe extern "C" fn plugin_activate(p: *const clap_plugin, rate: f64, _min: u32, max: u32) -> bool {
     let i = Instance::from(p);
     check_main(i);
+    i.stats.activations.fetch_add(1, Ordering::Relaxed);
+    if i.stats.active.swap(true, Ordering::AcqRel) {
+        i.stats.lifecycle_out_of_order.fetch_add(1, Ordering::Relaxed);
+    }
     rate == 48_000.0 && max == 480
 }
 
 unsafe extern "C" fn plugin_deactivate(p: *const clap_plugin) {
-    check_main(Instance::from(p));
+    let i = Instance::from(p);
+    check_main(i);
+    i.stats.deactivations.fetch_add(1, Ordering::Relaxed);
+    if !i.stats.active.swap(false, Ordering::AcqRel) || i.stats.processing.load(Ordering::Acquire) {
+        i.stats.lifecycle_out_of_order.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 unsafe extern "C" fn plugin_start(p: *const clap_plugin) -> bool {
     let i = Instance::from(p);
     let counter = if i.on_audio() { &i.stats.started_on_audio_thread } else { &i.stats.started_elsewhere };
     counter.fetch_add(1, Ordering::Relaxed);
+    if !i.stats.active.load(Ordering::Acquire) || i.stats.processing.swap(true, Ordering::AcqRel) {
+        i.stats.lifecycle_out_of_order.fetch_add(1, Ordering::Relaxed);
+    }
     true
 }
 
@@ -398,6 +416,9 @@ unsafe extern "C" fn plugin_stop(p: *const clap_plugin) {
     let i = Instance::from(p);
     let counter = if i.on_audio() { &i.stats.stopped_on_audio_thread } else { &i.stats.stopped_elsewhere };
     counter.fetch_add(1, Ordering::Relaxed);
+    if !i.stats.processing.swap(false, Ordering::AcqRel) {
+        i.stats.lifecycle_out_of_order.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 unsafe extern "C" fn plugin_reset(_p: *const clap_plugin) {}

@@ -24,7 +24,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, ThreadId};
 
 use cachyq_protocol::{BusId, BusState, CompParams, EqParams, GateParams, Levels, LimiterParams, StripState, Target};
@@ -541,6 +541,7 @@ impl Bundle {
         let ports = plugin.ports()?;
         plugin.activate()?;
         let (writes_tx, writes_rx) = rt::ring(WRITE_QUEUE);
+        let home = Arc::new(Home { keep: AtomicBool::new(false), back: Mutex::new(None) });
         let handle = StageHandle {
             slot,
             table: table.clone(),
@@ -549,8 +550,10 @@ impl Bundle {
             params: plugin.params,
             writes: writes_tx,
             pending: None,
+            home: home.clone(),
+            restarting: false,
         };
-        let stage = ClapStage::new(plugin, table, ports, writes_rx);
+        let stage = ClapStage { core: Some(Core::new(plugin, table, ports, writes_rx)), home: Arc::downgrade(&home) };
         Ok((stage, handle))
     }
 }
@@ -790,6 +793,23 @@ impl Plugin {
         Ok(())
     }
 
+    /// A restart as CLAP means it: deactivated and activated again, the
+    /// same instance with its parameters. On the control thread, stopped.
+    fn reactivate(&mut self) -> Result<(), ClapError> {
+        debug_assert!(!self.processing);
+        // SAFETY: on the control thread; the audio thread stopped the
+        // instance when it retired its stage.
+        unsafe {
+            if self.active {
+                if let Some(deactivate) = (*self.raw).deactivate {
+                    deactivate(self.raw);
+                }
+                self.active = false;
+            }
+        }
+        self.activate()
+    }
+
     /// Ends processing, if it began. On the audio thread, except for an
     /// instance that thread can no longer reach.
     fn stop_processing(&mut self) {
@@ -913,8 +933,39 @@ impl Ports {
 }
 
 /// A plug-in in a stage slot. Made on the control thread; `process` and
-/// `retire` run on the audio thread.
+/// `retire` run on the audio thread. A stage its plug-in asked to restart
+/// is taken out of its slot and, when the graph frees it on the control
+/// thread, its instance goes back to its handle's [`Home`] to be
+/// reactivated, instead of being destroyed.
 pub struct ClapStage {
+    core: Option<Core>,
+    home: Weak<Home>,
+}
+
+/// Where a stage's instance waits between leaving its slot for a restart
+/// and going back in. The handle owns it.
+struct Home {
+    /// Set before the stage leaves its slot for a restart.
+    keep: AtomicBool,
+    back: Mutex<Option<Core>>,
+}
+
+impl Drop for ClapStage {
+    /// On the control thread, where the graph frees what the audio thread
+    /// retired.
+    fn drop(&mut self) {
+        if let Some(home) = self.home.upgrade() {
+            if home.keep.swap(false, Ordering::AcqRel) {
+                if let Ok(mut back) = home.back.lock() {
+                    *back = self.core.take();
+                }
+            }
+        }
+    }
+}
+
+/// A stage's instance, its buffers and its share of the write queue.
+struct Core {
     plugin: Plugin,
     table: Arc<Table>,
     writes: Consumer<Write>,
@@ -930,12 +981,12 @@ pub struct ClapStage {
 
 // SAFETY: the raw pointers point into this stage's own buffers and its
 // plug-in, and the stage is used by one thread at a time.
-unsafe impl Send for ClapStage {}
+unsafe impl Send for Core {}
 
-impl ClapStage {
+impl Core {
     fn new(plugin: Plugin, table: Arc<Table>, (inputs, outputs): (Vec<u32>, Vec<u32>), writes: Consumer<Write>) -> Self {
         let capacity = WRITES_PER_BLOCK * table.written.len();
-        ClapStage {
+        Core {
             plugin,
             table,
             writes,
@@ -982,6 +1033,20 @@ impl ClapStage {
 }
 
 impl super::graph::Stage for ClapStage {
+    fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if let Some(core) = self.core.as_mut() {
+            core.process(left, right);
+        }
+    }
+
+    fn retire(&mut self) {
+        if let Some(core) = self.core.as_mut() {
+            core.plugin.stop_processing();
+        }
+    }
+}
+
+impl Core {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len()).min(BLOCK);
         if self.broken || frames == 0 {
@@ -1042,10 +1107,6 @@ impl super::graph::Stage for ClapStage {
         }
         self.steady += frames as i64;
     }
-
-    fn retire(&mut self) {
-        self.plugin.stop_processing();
-    }
 }
 
 /// The control thread's hold on a stage that has gone into the graph.
@@ -1058,6 +1119,9 @@ pub struct StageHandle {
     writes: Producer<Write>,
     /// A write the full queue could not take; it goes at the next chance.
     pending: Option<Box<Write>>,
+    home: Arc<Home>,
+    /// Out of its slot for a restart, waiting for its instance to come back.
+    restarting: bool,
 }
 
 // SAFETY: the handle is used on the control thread only; the plug-in
@@ -1123,9 +1187,27 @@ impl StageHandle {
             .collect()
     }
 
+    /// Marks the stage to come back to this handle when the graph frees
+    /// it, rather than be destroyed: its owner is about to take it out of
+    /// its slot for a restart.
+    fn begin_restart(&mut self) {
+        self.home.keep.store(true, Ordering::Release);
+        self.restarting = true;
+    }
+
+    /// The stage's instance, back from the graph, reactivated and in a new
+    /// stage ready for its slot. None while it has not come back.
+    fn finish_restart(&mut self) -> Option<Result<ClapStage, ClapError>> {
+        let mut core = self.home.back.lock().ok()?.take()?;
+        self.restarting = false;
+        core.broken = false;
+        Some(core.plugin.reactivate().map(|()| ClapStage { core: Some(core), home: Arc::downgrade(&self.home) }))
+    }
+
     /// Answers what the plug-in asked for since the last call. A callback
     /// is made here at once; true means it asked to be restarted, which the
-    /// owner does by putting a fresh instance in its place.
+    /// owner does by taking the stage out of its slot ([`Self::begin_restart`])
+    /// and putting it back reactivated ([`Self::finish_restart`]).
     fn service(&mut self) -> bool {
         self.flush();
         let n = self.host.quiet_logs.swap(0, Ordering::Relaxed);
@@ -1346,22 +1428,40 @@ impl Processing {
         }
     }
 
-    /// Answers the plug-ins' requests: callbacks at once, restarts by a
-    /// fresh instance with the same parameters.
+    /// Answers the plug-ins' requests: callbacks at once; a restart as
+    /// CLAP means it (chapter 70 §2.5): the stage leaves its slot, which
+    /// passes audio through meanwhile, the audio thread stops it, and once
+    /// it is back on this thread the same instance is deactivated, activated
+    /// and put back with its parameters. A fresh instance instead would ask
+    /// again, and again (LSP's limiter does, every time).
     fn service(&mut self) {
-        let mut restarts = Vec::new();
+        let mut failed = Vec::new();
         for ((t, n), held) in self.stages.iter_mut() {
-            if let Held::Live { handle, written } = held {
-                if handle.service() {
-                    restarts.push((*t, ALL_SLOTS[*n], written.clone()));
+            let Held::Live { handle, .. } = held else { continue };
+            let slot = ALL_SLOTS[*n];
+            if handle.restarting {
+                match handle.finish_restart() {
+                    None => {}
+                    Some(Ok(stage)) => {
+                        if !self.graph.set_stage(t.target(), slot, Some(Box::new(stage))) {
+                            failed.push((*t, *n));
+                        }
+                    }
+                    Some(Err(e)) => {
+                        log::error!("plug-in {} on {t:?}: the restart failed ({e}); that stage passes audio through", plugin_id(slot));
+                        failed.push((*t, *n));
+                    }
+                }
+            } else if handle.service() {
+                log::info!("plug-in {} on {t:?} asked to restart", plugin_id(slot));
+                handle.begin_restart();
+                if !self.graph.set_stage(t.target(), slot, None) {
+                    failed.push((*t, *n));
                 }
             }
         }
-        let Some(bundle) = self.bundle() else { return };
-        for (t, slot, params) in restarts {
-            log::info!("plug-in {} on {t:?} asked to restart", plugin_id(slot));
-            let held = self.start_stage(&bundle, t, slot, params);
-            self.stages.insert((t, slot_number(slot)), held);
+        for key in failed {
+            self.stages.insert(key, Held::Failed);
         }
     }
 }

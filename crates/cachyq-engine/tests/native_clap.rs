@@ -230,7 +230,10 @@ fn a_stage_that_never_ran_is_never_stopped() {
 }
 
 #[test]
-fn a_restart_request_puts_a_fresh_instance_with_the_same_values_in_place() {
+fn a_restart_request_reactivates_the_same_instance_with_its_values() {
+    // CLAP's restart is a deactivate and an activate of the same instance
+    // (chapter 70 §2.5). A fresh instance in its place would ask again:
+    // LSP's limiter does, every time, and never settles.
     let fake = FakeClap::new();
     let mut rig = fake_rig(&fake);
     let (mut strips, buses) = rig.reference_chain();
@@ -241,23 +244,54 @@ fn a_restart_request_puts_a_fresh_instance_with_the_same_values_in_place() {
     fake.ask_callback(StageSlot::Compressor);
     fake.ask_restart(StageSlot::Compressor);
     rig.link.housekeeping();
-    let old = &fake.instances(StageSlot::Compressor)[0];
-    assert_eq!(old.main_thread_callbacks.load(Ordering::Relaxed), 1, "the callback, on the main thread");
-    assert_eq!(fake.instances(StageSlot::Compressor).len(), 2);
+    let one = &fake.instances(StageSlot::Compressor)[0];
+    assert_eq!(one.main_thread_callbacks.load(Ordering::Relaxed), 1, "the callback, on the main thread");
+    // Out of its slot: the audio thread stops it at the next block.
     rig.sys.run_periods(2);
     rig.link.housekeeping();
-    assert!(old.destroyed.load(Ordering::Acquire));
-    // The audio thread stopped the instance it swapped out; the control
-    // thread only deactivated and destroyed it.
-    assert_stopped_on_the_audio_thread(old, "the replaced compressor");
-    assert_eq!(old.lifecycle_elsewhere.load(Ordering::Relaxed), 0);
-    let fresh = &fake.instances(StageSlot::Compressor)[1];
-    assert_eq!(fresh.started_on_audio_thread.load(Ordering::Relaxed), 1);
-    assert_eq!(fresh.stopped_on_audio_thread.load(Ordering::Relaxed), 0);
+    rig.sys.run_periods(2);
+    rig.link.housekeeping();
+    rig.sys.run_periods(2);
+    assert_eq!(fake.instances(StageSlot::Compressor).len(), 1, "no second instance");
+    assert!(!one.destroyed.load(Ordering::Acquire));
+    assert_eq!(one.stopped_on_audio_thread.load(Ordering::Relaxed), 1, "stopped by the audio thread");
+    assert_eq!(one.stopped_elsewhere.load(Ordering::Relaxed), 0);
+    assert_eq!(one.deactivations.load(Ordering::Relaxed), 1);
+    assert_eq!(one.activations.load(Ordering::Relaxed), 2);
+    assert_eq!(one.started_on_audio_thread.load(Ordering::Relaxed), 2, "running again");
+    assert_eq!(one.lifecycle_out_of_order.load(Ordering::Relaxed), 0);
+    assert_eq!(one.lifecycle_elsewhere.load(Ordering::Relaxed), 0);
     about(value(&rig, Target::Strip(1), StageSlot::Compressor, "cr"), 7.5);
     about(value(&rig, Target::Strip(1), StageSlot::Compressor, "enabled"), 1.0);
+    // A write after the restart reaches it.
+    strips[0].comp.ratio = 3.0;
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(2);
+    about(value(&rig, Target::Strip(1), StageSlot::Compressor, "cr"), 3.0);
     // The other stages are untouched.
     assert_eq!(fake.instances(StageSlot::Gate).len(), 1);
+}
+
+#[test]
+fn a_stage_out_for_a_restart_when_its_strip_goes_is_destroyed() {
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    let (strips, buses) = rig.reference_chain();
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(2);
+    fake.ask_restart(StageSlot::Compressor);
+    rig.link.housekeeping();
+    // The strip goes before the instance is back.
+    rig.mixer(&[], &buses);
+    for _ in 0..3 {
+        rig.sys.run_periods(2);
+        rig.link.housekeeping();
+    }
+    let one = &fake.instances(StageSlot::Compressor)[0];
+    assert!(one.destroyed.load(Ordering::Acquire), "left over");
+    assert_eq!(one.stopped_elsewhere.load(Ordering::Relaxed), 0);
+    assert_eq!(one.lifecycle_elsewhere.load(Ordering::Relaxed), 0);
+    assert_eq!(one.lifecycle_out_of_order.load(Ordering::Relaxed), 0);
 }
 
 #[test]

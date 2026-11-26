@@ -18,6 +18,7 @@ use std::sync::{Arc, OnceLock};
 
 use cachyq_engine::native::clap::{param_id, plugin_id, Bundle, Encoding, Processing};
 use cachyq_engine::native::graph::StageSlot;
+use cachyq_engine::native::seams::AudioLink;
 use cachyq_engine::params;
 use cachyq_protocol::{BandKind, BusId, BusState, Levels, StripState, Target};
 use fixtures::band;
@@ -416,4 +417,37 @@ fn win14_after_the_first_write_every_parameter_reads_back() {
     }
     println!("WIN-14 read-back: {checked} parameters checked, {} wrong", wrong.len());
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A plug-in's restart request is honoured once and then settles: with
+/// B1's limiter and strip 1's three stages on, serviced every 100 ms as the
+/// control thread does, for 5 s of audio, no stage asks to restart again and
+/// again (chapter 70 §2.5), and the tone reaches B1 with no half-period gaps.
+#[test]
+#[ignore = "needs LSP's CLAP bundle: make test-clap"]
+fn restarts_settle_and_cost_no_gaps() {
+    let mut c = Chain::new(0.5);
+    c.strips[0].gate.enabled = true;
+    c.strips[0].comp.enabled = true;
+    c.strips[0].eq.enabled = true;
+    c.buses[0].limiter.enabled = true;
+    c.apply();
+    let before = native_rig::logged_count("asked to restart");
+    assert!(c.rig.sys.record(native_rig::B1));
+    for _ in 0..50 {
+        c.rig.sys.run_periods(10);
+        c.rig.link.housekeeping();
+    }
+    let restarts = native_rig::logged_count("asked to restart") - before;
+    let samples = c.rig.sys.recorded(native_rig::B1);
+    // Frames, both channels interleaved; the first second is settling.
+    let frames: Vec<f32> = samples.chunks(2).map(|f| f[0]).skip(48_000).collect();
+    let (mut run, mut longest) = (0usize, 0usize);
+    for s in &frames {
+        run = if *s == 0.0 { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    println!("restarts in 5 s: {restarts}; {} frames judged, longest zero run {longest}", frames.len());
+    assert!(restarts <= 4, "{restarts} restart requests in 5 s: the stages never settle");
+    assert!(longest < 48, "a run of {longest} zero frames at B1");
 }
