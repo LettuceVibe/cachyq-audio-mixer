@@ -557,6 +557,8 @@ impl Control {
     /// Opens the control handle and sends Hello. On failure the reason is
     /// recorded and the handle is closed.
     fn open_driver(&mut self) -> bool {
+        #[cfg(debug_assertions)]
+        hang_if_asked();
         match self.open_with_retries() {
             Ok(()) => {}
             Err(OpenError::InUse) => {
@@ -2238,5 +2240,31 @@ mod tests {
         assert_eq!(session_program("C:\\Program Files\\Steam\\steamwebhelper.exe"), "steam");
         assert_eq!(session_program("firefox.EXE"), "firefox");
         assert_eq!(session_program("tool"), "tool");
+    }
+}
+
+/// The test-only switch that makes an engine stuck (a debug build only).
+pub const HANG_OPEN_VAR: &str = "CACHYQ_TEST_HANG_OPEN";
+
+/// Whether the stuck-engine switch is thrown: `CACHYQ_TEST_HANG_OPEN=1`
+/// together with `CACHYQ_TEST_DRIVER=1`, so a stray variable on a user's
+/// machine changes nothing.
+pub fn hang_asked(hang_open: Option<&str>, test_driver: Option<&str>) -> bool {
+    hang_open == Some("1") && test_driver == Some("1")
+}
+
+/// **Test only**, for the shell's stuck-engine check on Windows (chapter 30
+/// §7.17, chapter 70 §3.6): a debug build's engine thrown by the switch
+/// stops for good at the step "opening the driver", before it touches the
+/// driver, and never reads another command, so its event queue never ends.
+#[cfg(debug_assertions)]
+fn hang_if_asked() {
+    let hang = std::env::var(HANG_OPEN_VAR).ok();
+    let driver = std::env::var(crate::persist::TEST_DRIVER_VAR).ok();
+    if hang_asked(hang.as_deref(), driver.as_deref()) {
+        log::warn!("{HANG_OPEN_VAR}=1: the engine hangs while opening the driver (a test switch)");
+        loop {
+            thread::park();
+        }
     }
 }
