@@ -318,6 +318,10 @@ pub trait AudioLink: Send {
     fn stream_open(&self, _target: cachyq_protocol::Target) -> Option<bool> {
         None
     }
+    /// **Test only** (chapter 90 WIN-07): at its next wake-up the audio
+    /// thread stands still for `ticks` of the performance counter. A link
+    /// with no audio thread ignores it.
+    fn stall_once(&mut self, _ticks: i64) {}
 }
 
 // ---------------------------------------------------------------------------

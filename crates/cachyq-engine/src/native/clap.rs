@@ -1390,6 +1390,10 @@ impl AudioLink for Processing {
         self.graph.stream_open(target)
     }
 
+    fn stall_once(&mut self, ticks: i64) {
+        self.graph.probe().stall(ticks);
+    }
+
     fn housekeeping(&mut self) {
         self.service();
         let was_dead = self.graph.probe().ended();

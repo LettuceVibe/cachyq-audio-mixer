@@ -327,6 +327,8 @@ struct Control {
     next_change_poll: Instant,
     /// When the test-only crash switch ends the process (a debug build only).
     abort_at: Option<Instant>,
+    /// When the test-only stall switch stops the audio thread (a debug build only).
+    stall_at: Option<Instant>,
     quit: bool,
 }
 
@@ -406,6 +408,7 @@ impl Control {
             streams_waiting: std::collections::HashSet::new(),
             next_change_poll: now + timing.change_poll,
             abort_at: None,
+            stall_at: None,
             quit: false,
         }
     }
@@ -422,10 +425,11 @@ impl Control {
         #[cfg(debug_assertions)]
         {
             self.abort_at = abort_after_asked().map(|after| Instant::now() + after);
+            self.stall_at = stall_after_asked().map(|after| Instant::now() + after);
         }
         while !self.quit {
             let mut next = self.next_slow;
-            if let Some(at) = self.abort_at {
+            for at in [self.abort_at, self.stall_at].into_iter().flatten() {
                 next = next.min(at);
             }
             if self.meters_enabled {
@@ -472,6 +476,11 @@ impl Control {
             log::error!("{ABORT_AFTER_VAR}: the engine ends the whole process now, the audio thread in mid-block (a test switch)");
             log::logger().flush();
             std::process::abort();
+        }
+        if self.stall_at.is_some_and(|at| now >= at) {
+            self.stall_at = None;
+            log::warn!("{STALL_AFTER_VAR}: the audio thread stands still for {} ms now (a test switch)", STALL_FOR.as_millis());
+            self.audio.stall_once(self.clock.frequency() * STALL_FOR.as_millis() as i64 / 1000);
         }
         if !self.waiting.is_empty() && now >= self.next_retry {
             self.next_retry = now + self.timing.busy_retry;
@@ -2354,10 +2363,15 @@ pub const ABORT_AFTER_VAR: &str = "CACHYQ_TEST_ABORT_AFTER_MS";
 /// `CACHYQ_TEST_DRIVER=1`, so a stray variable on a user's machine changes
 /// nothing.
 pub fn abort_after(abort_after_ms: Option<&str>, test_driver: Option<&str>) -> Option<Duration> {
+    test_delay(abort_after_ms, test_driver)
+}
+
+/// A test switch's delay in whole milliseconds, only with `CACHYQ_TEST_DRIVER=1`.
+fn test_delay(ms: Option<&str>, test_driver: Option<&str>) -> Option<Duration> {
     if test_driver != Some("1") {
         return None;
     }
-    let ms = abort_after_ms?;
+    let ms = ms?;
     if ms.is_empty() || !ms.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -2375,5 +2389,30 @@ fn abort_after_asked() -> Option<Duration> {
     let driver = std::env::var(crate::persist::TEST_DRIVER_VAR).ok();
     let after = abort_after(ms.as_deref(), driver.as_deref())?;
     log::warn!("{ABORT_AFTER_VAR}: the engine will end the whole process {} ms after it starts running (a test switch)", after.as_millis());
+    Some(after)
+}
+
+/// The test-only switch that stops the audio thread once (a debug build only).
+pub const STALL_AFTER_VAR: &str = "CACHYQ_TEST_STALL_AFTER_MS";
+/// How long the stall switch stops the audio thread: WIN-07's 200 ms.
+pub const STALL_FOR: Duration = Duration::from_millis(200);
+
+/// How long after reaching "running" the stall switch stops the audio
+/// thread, once, for [`STALL_FOR`]: `CACHYQ_TEST_STALL_AFTER_MS=N` (whole
+/// milliseconds) together with `CACHYQ_TEST_DRIVER=1`.
+pub fn stall_after(stall_after_ms: Option<&str>, test_driver: Option<&str>) -> Option<Duration> {
+    test_delay(stall_after_ms, test_driver)
+}
+
+/// **Test only**, for WIN-07 with the real engine (chapter 90): the audio
+/// thread stands still for 200 ms, once, N ms after the engine reaches
+/// "running"; the driver free-runs and the engine catches up as chapter 70
+/// §1.6 and §2.4 say.
+#[cfg(debug_assertions)]
+fn stall_after_asked() -> Option<Duration> {
+    let ms = std::env::var(STALL_AFTER_VAR).ok();
+    let driver = std::env::var(crate::persist::TEST_DRIVER_VAR).ok();
+    let after = stall_after(ms.as_deref(), driver.as_deref())?;
+    log::warn!("{STALL_AFTER_VAR}: the audio thread will stand still for {} ms, {} ms after the engine starts running (a test switch)", STALL_FOR.as_millis(), after.as_millis());
     Some(after)
 }
