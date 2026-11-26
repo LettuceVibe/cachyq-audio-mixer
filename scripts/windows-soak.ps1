@@ -101,7 +101,7 @@ function Visible-Windows {
 }
 function Show-Window {
     # A second launch hands over to the running app, which brings its window forward.
-    Start-Process -FilePath $App | Out-Null
+    Start-Process -FilePath $App -WindowStyle Hidden | Out-Null
     Start-Sleep -Seconds 5
     $shown = Visible-Windows
     Say ("window shown: {0} visible window(s) {1}" -f $shown.Count, (($shown | ForEach-Object { [Soak.Win]::Title($_) }) -join ', '))
@@ -127,7 +127,9 @@ $env:CACHYQ_CONFIG_DIR = $ConfigDir
 $env:CACHYQ_TEST_SOAK_EVERY_S = "$CycleSeconds"
 
 Say "WIN-10 soak: $Hours h; app $App; folder $ConfigDir"
-$proc = Start-Process -FilePath $App -PassThru
+# A build with debug assertions is a console program: its console starts
+# hidden, as closing it would end the app (console event 2: a quit).
+$proc = Start-Process -FilePath $App -WindowStyle Hidden -PassThru
 Start-Sleep -Seconds 15
 if ($proc.HasExited) { Say "the app ended at start-up (exit $($proc.ExitCode))"; exit 1 }
 
@@ -170,7 +172,7 @@ Sample $started $proc
 $ends = $started.AddHours($Hours)
 $nextHour = $started.AddMinutes($WindowMinutes)
 while ((Get-Date) -lt $ends) {
-    if ($proc.HasExited) { Say "the app ended during the soak (exit $($proc.ExitCode))"; break }
+    if ($proc.HasExited) { Say "the app ended during the soak (exit $($proc.ExitCode)); its log says why"; break }
     if ((Get-Date) -ge $nextHour) {
         Sample $started $proc
         Show-Window
