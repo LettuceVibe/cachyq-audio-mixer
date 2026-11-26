@@ -6,8 +6,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { IS_TAURI } from "../ipc";
 
+/** Windows only: the other platforms keep a locked pointer still themselves. */
+export const IS_WINDOWS: boolean = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent);
+
 const send = (cmd: string) => {
-  if (!IS_TAURI) return;
+  if (!IS_TAURI || !IS_WINDOWS) return;
   invoke(cmd).catch(() => {});
 };
 

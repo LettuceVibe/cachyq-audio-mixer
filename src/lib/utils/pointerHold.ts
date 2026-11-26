@@ -27,6 +27,8 @@ export function holdPointer(
   onLost: () => void,
   /** The lock arrived; `raw` says it reads the mouse's raw movement (so the cursor itself may be pinned). */
   onLocked?: (raw: boolean) => void,
+  /** Ask for raw movement first (Windows only; other platforms get the ordinary lock). */
+  rawFirst = false,
 ): PointerHold {
   const doc = el.ownerDocument;
   const locked = () => doc.pointerLockElement === (el as unknown as Element);
@@ -86,7 +88,7 @@ export function holdPointer(
         else pending = false;
       }
     };
-    ask(true);
+    ask(rawFirst);
   }
 
   return {

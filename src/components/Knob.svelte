@@ -6,7 +6,7 @@
   import { openMenu } from "../lib/state/ui.svelte";
   import { Detent, stepTo } from "../lib/utils/detent";
   import { knobAngle, knobT, knobValue, type KnobSpec } from "../lib/utils/knob";
-  import { clipCursor, noteCursor, restoreCursor } from "../lib/utils/cursorHold";
+  import { IS_WINDOWS, clipCursor, noteCursor, restoreCursor } from "../lib/utils/cursorHold";
   import { holdPointer, type PointerHold } from "../lib/utils/pointerHold";
   import { clamp, roundTo } from "../lib/utils/round";
   import { screenScale } from "../lib/utils/screen";
@@ -108,7 +108,7 @@
     turning = true;
     onturnstart?.();
     noteCursor();
-    hold = holdPointer(el, cancel, (raw) => raw && turning && clipCursor());
+    hold = holdPointer(el, cancel, (raw) => raw && turning && clipCursor(), IS_WINDOWS);
     document.addEventListener("mousemove", onmousemove);
     document.addEventListener("mouseup", finish);
     document.addEventListener("visibilitychange", onHidden);
