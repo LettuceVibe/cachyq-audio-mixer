@@ -32,6 +32,14 @@ pub fn file_name(app: &str, n: usize) -> String {
 /// skipped, not an error; a file that cannot be moved is reported once the
 /// rest has been tried.
 pub fn rotate(dir: &Path, app: &str, keep: usize) -> io::Result<()> {
+    rotate_with(dir, app, keep, |from, to| fs::rename(from, to))
+}
+
+/// `rotate` with the move as a parameter, so a test can make it fail. When a
+/// file cannot be moved (on Windows a virus scanner or indexer can hold it for
+/// a moment) it is copied instead: the new launch truncates `<app>.log`, and
+/// the old run's evidence must still exist, as the next generation, by then.
+pub fn rotate_with(dir: &Path, app: &str, keep: usize, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let mut first_error = None;
     // The oldest kept generation is keep - 1; anything older goes.
@@ -50,10 +58,15 @@ pub fn rotate(dir: &Path, app: &str, keep: usize) -> io::Result<()> {
     for n in (0..oldest).rev() {
         let from = dir.join(file_name(app, n));
         let to = dir.join(file_name(app, n + 1));
-        match fs::rename(&from, &to) {
+        match rename(&from, &to) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => first_error = first_error.or(Some(e)),
+            Err(e) => match fs::copy(&from, &to) {
+                // Copied: the old file stays where it is, to be truncated or
+                // replaced next, and nothing was lost.
+                Ok(_) => {}
+                Err(_) => first_error = first_error.or(Some(e)),
+            },
         }
     }
     first_error.map_or(Ok(()), Err)
@@ -164,6 +177,24 @@ mod tests {
         assert_eq!(file_name("app", 0), "app.log");
         assert_eq!(file_name("app", 1), "app.1.log");
         assert_eq!(file_name("app", 4), "app.4.log");
+    }
+
+    #[test]
+    fn a_log_that_cannot_be_moved_is_copied_so_the_new_launch_cannot_truncate_it() {
+        let dir = scratch("copy");
+        launch(&dir, "launch 1");
+        launch(&dir, "launch 2");
+        // The next launch cannot move any file (a scanner holds them): each is copied.
+        let refuse = |from: &Path, _: &Path| {
+            let kind = if from.exists() { io::ErrorKind::PermissionDenied } else { io::ErrorKind::NotFound };
+            Err(io::Error::new(kind, "in use"))
+        };
+        rotate_with(&dir, "app", KEEP, refuse).expect("copying stands in for moving");
+        // The new launch then truncates its file, as File::create does.
+        fs::write(dir.join("app.log"), "launch 3").unwrap();
+        assert_eq!(read(&dir, 1), "launch 2", "the run before is kept as .1");
+        assert_eq!(read(&dir, 2), "launch 1", "and the one before that as .2");
+        assert_eq!(read(&dir, 0), "launch 3");
     }
 
     #[test]
