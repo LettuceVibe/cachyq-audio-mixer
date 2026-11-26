@@ -2,16 +2,18 @@
 //! endpoints Windows knows, all through the documented Core Audio interfaces.
 
 use std::time::{Duration, Instant};
-use windows::core::{Result, PCWSTR};
+use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
     eCapture, eRender, EDataFlow, IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioRenderClient, IMMDevice,
-    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE, DEVICE_STATEMASK_ALL,
+    IMMDeviceEnumerator, MMDeviceEnumerator, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE, DEVICE_STATEMASK_ALL,
     DEVICE_STATE_ACTIVE, DEVICE_STATE_DISABLED, DEVICE_STATE_NOTPRESENT, DEVICE_STATE_UNPLUGGED,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, WaitForSingleObject,
+};
 
 #[derive(Debug, Clone)]
 pub struct EndpointInfo {
@@ -129,6 +131,45 @@ pub struct StreamReport {
     pub glitches: Vec<String>,
     /// How many glitches there were in all.
     pub glitch_count: u64,
+    /// The stream's own faults, which are the tool's and not the mixer's,
+    /// with the local time of each (the first 50). A player: its buffer was
+    /// found empty, so Windows played silence in its place. A recorder: a
+    /// packet came marked as following frames that were lost. A glitch in a
+    /// recording at one of these times says nothing about the mixer.
+    pub own_faults: Vec<String>,
+    /// How many of them there were in all.
+    pub own_fault_count: u64,
+    /// The stream's thread ran under the "Pro Audio" task.
+    pub pro_audio: bool,
+}
+
+/// How much audio the tone players and the measuring recorder ask Windows
+/// to hold for them: 200 ms, in units of 100 ns. With the smallest buffer a
+/// player whose thread is kept waiting for some 20 ms plays a gap, and the
+/// recording then shows zeros the mixer never made (the WIN-10 soaks of
+/// 2026-11-26 did, when a strip was added). Nothing measures these
+/// streams' own delay.
+const DEEP_BUFFER_HNS: i64 = 2_000_000;
+
+/// The calling thread's registration under the "Pro Audio" task, as a
+/// program's audio thread has it, undone when dropped.
+struct ProAudio(Option<HANDLE>);
+
+impl ProAudio {
+    fn join() -> ProAudio {
+        let mut index = 0u32;
+        // SAFETY: a constant task name and a plain out-parameter.
+        ProAudio(unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut index) }.ok())
+    }
+}
+
+impl Drop for ProAudio {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            // SAFETY: the handle came from the registration above, on this thread.
+            let _ = unsafe { AvRevertMmThreadCharacteristics(handle) };
+        }
+    }
 }
 
 struct Opened {
@@ -152,12 +193,18 @@ fn raw_asked(render: bool) -> bool {
 }
 
 fn open(device: &IMMDevice) -> Result<Opened> {
-    open_as(device, None)
+    open_with(device, None, 0)
 }
 
 /// Opens a shared stream; `raw` chooses raw or default mode whatever the
 /// environment says.
 fn open_as(device: &IMMDevice, raw: Option<bool>) -> Result<Opened> {
+    open_with(device, raw, 0)
+}
+
+/// Opens a shared stream with a buffer of `buffer_hns` (units of 100 ns);
+/// 0 asks for the smallest an event-driven stream can have.
+fn open_with(device: &IMMDevice, raw: Option<bool>, buffer_hns: i64) -> Result<Opened> {
     unsafe {
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
         let render = windows::core::Interface::cast::<windows::Win32::Media::Audio::IMMEndpoint>(device)
@@ -176,7 +223,7 @@ fn open_as(device: &IMMDevice, raw: Option<bool>) -> Result<Opened> {
         }
         let format = client.GetMixFormat()?;
         let (channels, rate) = ((*format).nChannels, (*format).nSamplesPerSec);
-        let initialised = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, 0, 0, format, None);
+        let initialised = client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, buffer_hns, 0, format, None);
         CoTaskMemFree(Some(format as *const _));
         initialised?;
         let event = CreateEventW(None, false, false, PCWSTR::null())?;
@@ -193,16 +240,18 @@ fn code(e: &windows::core::Error) -> u32 {
 /// Plays a 1 kHz sine of `amplitude` to every channel for `run`, in shared
 /// mode. The shared mix format is 32-bit float on every endpoint seen.
 pub fn play(device: &IMMDevice, run: Duration, amplitude: f32) -> Result<StreamReport> {
-    render_loop(open(device)?, run, amplitude, 1000.0)
+    render_loop(open_with(device, None, DEEP_BUFFER_HNS)?, run, amplitude, 1000.0)
 }
 
 /// Plays like `play`, a sine of `hz`.
 pub fn play_hz(device: &IMMDevice, run: Duration, amplitude: f32, hz: f64) -> Result<StreamReport> {
-    render_loop(open(device)?, run, amplitude, hz)
+    render_loop(open_with(device, None, DEEP_BUFFER_HNS)?, run, amplitude, hz)
 }
 
 fn render_loop(opened: Opened, run: Duration, amplitude: f32, hz: f64) -> Result<StreamReport> {
-    let mut report = StreamReport { sample_rate: opened.rate, channels: opened.channels, ..Default::default() };
+    let priority = ProAudio::join();
+    let mut report =
+        StreamReport { sample_rate: opened.rate, channels: opened.channels, pro_audio: priority.0.is_some(), ..Default::default() };
     unsafe {
         let render: IAudioRenderClient = opened.client.GetService()?;
         opened.client.Start()?;
@@ -215,7 +264,14 @@ fn render_loop(opened: Opened, run: Duration, amplitude: f32, hz: f64) -> Result
                 continue;
             }
             let room = match opened.client.GetCurrentPadding() {
-                Ok(padding) => opened.buffer_frames - padding,
+                Ok(padding) => {
+                    // Everything written was played before this thread came
+                    // back: Windows has been playing silence since.
+                    if padding == 0 && report.frames > 0 {
+                        own_fault(&mut report, "the player's buffer was empty".into());
+                    }
+                    opened.buffer_frames - padding
+                }
                 Err(e) => {
                     report.ended_with = Some(code(&e));
                     break;
@@ -254,13 +310,27 @@ pub fn record(device: &IMMDevice, run: Duration) -> Result<StreamReport> {
     record_after(device, run, Duration::ZERO)
 }
 
+/// `what` with the local time before it.
+fn timed(what: &str) -> String {
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let t = unsafe { GetLocalTime() };
+    format!("{:02}:{:02}:{:02}.{:03} {what}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds)
+}
+
 /// Notes a glitch with the local time; the first 50 are kept.
 fn glitch(report: &mut StreamReport, what: String) {
     report.glitch_count += 1;
     if report.glitches.len() < 50 {
-        use windows::Win32::System::SystemInformation::GetLocalTime;
-        let t = unsafe { GetLocalTime() };
-        report.glitches.push(format!("{:02}:{:02}:{:02}.{:03} {what}", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds));
+        report.glitches.push(timed(&what));
+    }
+}
+
+/// Notes a fault of the tool's own stream with the local time; the first
+/// 50 are kept.
+fn own_fault(report: &mut StreamReport, what: String) {
+    report.own_fault_count += 1;
+    if report.own_faults.len() < 50 {
+        report.own_faults.push(timed(&what));
     }
 }
 
@@ -268,9 +338,11 @@ fn glitch(report: &mut StreamReport, what: String) {
 /// arrives after `skip`: a capture stream starts on a buffer of silence.
 /// `frames` still counts everything.
 pub fn record_after(device: &IMMDevice, run: Duration, skip: Duration) -> Result<StreamReport> {
-    let opened = open(device)?;
+    let opened = open_with(device, None, DEEP_BUFFER_HNS)?;
     let skip_frames = skip.as_millis() as u64 * opened.rate as u64 / 1000;
-    let mut report = StreamReport { sample_rate: opened.rate, channels: opened.channels, ..Default::default() };
+    let priority = ProAudio::join();
+    let mut report =
+        StreamReport { sample_rate: opened.rate, channels: opened.channels, pro_audio: priority.0.is_some(), ..Default::default() };
     unsafe {
         let capture: IAudioCaptureClient = opened.client.GetService()?;
         opened.client.Start()?;
@@ -289,6 +361,11 @@ pub fn record_after(device: &IMMDevice, run: Duration, skip: Duration) -> Result
                 }
                 if frames == 0 {
                     break;
+                }
+                // A stream's first packet always carries the mark. Later it
+                // means this recorder came too late for some frames.
+                if flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0 && report.frames > 0 {
+                    own_fault(&mut report, "the recorder lost frames before this packet".into());
                 }
                 let samples = std::slice::from_raw_parts(data as *const f32, frames as usize * opened.channels as usize);
                 for (k, frame) in samples.chunks(opened.channels as usize).enumerate() {
