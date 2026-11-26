@@ -386,6 +386,116 @@ step sets it.
 | **A device silent after sleep** (W3 finding 6) | With audio playing through a hardware A bus and the mic on a strip: Start → Power → **Sleep**. Wake it after a minute. | Within about 2 s of waking, sound comes back on the speakers and the mic meter moves, with no action from you. The log may show `the stream on … ended:` and then a new `playing to` / `capturing from` line. | The log, `sleep\`. |
 | **A slow Bluetooth open** (W3 finding 5) | Pair the Bluetooth headset. Play music into another A bus on the speakers, then switch an A bus to the Bluetooth headset. | The app does **not** freeze. The Bluetooth bus shows offline at first and goes online once Windows has opened it. The speakers' music does not stutter while that happens. | The log, a screen recording. |
 
+### WIN-10 · The 24-hour soak, with Driver Verifier on (GATE-W4, the binding run)
+
+Spec 90 WIN-10 (spec 2b6c146) runs the soak on the VM **and once on this
+PC**. This PC's run is the one that counts. It takes a little over a day, so
+start it when the PC can be left alone. A blue screen during the run is a
+real finding: Driver Verifier stops the machine when it catches the driver
+doing something wrong.
+
+**What you need besides the hand-over folder**
+
+- **The soak script**, `windows-soak.ps1`. It isn't in the hand-over folder.
+  It's `scripts\windows-soak.ps1` in the repository (main 16aefcd or later).
+  Ask the coordinator session to copy it onto the stick next to the
+  hand-over folder. On the PC, put it in `C:\cachyq-tools\`, beside
+  `cachyq-vadctl.exe`.
+- **An app build that has the test switches**, because the soak switch
+  (`CACHYQ_TEST_SOAK_EVERY_S`) exists only in builds with debug assertions.
+  Use the soak build if the coordinator supplied one (an optimised build with
+  debug assertions, `cachyq-soak\`). If not, use `C:\cachyq-debug\` and note
+  in the results that the soak ran on the unoptimised debug build. Below,
+  this exe is `<APP>`.
+
+**Before the run**
+
+1. **Turn Driver Verifier on for the driver.** In an administrator Command
+   Prompt, run `verifier /standard /driver cachyqvad.sys`, then restart. After
+   the restart, run `verifier /querysettings > C:\cachyq-evidence\WIN-10\verifier.txt`.
+   It must list `cachyqvad.sys` with the standard checks. (Spec 70 §1.9's
+   pool tracking, IRQL checking, deadlock detection and I/O verification are
+   among them.)
+2. **Keep the PC awake for 25 hours.** Settings → System → Power → *Screen
+   and sleep*: set sleep to **Never** (the screen may turn off). Settings →
+   Windows Update → **Pause updates** for a week, so no restart comes in the
+   middle. Plug a laptop in.
+3. **Quit the installed CachyQ** from its tray menu, and turn its autostart
+   off for now. The soak's app needs the driver's control handle to itself.
+4. **Make the soak layout, by hand, in its own test folder.** In a Command Prompt, run:
+   ```bat
+   set CACHYQ_TEST_DRIVER=1
+   set CACHYQ_CONFIG_DIR=C:\cachyq-audio-mixer-test.soak
+   <APP>
+   ```
+   The folder name must contain `cachyq-audio-mixer-test.`, or the app
+   ignores it and logs why. In that app, starting from the starter layout:
+   - **add two virtual strips**. The second new one is the 440 Hz strip, and
+     its endpoint name is `<STRIP2>`, for example `CachyQ (Virtual 5)`. Keep
+     B1 and B2;
+   - **System**: routed to **B1 only**, with gate, compressor and EQ off, at
+     0 dB, not muted;
+   - **`<STRIP2>`**: routed to **A1 only**, with gate, compressor and EQ off,
+     at 0 dB, not muted;
+   - **every other strip**: not routed to B1;
+   - **B1**: limiter off, 0 dB, not muted.
+
+   Wait 10 s, so the layout is saved, then quit from the tray.
+5. **A short trial first (15 minutes).** In a PowerShell window **run as
+   administrator**, at the PC itself (not Remote Desktop), with your user
+   logged on, run:
+   ```powershell
+   cd C:\cachyq-tools
+   powershell -ExecutionPolicy Bypass -File .\windows-soak.ps1 -App "<APP>" -Vadctl C:\cachyq-tools\cachyq-vadctl.exe -ConfigDir C:\cachyq-audio-mixer-test.soak -Strip1 "CachyQ (System)" -Strip2 "<STRIP2>" -Recorder "CachyQ (Stream Mic)" -Out C:\cachyq-evidence\WIN-10\trial -Hours 0.25 -WindowMinutes 5 -CycleSeconds 60
+   ```
+   It must print `endpoints: …` with three ids, and then a `sample at …`
+   line, a `window shown` line and a `window hidden` line every 5 minutes.
+   At the end it prints `recorder: …`, `players: …` and `done`. If it stops
+   with `no active … endpoint named …`, a name is wrong: check it with
+   `cachyq-vadctl list`. Copy the app's logs folder to `WIN-10\trial\`.
+
+**The run**
+
+6. Run the same command **without** the last three options (`-Hours`,
+   `-WindowMinutes`, `-CycleSeconds`), and with `-Out
+   C:\cachyq-evidence\WIN-10\run`. It runs for 24 h, adds, renames and removes
+   a strip every 10 minutes, and shows and hides the mixer window once an
+   hour by itself.
+7. **During the run:**
+   - **Don't close any window.** That includes the PowerShell window, the
+     mixer window when the script shows it (the script hides it again a
+     minute later), and any console. Closing the app's hidden console ends
+     the app.
+   - Don't quit CachyQ, sign out, switch user, restart, or let the PC sleep.
+   - Don't use the CachyQ devices for anything else, and don't open Sound
+     settings' device pages. Leaving the PC idle is best. If you have to use
+     it, keep it light and write down when.
+   - If a blue screen happens, write down the stop code, and after the
+     restart collect the dumps as Part 3 says.
+
+**After the run**
+
+8. Copy the whole `%LOCALAPPDATA%\cachyq-audio-mixer\logs\` folder to
+   `WIN-10\run\logs\` **before** you start any CachyQ again, because the next
+   start renames the log. The run's folder already holds `soak.log`,
+   `soak.csv`, `recorder.txt`, `player1.txt` and `player2.txt`.
+9. In an administrator Command Prompt, run `verifier /query >
+   C:\cachyq-evidence\WIN-10\verifier-after.txt`. Then turn Driver Verifier
+   off with `verifier /reset` and restart. Turn sleep, updates and CachyQ's
+   autostart back to how you had them.
+
+**What to look for** (spec 90 WIN-10). A session reads these from the files;
+you only need to bring them back.
+
+| Where | Pass when |
+|---|---|
+| `recorder.txt` | `largest_step` ≤ **0.1** and `longest_silence` < **48** frames. A glitch the recorder or a player reports as its own fault at the same moment (an empty player buffer, a packet after lost frames, in their own output) doesn't count. Anything else does. |
+| `player1.txt`, `player2.txt` | They ran to the end. Any fault they report has its time, so it can be matched with the recording. |
+| The app's log | No `the driver started free-running`, no `period(s) missed`, no `the audio thread woke more than a period late`. Note the engine's stop line, if there is one: the latest wake-up, the wake-ups later than half a period, and the longest work. |
+| `soak.csv` | At 24 h, the app's private memory and handle count are within **5 %** of their 1 h values, and the driver's non-paged pool figure is the same, ± one page (4 096 bytes). |
+| `soak.log` | A `window shown` / `window hidden` pair every hour, and no `the app ended during the soak` line. |
+| The machine | No blue screen, and no Driver Verifier stop. |
+
 ### WIN-19 · The shell on the real PC
 
 Do the whole row at **100 %**, **150 %**, **200 %** and **300 %** scaling
@@ -517,6 +627,7 @@ Fill this in as you go: **pass**, **fail** (with the evidence file), or
 | WIN-09 part 1 | | peak ___ | `WIN-09\` |
 | WIN-09 part 2 | | baseline ___ ms; mixer ___ ms avg, ___ ms largest; added ___ ms; queued periods 2 × ___ frames | `WIN-09\` |
 | WIN-32 (B1, B2) | | effects: ___; tone default/raw ___ / ___; impulse peak ___; arrival default − raw ___ ms (limit 48 frames = 1 ms) | `WIN-32\` |
+| WIN-10 (24 h, Driver Verifier on; binding) | | build used: soak / debug; largest step ___; longest silence ___; memory ±___ %; handles ±___ %; pool ___; blue screen: ___ | `WIN-10\` |
 | WIN-16 | | | `WIN-16\` |
 | Capture-start underrun | | ran dry: ___ of 10 starts, at ___ s | `capture-start\` |
 | Sleep (device), Bluetooth open | | | `sleep\`, `bt\` |
