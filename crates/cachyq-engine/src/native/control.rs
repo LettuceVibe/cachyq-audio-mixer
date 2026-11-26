@@ -329,6 +329,8 @@ struct Control {
     abort_at: Option<Instant>,
     /// When the test-only stall switch stops the audio thread (a debug build only).
     stall_at: Option<Instant>,
+    /// The test-only soak cycle (a debug build only).
+    soak: Option<SoakCycle>,
     quit: bool,
 }
 
@@ -409,6 +411,7 @@ impl Control {
             next_change_poll: now + timing.change_poll,
             abort_at: None,
             stall_at: None,
+            soak: None,
             quit: false,
         }
     }
@@ -426,10 +429,11 @@ impl Control {
         {
             self.abort_at = abort_after_asked().map(|after| Instant::now() + after);
             self.stall_at = stall_after_asked().map(|after| Instant::now() + after);
+            self.soak = soak_every_asked().map(|every| SoakCycle::new(Instant::now(), every));
         }
         while !self.quit {
             let mut next = self.next_slow;
-            for at in [self.abort_at, self.stall_at].into_iter().flatten() {
+            for at in [self.abort_at, self.stall_at, self.soak.as_ref().map(|c| c.next)].into_iter().flatten() {
                 next = next.min(at);
             }
             if self.meters_enabled {
@@ -460,6 +464,41 @@ impl Control {
         }
     }
 
+    /// One step of the test-only soak cycle: a virtual strip is added, then
+    /// renamed, then removed, [`SOAK_STEP`] apart, through the same paths as
+    /// the shell's commands.
+    fn soak_step(&mut self, now: Instant) {
+        let Some(mut cycle) = self.soak.take() else { return };
+        match cycle.strip {
+            None => {
+                let before: BTreeSet<u32> = self.mixer.strips.iter().map(|s| s.id).collect();
+                self.command(EngineCommand::AddStrip { kind: StripKind::Virtual, mini: false });
+                cycle.strip = self.mixer.strips.iter().map(|s| s.id).find(|id| !before.contains(id));
+                cycle.renamed = false;
+                cycle.count += 1;
+                match cycle.strip {
+                    Some(id) => log::info!("soak cycle {}: strip {id} added (a test switch)", cycle.count),
+                    None => log::warn!("soak cycle {}: no strip was added (a test switch)", cycle.count),
+                }
+                cycle.next = if cycle.strip.is_some() { now + SOAK_STEP } else { cycle.started_at(now) };
+            }
+            Some(id) if !cycle.renamed => {
+                let label = format!("Soak {}", cycle.count);
+                log::info!("soak cycle {}: strip {id} renamed to {label} (a test switch)", cycle.count);
+                self.command(EngineCommand::SetLabel { target: Target::Strip(id), label });
+                cycle.renamed = true;
+                cycle.next = now + SOAK_STEP;
+            }
+            Some(id) => {
+                log::info!("soak cycle {}: strip {id} removed (a test switch)", cycle.count);
+                self.command(EngineCommand::RemoveStrip { strip: id });
+                cycle.strip = None;
+                cycle.next = cycle.started_at(now);
+            }
+        }
+        self.soak = Some(cycle);
+    }
+
     fn handle(&mut self, msg: Inbox) {
         match msg {
             Inbox::Command(cmd) => self.command(cmd),
@@ -481,6 +520,9 @@ impl Control {
             self.stall_at = None;
             log::warn!("{STALL_AFTER_VAR}: the audio thread stands still for {} ms now (a test switch)", STALL_FOR.as_millis());
             self.audio.stall_once(self.clock.frequency() * STALL_FOR.as_millis() as i64 / 1000);
+        }
+        if self.soak.as_ref().is_some_and(|c| now >= c.next) {
+            self.soak_step(now);
         }
         if !self.waiting.is_empty() && now >= self.next_retry {
             self.next_retry = now + self.timing.busy_retry;
@@ -2375,8 +2417,12 @@ fn test_delay(ms: Option<&str>, test_driver: Option<&str>) -> Option<Duration> {
     if ms.is_empty() || !ms.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    ms.parse::<u64>().ok().map(Duration::from_millis)
+    // Longer than a week is a mistake, and would not fit on the clock.
+    ms.parse::<u64>().ok().map(Duration::from_millis).filter(|d| *d <= TEST_DELAY_MOST)
 }
+
+/// The longest delay a test switch takes.
+const TEST_DELAY_MOST: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// **Test only**, for WIN-05's crash case (chapter 70): a debug build's
 /// engine thrown by the switch calls `abort` N ms after it reaches
@@ -2415,4 +2461,55 @@ fn stall_after_asked() -> Option<Duration> {
     let after = stall_after(ms.as_deref(), driver.as_deref())?;
     log::warn!("{STALL_AFTER_VAR}: the audio thread will stand still for {} ms, {} ms after the engine starts running (a test switch)", STALL_FOR.as_millis(), after.as_millis());
     Some(after)
+}
+
+/// The test-only switch for WIN-10's soak (a debug build only).
+pub const SOAK_EVERY_VAR: &str = "CACHYQ_TEST_SOAK_EVERY_S";
+/// The steps of one soak cycle (add, rename, remove) are this far apart.
+pub const SOAK_STEP: Duration = Duration::from_secs(5);
+
+/// How often the soak switch runs its cycle: `CACHYQ_TEST_SOAK_EVERY_S=N`
+/// (whole seconds, more than the cycle's own two steps) together with
+/// `CACHYQ_TEST_DRIVER=1`.
+pub fn soak_every(every_s: Option<&str>, test_driver: Option<&str>) -> Option<Duration> {
+    let every = test_delay(every_s, test_driver)?.checked_mul(1000)?;
+    (every > 2 * SOAK_STEP && every <= TEST_DELAY_MOST).then_some(every)
+}
+
+/// WIN-10's cycle: every period a virtual strip is added, renamed and
+/// removed again, the first cycle one period after "running".
+#[derive(Debug)]
+struct SoakCycle {
+    every: Duration,
+    /// When the current cycle began (or the next one begins).
+    begun: Instant,
+    next: Instant,
+    strip: Option<u32>,
+    renamed: bool,
+    count: u64,
+}
+
+impl SoakCycle {
+    fn new(now: Instant, every: Duration) -> Self {
+        SoakCycle { every, begun: now + every, next: now + every, strip: None, renamed: false, count: 0 }
+    }
+
+    /// The next cycle's start, one period after this one began (or at once
+    /// if that has passed).
+    fn started_at(&mut self, now: Instant) -> Instant {
+        self.begun = (self.begun + self.every).max(now);
+        self.begun
+    }
+}
+
+/// **Test only**, for WIN-10 (chapter 90): every N seconds after the engine
+/// reaches "running", a virtual strip is added, renamed and removed again,
+/// 5 s apart, so a 24-hour soak needs no one at the window.
+#[cfg(debug_assertions)]
+fn soak_every_asked() -> Option<Duration> {
+    let every = std::env::var(SOAK_EVERY_VAR).ok();
+    let driver = std::env::var(crate::persist::TEST_DRIVER_VAR).ok();
+    let every = soak_every(every.as_deref(), driver.as_deref())?;
+    log::warn!("{SOAK_EVERY_VAR}: a virtual strip is added, renamed and removed every {} s (a test switch)", every.as_secs());
+    Some(every)
 }

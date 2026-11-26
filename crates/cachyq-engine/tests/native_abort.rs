@@ -30,10 +30,11 @@ const SURVIVED: &str = "child: the engine is still alive";
 fn the_switch_needs_both_variables_and_a_whole_number() {
     assert_eq!(abort_after(Some("1500"), Some("1")), Some(Duration::from_millis(1500)));
     assert_eq!(abort_after(Some("0"), Some("1")), Some(Duration::ZERO));
+    assert_eq!(abort_after(Some("604800000"), Some("1")), Some(Duration::from_secs(7 * 24 * 3600)), "a week at most");
     assert_eq!(abort_after(Some("1500"), None), None, "not without the test-machine switch");
     assert_eq!(abort_after(Some("1500"), Some("0")), None);
     assert_eq!(abort_after(None, Some("1")), None);
-    for bad in ["", "-5", "1.5", "1500 ", " 1500", "+1", "soon", "99999999999999999999999"] {
+    for bad in ["", "-5", "1.5", "1500 ", " 1500", "+1", "soon", "99999999999999999999999", "604800001"] {
         assert_eq!(abort_after(Some(bad), Some("1")), None, "{bad:?}");
     }
 }
