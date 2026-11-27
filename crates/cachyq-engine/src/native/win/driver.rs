@@ -3,6 +3,7 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use cachyq_vad_contract as contract;
 use contract::{code, CreateIn, CreateOut, EndpointIn, EndpointLayout, HelloIn, HelloOut, MapOut, RemoveAllOut, StatusOut};
@@ -161,6 +162,19 @@ impl DriverPort for WinDriver {
             )));
         }
         let base = NonNull::new(out.address as usize as *mut u8).ok_or_else(|| DriverError::Refused("a null mapping".into()))?;
+        // Windows enters a page of a new view into this process when it is
+        // first used, for writing when it is first written. That costs a
+        // page fault each, and it is paid here, on the control thread, so
+        // the audio thread's first block with the endpoint pays none.
+        for at in (0..len).step_by(contract::PAGE) {
+            // SAFETY: the driver mapped `len` writable bytes at `base`, and
+            // `at` is below `len`. The driver may write the same byte at any
+            // time; an atomic "or" with zero changes nothing and loses none
+            // of its writes.
+            unsafe {
+                AtomicU8::from_ptr(base.as_ptr().add(at)).fetch_or(0, Ordering::Relaxed);
+            }
+        }
         Ok(Mapping { base, len })
     }
 
