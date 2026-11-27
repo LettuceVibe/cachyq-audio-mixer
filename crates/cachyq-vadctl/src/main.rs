@@ -48,6 +48,8 @@ mod windows_main {
   latency OUT IN N GAP [FRAMES]  play N impulses (FRAMES long, 48 = 1 ms by default, at 0.5),
                         GAP ms apart, into render endpoint OUT; time each one's arrival
                         on capture endpoint IN (WIN-09)
+  stall-probe MS LATE   for MS ms, print each time a thread kept on one processor (and one free thread),
+                        all under Pro Audio, is woken LATE ms or more after the time it asked for
   wait MS               sleep
   hang                  sleep for ever (to be killed)";
 
@@ -278,6 +280,12 @@ mod windows_main {
                         }
                     }
                     used += 4;
+                }
+                "stall-probe" if rest.len() >= 2 => {
+                    let run = Duration::from_millis(number(&rest[0]) as u64);
+                    let threshold = Duration::from_millis(number(&rest[1]).max(1) as u64);
+                    println!("stall-probe, lines from {} ms: {:?}", rest[1], cachyq_vadctl::stall::probe(run, Duration::from_millis(2), threshold));
+                    used = 2;
                 }
                 "wait" if !rest.is_empty() => {
                     std::thread::sleep(Duration::from_millis(number(&rest[0]) as u64));

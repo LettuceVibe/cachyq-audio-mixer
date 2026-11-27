@@ -11,6 +11,8 @@ pub mod control;
 pub mod engine;
 #[cfg(windows)]
 pub mod ks;
+#[cfg(windows)]
+pub mod stall;
 pub mod latency;
 
 /// The guard of chapter 70 §2.9: a run that would create real endpoints
