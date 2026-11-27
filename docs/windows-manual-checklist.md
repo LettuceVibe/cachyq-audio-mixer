@@ -477,7 +477,9 @@ doing something wrong.
 8. Copy the whole `%LOCALAPPDATA%\cachyq-audio-mixer\logs\` folder to
    `WIN-10\run\logs\` **before** you start any CachyQ again, because the next
    start renames the log. The run's folder already holds `soak.log`,
-   `soak.csv`, `recorder.txt`, `player1.txt` and `player2.txt`.
+   `soak.csv`, `recorder.txt`, `player1.txt`, `player2.txt`, and the three
+   event files `recorder-events.txt`, `player1-events.txt` and
+   `player2-events.txt`. Bring them all back, even if they're empty.
 9. In an administrator Command Prompt, run `verifier /query >
    C:\cachyq-evidence\WIN-10\verifier-after.txt`. Then turn Driver Verifier
    off with `verifier /reset` and restart. Turn sleep, updates and CachyQ's
@@ -490,6 +492,7 @@ you only need to bring them back.
 |---|---|
 | `recorder.txt` | `largest_step` ≤ **0.1** and `longest_silence` < **48** frames. A glitch the recorder or a player reports as its own fault at the same moment (an empty player buffer, a packet after lost frames, in their own output) doesn't count. Anything else does. |
 | `player1.txt`, `player2.txt` | They ran to the end. Any fault they report has its time, so it can be matched with the recording. |
+| `recorder-events.txt`, `player1-events.txt`, `player2-events.txt` | One line for **every** glitch (`glitch`) and every fault of the tool's own stream (`own fault`), with its time, as it happened. The reports above keep only the first 50 of each, so these files are what the glitch rule is judged from. Each `glitch` line in `recorder-events.txt` must have an `own fault` at the same moment in one of the three files; any other glitch counts. Empty files mean none of either. |
 | The app's log | No `the driver started free-running`, no `period(s) missed`, no `the audio thread woke more than a period late`. It also holds the engine's stop line, which the script copies into `soak.log`. |
 | `soak.csv` | At 24 h, the app's private memory and handle count are within **5 %** of their 1 h values, and the driver's non-paged pool figure is the same, ± one page (4 096 bytes). |
 | `soak.log` | A `window shown` / `window hidden` pair every hour, and no `the app ended during the soak` line. Near the end, `quit: the app left through its exit path`, then **`engine: … the audio thread ran …`**: the stop line, whose figures (the latest wake-up, the wake-ups later than half a period, the longest work) are reported. If it says instead `quit: … it was killed (Stop-Process), so its log has no stop line`, or `engine: no stop line`, the run ended by force. The audio figures still count, but **report it**: the stop line's numbers are missing, and the app didn't quit within 30 s. |
