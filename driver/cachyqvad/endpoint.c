@@ -18,6 +18,11 @@ VadEndpointRelease(_In_ PVAD_ENDPOINT Endpoint)
         return;
     }
     NT_ASSERT(KeGetCurrentIrql() == PASSIVE_LEVEL);
+    // The timer reads the table without a lock. The endpoint left the
+    // table's watch list before its last reference went, so a callback that
+    // still has its pointer is running now or queued; this returns when
+    // every such callback on every processor is over.
+    KeFlushQueuedDpcs();
     if (Endpoint->UserProcess != NULL) {
         // The endpoint ended without a Remove (the root device went away):
         // the owner still has its view and may be using it, so it is left to
@@ -174,14 +179,13 @@ VadEvtChildCleanup(_In_ WDFOBJECT Object)
     PCHILD_CONTEXT child = VadChildContext(Object);
     PVAD_ENDPOINT  endpoint = child->Endpoint;
     BOOLEAN        dropSlot = FALSE;
-    KIRQL          irql;
 
     if (endpoint == NULL) {
         return;
     }
     child->Endpoint = NULL;
 
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     endpoint->State = VadGone;
     endpoint->Child = NULL;
     if (!IsListEmpty(&endpoint->Link)) {
@@ -191,6 +195,7 @@ VadEvtChildCleanup(_In_ WDFOBJECT Object)
     if (endpoint->Slot != VAD_NO_SLOT && g_Vad.Slots[endpoint->Slot].Endpoint == endpoint) {
         // The number stays answerable: Status reports the completed removal.
         VAD_SLOT *slot = &g_Vad.Slots[endpoint->Slot];
+        (VOID)InterlockedExchangePointer(&g_Vad.Watch[endpoint->Slot], NULL);
         slot->Endpoint = NULL;
         slot->Removed = TRUE;
         slot->Counters.FreeRuns = (ULONGLONG)endpoint->Control->FreeRuns;
@@ -200,7 +205,7 @@ VadEvtChildCleanup(_In_ WDFOBJECT Object)
         endpoint->Slot = VAD_NO_SLOT;
         dropSlot = TRUE;
     }
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
 
     VadTrace("%ws: removal complete\n", endpoint->Key);
     if (dropSlot) {
@@ -224,7 +229,6 @@ VadEndpointCreateChild(_In_ PVAD_ENDPOINT Endpoint)
     WDF_DEVICE_PNP_CAPABILITIES  capabilities;
     UNICODE_STRING               instance;
     WDFDEVICE                    child;
-    KIRQL                        irql;
     NTSTATUS                     status;
 
     init = WdfPdoInitAllocate(g_Vad.Root);
@@ -266,9 +270,9 @@ VadEndpointCreateChild(_In_ PVAD_ENDPOINT Endpoint)
     // From here the child's clean-up finishes the endpoint, also on failure.
     VadEndpointReference(Endpoint);
     VadChildContext(child)->Endpoint = Endpoint;
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     InsertTailList(&g_Vad.Endpoints, &Endpoint->Link);
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
 
     WDF_DEVICE_PNP_CAPABILITIES_INIT(&capabilities);
     capabilities.Removable = WdfTrue;
@@ -288,11 +292,11 @@ VadEndpointCreateChild(_In_ PVAD_ENDPOINT Endpoint)
         WdfObjectDelete(child);
         return status;
     }
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     if (Endpoint->State == VadLive) {
         Endpoint->Child = child;
     }
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     return STATUS_SUCCESS;
 }
 
@@ -350,9 +354,8 @@ VadInstanceInUse(_In_z_ PCWSTR Instance)
 {
     NTSTATUS    status = STATUS_SUCCESS;
     PLIST_ENTRY entry;
-    KIRQL       irql;
 
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     for (entry = g_Vad.Endpoints.Flink; entry != &g_Vad.Endpoints; entry = entry->Flink) {
         PVAD_ENDPOINT endpoint = CONTAINING_RECORD(entry, VAD_ENDPOINT, Link);
         if (wcscmp(endpoint->Instance, Instance) == 0) {
@@ -360,7 +363,7 @@ VadInstanceInUse(_In_z_ PCWSTR Instance)
             break;
         }
     }
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     return status;
 }
 
@@ -371,7 +374,6 @@ VadEndpointCreate(_In_ const VAD_CREATE_IN *In, _Out_ ULONG *Number)
     PVAD_ENDPOINT endpoint;
     ULONG         slot = VAD_NO_SLOT;
     ULONG         i;
-    KIRQL         irql;
     NTSTATUS      status;
 
     *Number = 0;
@@ -407,7 +409,7 @@ VadEndpointCreate(_In_ const VAD_CREATE_IN *In, _Out_ ULONG *Number)
     }
 
     // A number: a slot never used, else the one free for longest.
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
         VAD_SLOT *candidate = &g_Vad.Slots[i];
         if (candidate->Endpoint != NULL) {
@@ -417,7 +419,7 @@ VadEndpointCreate(_In_ const VAD_CREATE_IN *In, _Out_ ULONG *Number)
             slot = i;
         }
     }
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     if (slot == VAD_NO_SLOT) {
         status = STATUS_QUOTA_EXCEEDED;
         goto fail;
@@ -435,7 +437,7 @@ VadEndpointCreate(_In_ const VAD_CREATE_IN *In, _Out_ ULONG *Number)
     // The slot takes over the caller's reference. Should Windows have removed
     // the child already, its clean-up has run without a slot to mark, so the
     // slot becomes a record of a removed endpoint here.
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     RtlZeroMemory(&g_Vad.Slots[slot], sizeof(VAD_SLOT));
     if (endpoint->State == VadGone) {
         g_Vad.Slots[slot].Removed = TRUE;
@@ -443,8 +445,10 @@ VadEndpointCreate(_In_ const VAD_CREATE_IN *In, _Out_ ULONG *Number)
     } else {
         g_Vad.Slots[slot].Endpoint = endpoint;
         endpoint->Slot = slot;
+        // Complete from here on: the timer may watch it.
+        (VOID)InterlockedExchangePointer(&g_Vad.Watch[slot], endpoint);
     }
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     if (endpoint->Slot == VAD_NO_SLOT) {
         VadEndpointRelease(endpoint);
     }
@@ -470,25 +474,24 @@ VadEndpointTryRemoval(_In_ PVAD_ENDPOINT Endpoint, _In_z_ PCSTR Why)
 {
     WDFDEVICE child = NULL;
     NTSTATUS  status;
-    KIRQL     irql;
 
     if (g_Vad.Root == NULL) {
         return;
     }
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     if (Endpoint->State == VadLive && Endpoint->Child != NULL) {
         Endpoint->State = VadDeparting;
         child = Endpoint->Child;
         WdfObjectReference(child);
     }
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     if (child == NULL) {
         return;
     }
 
     status = AcxDeviceRemoveCircuitDevice(g_Vad.Root, child);
     VadTrace("%ws: removal started (%s), %08lx\n", Endpoint->Key, Why, status);
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     if (NT_SUCCESS(status)) {
         if (Endpoint->Child == child) {
             Endpoint->Child = NULL;
@@ -497,7 +500,7 @@ VadEndpointTryRemoval(_In_ PVAD_ENDPOINT Endpoint, _In_z_ PCSTR Why)
         // Not started: the child is still there, and so is the endpoint.
         Endpoint->State = VadLive;
     }
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     WdfObjectDereference(child);
 }
 
@@ -520,9 +523,8 @@ VadEndpointsRetryRemovals(VOID)
     PVAD_ENDPOINT again[2 * VAD_MAX_ENDPOINTS];
     ULONG         count = 0;
     PLIST_ENTRY   entry;
-    KIRQL         irql;
 
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     for (entry = g_Vad.Endpoints.Flink; entry != &g_Vad.Endpoints && count < ARRAYSIZE(again); entry = entry->Flink) {
         PVAD_ENDPOINT endpoint = CONTAINING_RECORD(entry, VAD_ENDPOINT, Link);
         // An endpoint of a closed handle is wanted gone whatever its flag says.
@@ -531,7 +533,7 @@ VadEndpointsRetryRemovals(VOID)
             again[count++] = endpoint;
         }
     }
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     while (count != 0) {
         PVAD_ENDPOINT endpoint = again[--count];
         VadEndpointTryRemoval(endpoint, "retry");
@@ -546,11 +548,10 @@ VadEndpointsRetryRemovals(VOID)
 VOID
 VadEndpointsRootGone(VOID)
 {
-    KIRQL irql;
 
     WdfWaitLockAcquire(g_Vad.Lock, NULL);
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     g_Vad.Root = NULL;
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     WdfWaitLockRelease(g_Vad.Lock);
 }

@@ -21,7 +21,8 @@ VadZeroFrames(_In_ PVAD_ENDPOINT Endpoint, _In_ ULONGLONG First, _In_ ULONG Coun
     }
 }
 
-// Called with TableLock held, at dispatch level.
+// At dispatch level, from the timer alone: what it remembers about an
+// endpoint (the last four fields) is written nowhere else.
 static VOID
 VadWatchEndpoint(_In_ PVAD_ENDPOINT Endpoint, _In_ LONGLONG Now, _In_ ULONGLONG Boundary)
 {
@@ -91,20 +92,19 @@ VadEvtTimer(_In_ WDFTIMER Timer)
     LONGLONG  hns;
     ULONG     i;
 
-    KeAcquireSpinLockAtDpcLevel(&g_Vad.TableLock);
-    if (!g_Vad.TimerRun) {
-        KeReleaseSpinLockFromDpcLevel(&g_Vad.TableLock);
-        return;
-    }
-    if (g_Vad.QpcFrequency <= 0) {
-        KeReleaseSpinLockFromDpcLevel(&g_Vad.TableLock);
+    // No lock: the table's lock is a mutex of passive level. The timer
+    // reads its own list of the endpoints, one interlocked pointer each; an
+    // endpoint taken off the list stays in memory until this callback is
+    // over (VadEndpointFree). A tick that comes after the timer was told to
+    // stop does nothing and is not followed by another.
+    if (ReadNoFence(&g_Vad.TimerRun) == 0 || g_Vad.QpcFrequency <= 0) {
         return;
     }
     if (now >= g_Vad.EpochQpc) {
         boundary = VadStreamPosition(now - g_Vad.EpochQpc, g_Vad.QpcFrequency) / VAD_PERIOD_FRAMES;
         for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
-            PVAD_ENDPOINT endpoint = g_Vad.Slots[i].Endpoint;
-            if (endpoint != NULL && endpoint->State != VadGone) {
+            PVAD_ENDPOINT endpoint = (PVAD_ENDPOINT)ReadPointerAcquire(&g_Vad.Watch[i]);
+            if (endpoint != NULL && ReadNoFence(&endpoint->State) != VadGone) {
                 VadWatchEndpoint(endpoint, now, boundary);
             }
         }
@@ -127,7 +127,6 @@ VadEvtTimer(_In_ WDFTIMER Timer)
         }
     }
     WdfTimerStart(Timer, -hns);
-    KeReleaseSpinLockFromDpcLevel(&g_Vad.TableLock);
 }
 
 NTSTATUS
@@ -148,14 +147,7 @@ VadTimerCreate(_In_ WDFDEVICE Control)
 VOID
 VadTimerStart(VOID)
 {
-    KIRQL   irql;
-    BOOLEAN start;
-
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
-    start = !g_Vad.TimerRun && g_Vad.Timer != NULL;
-    g_Vad.TimerRun = start || g_Vad.TimerRun;
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
-    if (start) {
+    if (g_Vad.Timer != NULL && InterlockedExchange(&g_Vad.TimerRun, 1) == 0) {
         WdfTimerStart(g_Vad.Timer, WDF_REL_TIMEOUT_IN_MS(1));
     }
 }
@@ -164,12 +156,13 @@ VadTimerStart(VOID)
 VOID
 VadTimerStop(VOID)
 {
-    KIRQL irql;
-
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
-    g_Vad.TimerRun = FALSE;
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    InterlockedExchange(&g_Vad.TimerRun, 0);
     if (g_Vad.Timer != NULL) {
+        // A callback that read the flag before it changed starts the timer
+        // once more as it ends. The first stop waits that callback out; the
+        // second takes back the tick it started, or waits out that tick,
+        // which sees the flag and starts nothing.
+        WdfTimerStop(g_Vad.Timer, TRUE);
         WdfTimerStop(g_Vad.Timer, TRUE);
     }
 }

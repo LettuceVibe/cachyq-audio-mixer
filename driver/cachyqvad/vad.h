@@ -72,7 +72,7 @@ typedef struct _VAD_ENDPOINT {
     BOOLEAN   RemoveWanted;                // removal asked for; retried until it starts. Lock
     PVOID     RunStream;                   // the stream that set Control->Running, or NULL
 
-    // What the boundary timer remembers. TableLock.
+    // What the boundary timer remembers: the timer's alone.
     ULONGLONG LastEngineFrames;
     ULONGLONG LastBoundary;                // the boundary last judged
     ULONG     StalledPeriods;
@@ -80,6 +80,10 @@ typedef struct _VAD_ENDPOINT {
 } VAD_ENDPOINT, *PVAD_ENDPOINT;
 
 #define VAD_NO_SLOT 0xFFFFFFFFu
+
+// The table's lock. Passive level (or APC level) only.
+#define VadTableLock()   KeAcquireGuardedMutex(&g_Vad.TableLock)
+#define VadTableUnlock() KeReleaseGuardedMutex(&g_Vad.TableLock)
 
 // One endpoint number of the handle. After the endpoint is gone the slot
 // still answers Status with "removed" until it is needed again.
@@ -92,13 +96,23 @@ typedef struct _VAD_SLOT {
 
 typedef struct _VAD_GLOBALS {
     WDFWAITLOCK Lock;                      // one request, clean-up or device change at a time
-    KSPIN_LOCK  TableLock;                 // slots, the list, endpoint states; also taken by the timer
+    // Slots, the list, endpoint states. A mutex, taken at passive level only:
+    // the driver never raises the interrupt level from a thread, so nothing
+    // it does at a creation or removal holds a processor at dispatch level
+    // (and Driver Verifier's forced IRQL checking, which throws out the
+    // system's pageable memory at every such raise, has nothing to act on).
+    KGUARDED_MUTEX TableLock;
+    // What the boundary timer watches: Slots[i].Endpoint again, read by the
+    // timer at dispatch level without a lock. Written under TableLock with
+    // an interlocked exchange. An endpoint's memory outlives its entry here:
+    // VadEndpointFree waits for the timer's callback to be over first.
+    PVOID volatile Watch[VAD_MAX_ENDPOINTS];
     WDFDEVICE   Root;                      // NULL while the root device is not started
     WDFDEVICE   Control;
     WDFTIMER    Timer;
     LONG        ControlOpen;
     BOOLEAN     HelloDone;
-    BOOLEAN     TimerRun;
+    volatile LONG TimerRun;                // read by the timer without a lock
     LONGLONG    EpochQpc;
     LONGLONG    QpcFrequency;
     VAD_SLOT    Slots[VAD_MAX_ENDPOINTS];

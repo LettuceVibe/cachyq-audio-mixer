@@ -14,13 +14,12 @@ static VAD_NUMBER
 VadLookUp(_In_ ULONG Number, _Out_ PVAD_ENDPOINT *Endpoint)
 {
     VAD_NUMBER what = VadNumberUnknown;
-    KIRQL      irql;
 
     *Endpoint = NULL;
     if (Number == 0 || Number > VAD_MAX_ENDPOINTS) {
         return VadNumberUnknown;
     }
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     if (g_Vad.Slots[Number - 1].Endpoint != NULL) {
         *Endpoint = g_Vad.Slots[Number - 1].Endpoint;
         VadEndpointReference(*Endpoint);
@@ -28,7 +27,7 @@ VadLookUp(_In_ ULONG Number, _Out_ PVAD_ENDPOINT *Endpoint)
     } else if (g_Vad.Slots[Number - 1].Removed) {
         what = VadNumberRemoved;
     }
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     return what;
 }
 
@@ -38,9 +37,8 @@ VadCollect(_Out_writes_(VAD_MAX_ENDPOINTS) PVAD_ENDPOINT *Endpoints)
 {
     ULONG count = 0;
     ULONG i;
-    KIRQL irql;
 
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
         if (g_Vad.Slots[i].Endpoint != NULL) {
             Endpoints[count] = g_Vad.Slots[i].Endpoint;
@@ -48,7 +46,7 @@ VadCollect(_Out_writes_(VAD_MAX_ENDPOINTS) PVAD_ENDPOINT *Endpoints)
             count++;
         }
     }
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     return count;
 }
 
@@ -284,10 +282,9 @@ VadEvtIoDeviceControl(_In_ WDFQUEUE Queue, _In_ WDFREQUEST Request, _In_ size_t 
                     reply->Counters.MissedPeriods = (ULONGLONG)control->MissedPeriods;
                     reply->Counters.StreamsOpened = (ULONGLONG)control->StreamsOpened;
                 } else {
-                    KIRQL irql;
-                    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+                    VadTableLock();
                     reply->Counters = g_Vad.Slots[number - 1].Counters;
-                    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+                    VadTableUnlock();
                     reply->Running = 0;
                     reply->Removed = 1;
                 }
@@ -342,7 +339,6 @@ VadEvtFileCleanup(_In_ WDFFILEOBJECT FileObject)
     ULONG         heldCount;
     ULONG         count = 0;
     ULONG         i;
-    KIRQL         irql;
 
     WdfWaitLockAcquire(g_Vad.Lock, NULL);
     if (!VadFileContext(FileObject)->IsControl) {
@@ -358,16 +354,17 @@ VadEvtFileCleanup(_In_ WDFFILEOBJECT FileObject)
     }
     // The numbers end with the handle; the endpoints end when Windows has
     // finished removing them.
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     for (i = 0; i < VAD_MAX_ENDPOINTS; i++) {
         if (g_Vad.Slots[i].Endpoint != NULL) {
             g_Vad.Slots[i].Endpoint->Slot = VAD_NO_SLOT;
             gone[count++] = g_Vad.Slots[i].Endpoint;
         }
+        (VOID)InterlockedExchangePointer(&g_Vad.Watch[i], NULL);
         RtlZeroMemory(&g_Vad.Slots[i], sizeof(VAD_SLOT));
     }
     g_Vad.FreeOrder = 0;
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     g_Vad.HelloDone = FALSE;
     VadEndpointsRetryRemovals();
     WdfWaitLockRelease(g_Vad.Lock);

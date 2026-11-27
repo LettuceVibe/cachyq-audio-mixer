@@ -8,14 +8,13 @@ static EVT_WDF_DEVICE_PREPARE_HARDWARE VadEvtRootPrepareHardware;
 static NTSTATUS
 VadEvtRootPrepareHardware(_In_ WDFDEVICE Device, _In_ WDFCMRESLIST Raw, _In_ WDFCMRESLIST Translated)
 {
-    KIRQL irql;
 
     UNREFERENCED_PARAMETER(Raw);
     UNREFERENCED_PARAMETER(Translated);
     WdfWaitLockAcquire(g_Vad.Lock, NULL);
-    KeAcquireSpinLock(&g_Vad.TableLock, &irql);
+    VadTableLock();
     g_Vad.Root = Device;
-    KeReleaseSpinLock(&g_Vad.TableLock, irql);
+    VadTableUnlock();
     // Whatever was to be removed while the root was stopped goes now.
     VadEndpointsRetryRemovals();
     WdfWaitLockRelease(g_Vad.Lock);
@@ -103,7 +102,7 @@ DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING RegistryPath)
     NTSTATUS              status;
 
     RtlZeroMemory(&g_Vad, sizeof(g_Vad));
-    KeInitializeSpinLock(&g_Vad.TableLock);
+    KeInitializeGuardedMutex(&g_Vad.TableLock);
     InitializeListHead(&g_Vad.Endpoints);
 
     WDF_DRIVER_CONFIG_INIT(&config, VadEvtDeviceAdd);
