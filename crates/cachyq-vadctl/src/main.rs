@@ -51,7 +51,9 @@ mod windows_main {
   stall-probe MS LATE   for MS ms, print each time a thread kept on one processor (and one free thread),
                         all under Pro Audio, is woken LATE ms or more after the time it asked for
   wait MS               sleep
-  hang                  sleep for ever (to be killed)";
+  hang                  sleep for ever (to be killed)
+With CACHYQ_VADCTL_EVENTS=<path> the players and recorders add every glitch and every fault of
+their own to that file as it happens (a report lists only the first 50); one file per process.";
 
     fn print_latency(r: &cachyq_vadctl::audio::LatencyReport, frames: usize, mode: &str) {
         println!("latency{mode}: {} ({} Hz, buffer {} frames) to {} ({} Hz)", r.out_name, r.out_rate, r.out_buffer_frames, r.in_name, r.in_rate);

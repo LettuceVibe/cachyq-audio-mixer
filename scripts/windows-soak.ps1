@@ -25,6 +25,7 @@
 # - plays a 1 kHz sine at 0.5 into strip 1 and a 440 Hz sine into the second
 #   strip, and records B1 (default mode, after its first 300 ms), for the
 #   whole run, with cachyq-vadctl, each endpoint found once by its exact name;
+#   each of the three writes every glitch and own fault to <name>-events.txt;
 # - shows the window every hour (a second launch brings it forward) and hides
 #   it again a minute later (closing the window hides it in the tray);
 # - writes the engine's private memory and handle count, and Driver
@@ -187,8 +188,12 @@ $recId = EndpointId $Recorder $false
 Say "endpoints: $Strip1 $strip1Id; $Strip2 $strip2Id; $Recorder $recId"
 
 $ms = [int64]($Hours * 3600 * 1000) + 60000
+# Each stream writes every glitch and every fault of its own to a file of its
+# own as it happens: the report at the end lists only the first 50.
+$env:CACHYQ_VADCTL_EVENTS = Join-Path $Out 'player1-events.txt'
 $play1 = Start-Process -FilePath $Vadctl -ArgumentList @('play', $strip1Id, "$ms") `
     -RedirectStandardOutput (Join-Path $Out 'player1.txt') -NoNewWindow -PassThru
+$env:CACHYQ_VADCTL_EVENTS = Join-Path $Out 'player2-events.txt'
 $play2 = Start-Process -FilePath $Vadctl -ArgumentList @('play-hz', $strip2Id, "$ms", '440') `
     -RedirectStandardOutput (Join-Path $Out 'player2.txt') -NoNewWindow -PassThru
 # The recorder starts once the tone is flowing (9.2: 500 ms after the streams start).
@@ -197,8 +202,10 @@ $recMs = [int64]($Hours * 3600 * 1000)
 # A default-mode recorder, as 9.2 says (the driver's capture endpoints carry
 # no Windows processing, WIN-32). The first 300 ms are not measured: a
 # capture stream starts on a buffer of silence.
+$env:CACHYQ_VADCTL_EVENTS = Join-Path $Out 'recorder-events.txt'
 $rec = Start-Process -FilePath $Vadctl -ArgumentList @('rec-after', $recId, "$recMs", '300') `
     -RedirectStandardOutput (Join-Path $Out 'recorder.txt') -NoNewWindow -PassThru
+Remove-Item Env:CACHYQ_VADCTL_EVENTS
 
 $started = Get-Date
 Sample $started $proc

@@ -320,8 +320,37 @@ fn timed(what: &str) -> String {
 /// Notes a glitch with the local time; the first 50 are kept.
 fn glitch(report: &mut StreamReport, what: String) {
     report.glitch_count += 1;
+    let line = timed(&what);
+    to_events_file("glitch", &line);
     if report.glitches.len() < 50 {
-        report.glitches.push(timed(&what));
+        report.glitches.push(line);
+    }
+}
+
+/// With `CACHYQ_VADCTL_EVENTS=<path>` every glitch and every own fault is
+/// also added to that file as it happens, one line each: the kind
+/// ("glitch" or "own fault"), a tab, and the entry as the report lists it.
+/// The report keeps only the first 50 of each; the file has them all, and
+/// keeps them when the run is killed. One file per process: two processes
+/// writing one file would mix their lines.
+fn to_events_file(kind: &str, line: &str) {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+    static FILE: OnceLock<Option<Mutex<std::fs::File>>> = OnceLock::new();
+    let file = FILE.get_or_init(|| {
+        let path = std::env::var_os("CACHYQ_VADCTL_EVENTS")?;
+        match std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            Ok(f) => Some(Mutex::new(f)),
+            Err(e) => {
+                eprintln!("CACHYQ_VADCTL_EVENTS: {} cannot be written ({e}); events go to the report only", path.to_string_lossy());
+                None
+            }
+        }
+    });
+    if let Some(file) = file {
+        if let Ok(mut f) = file.lock() {
+            let _ = writeln!(f, "{kind}\t{line}");
+        }
     }
 }
 
@@ -329,8 +358,10 @@ fn glitch(report: &mut StreamReport, what: String) {
 /// 50 are kept.
 fn own_fault(report: &mut StreamReport, what: String) {
     report.own_fault_count += 1;
+    let line = timed(&what);
+    to_events_file("own fault", &line);
     if report.own_faults.len() < 50 {
-        report.own_faults.push(timed(&what));
+        report.own_faults.push(line);
     }
 }
 
