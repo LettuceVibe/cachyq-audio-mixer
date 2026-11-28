@@ -99,6 +99,7 @@ handover-windows: installer
 	cargo build --release -p cachyq-vadctl
 	cargo build -p cachyq-audio-mixer --features tauri/custom-protocol
 	CARGO_TARGET_DIR=target/soak CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release -p cachyq-audio-mixer --features tauri/custom-protocol
+	CARGO_TARGET_DIR=target/soak CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release -p cachyq-policy-helper
 	packaging/windows/handover.sh build/windows/handover
 
 test-ui: node_modules
