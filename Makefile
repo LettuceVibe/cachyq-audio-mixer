@@ -1,7 +1,7 @@
 # Developer entry points. Everything runs in order, never in parallel: the
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
-.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap test-driver-step lsp-clap-windows driver installer handover-windows test-ui test-audio test-guard test-windows \
+.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap test-driver-step test-driver-version lsp-clap-windows driver installer handover-windows test-ui test-audio test-guard test-windows \
         release notices check-licences notices-windows check-licences-windows check-imports-windows flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
@@ -64,6 +64,9 @@ test-lsp-clap:
 
 # The installer's driver step against stand-in helpers, run silently (Windows,
 # MSYS2 shell, after one cargo tauri build for makensis). Installs no driver.
+test-driver-version:
+	driver/vm/test-driver-version.sh
+
 test-driver-step:
 	packaging/windows/test-driver-step.sh
 
@@ -78,7 +81,7 @@ lsp-clap-windows:
 driver:
 	@test "$$OS" = Windows_NT || { echo "make driver runs on Windows (the test VM) only"; exit 2; }
 	cmd //c driver\\vm\\build.cmd
-	cmd //c driver\\vm\\package.cmd
+	CACHYQ_DRIVER_VERSION="$${CACHYQ_DRIVER_VERSION:-$$(driver/vm/driver-version.sh)}" cmd //c driver\\vm\\package.cmd
 
 installer: driver lsp-clap-windows
 	@test "$$OS" = Windows_NT || { echo "make installer runs on Windows (the test VM) only"; exit 2; }
@@ -124,6 +127,7 @@ test-guard:
 	@status=0; \
 	scripts/check-guard.sh || status=1; \
 	scripts/test_windows_run.sh || status=1; \
+	driver/vm/test-driver-version.sh >/dev/null || status=1; \
 	exit $$status
 
 # Tier V on the test machine with the driver installed (chapter 90 §9,

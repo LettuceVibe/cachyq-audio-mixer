@@ -10,6 +10,13 @@ if exist "%PKG%" rmdir /s /q "%PKG%"
 mkdir "%PKG%"
 copy /y driver\cachyqvad\out\cachyqvad.sys "%PKG%" >nul
 copy /y driver\cachyqvad\out\cachyqvad.inf "%PKG%" >nul
+rem Stamp the INF with a version that rises with the build time (make driver
+rem passes driver\vm\driver-version.sh's output in CACHYQ_DRIVER_VERSION), not the
+rem WDK's own "*", which is not monotonic: a plain install over an older package
+rem then does not rebind the device.
+if "%CACHYQ_DRIVER_VERSION%"=="" (echo set CACHYQ_DRIVER_VERSION to A.B.C.D, e.g. from driver\vm\driver-version.sh, or run make driver& exit /b 2)
+"%KIT%\bin\10.0.26100.0\x64\stampinf.exe" -f "%PKG%\cachyqvad.inf" -d * -v %CACHYQ_DRIVER_VERSION%
+echo driver version %CACHYQ_DRIVER_VERSION%
 powershell -NoProfile -Command "$c = Get-ChildItem Cert:\LocalMachine\My | Where-Object { $_.Subject -eq 'CN=CachyQ Test Driver Signing' } | Select-Object -First 1; if (-not $c) { $c = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=CachyQ Test Driver Signing' -CertStoreLocation Cert:\LocalMachine\My -NotAfter (Get-Date).AddYears(5); 'made a test certificate' }; Export-Certificate -Cert $c -FilePath 'driver\cachyq-test.cer' | Out-Null"
 rem Trust it as a root and as a publisher. The publisher store often refuses
 rem (or silently ignores) the certificate for some seconds after it is made,
