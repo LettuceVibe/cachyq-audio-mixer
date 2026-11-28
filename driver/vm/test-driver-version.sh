@@ -23,4 +23,5 @@ done
 CACHYQ_DRIVER_VERSION=1.2.3 ./driver-version.sh >/dev/null 2>&1 && bad "bad override accepted" || ok "bad override refused"
 CACHYQ_DRIVER_VERSION=1.2.3.70000 ./driver-version.sh >/dev/null 2>&1 && bad "field over 65535 accepted" || ok "field over 65535 refused"
 grep -q 'stampinf' package.cmd && grep -q 'CACHYQ_DRIVER_VERSION' package.cmd && ok "package.cmd stamps the INF" || bad "package.cmd does not stamp"
+grep -A1 'stampinf.exe' package.cmd | grep -q 'errorlevel 1' && ok "package.cmd checks stampinf's exit code" || bad "stampinf exit code unchecked"
 exit $fail
