@@ -5,7 +5,7 @@ This is the list of checks only a real Windows 11 PC can run. Gate GATE-W4 of
 ones marked **waiting**. You can work through it alone, in the order given.
 Each row says what to do, what you should see, and what to save as evidence.
 
-Bring the evidence folder back (section 0.4). A session then reads it and
+Bring the evidence folder back (section 1.4). A session then reads it and
 reports each row as passed, failed or waiting.
 
 Sources: spec chapter 70 §3, §5.3 and decision 4, chapter 90 §8 and §9, and
