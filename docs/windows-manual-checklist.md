@@ -396,7 +396,9 @@ that counts, and here it holds **as written**: no late block, no missed
 period and no glitch is allowed. The VM's excuses (a host vCPU wait, a
 stall-probe line showing every thread late, the 15-minute wait after the VM
 starts) don't apply here. The script still waits until the PC has been up
-15 minutes, which does no harm. The stall probe runs alongside the soak, but only
+15 minutes (`-BootMinutes`, 15 by default). On this PC the wait isn't
+required, so `-BootMinutes 0` is allowed, but keep the default: a late block
+in the first minutes after the restart would still fail the row. The stall probe runs alongside the soak, but only
 to **explain** a failure, never to excuse one. It takes a little over a day, so
 start it when the PC can be left alone. A blue screen during the run is a
 real finding: Driver Verifier stops the machine when it catches the driver
