@@ -196,7 +196,7 @@ Start-Sleep -Seconds 5
 if ($probe.HasExited) { Say "the stall probe ended at start-up (exit $($probe.ExitCode)): $((Get-Content $probeFile -ErrorAction SilentlyContinue) -join ' / ')"; exit 1 }
 Say "stall probe: $probeMs ms, lines from $ProbeLateMs ms, in $probeFile"
 # Should the script stop on an error from here on, the probe goes with it.
-trap { if (-not $probe.HasExited) { $probe.Kill() }; break }
+trap { if ($probe -and -not $probe.HasExited) { $probe.Kill() }; break }
 # A build with debug assertions is a console program: its console starts
 # hidden, as closing it would end the app (console event 2: a quit).
 $proc = Start-Process -FilePath $App -WindowStyle Hidden -PassThru
