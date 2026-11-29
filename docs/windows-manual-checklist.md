@@ -390,8 +390,14 @@ step sets it.
 
 ### WIN-10 · The 24-hour soak, with Driver Verifier on (GATE-W4, the binding run)
 
-Spec 90 WIN-10 (spec 2b6c146) runs the soak on the VM **and once on this
-PC**. This PC's run is the one that counts. It takes a little over a day, so
+Spec 90 WIN-10 (spec b6ef732) runs the soak on the VM **and once on this
+PC**, each time in one run with Driver Verifier on. This PC's run is the one
+that counts, and here it holds **as written**: no late block, no missed
+period and no glitch is allowed. The VM's excuses (a host vCPU wait, a
+stall-probe line showing every thread late, the 15-minute wait after the VM
+starts) don't apply here. The script still waits until the PC has been up
+15 minutes, which does no harm. The stall probe runs alongside the soak, but only
+to **explain** a failure, never to excuse one. It takes a little over a day, so
 start it when the PC can be left alone. A blue screen during the run is a
 real finding: Driver Verifier stops the machine when it catches the driver
 doing something wrong.
@@ -410,9 +416,9 @@ doing something wrong.
 1. **Turn Driver Verifier on for the driver.** In an administrator Command
    Prompt, run `verifier /standard /driver cachyqvad.sys`, then restart. After
    the restart, run `verifier /querysettings > C:\cachyq-evidence\WIN-10\verifier.txt`.
-   It must list `cachyqvad.sys` with the standard checks. (Spec 70 §1.9's
-   pool tracking, IRQL checking, deadlock detection and I/O verification are
-   among them.)
+   It must list `cachyqvad.sys` with the standard checks, **Force IRQL
+   checking** among them (spec 90 WIN-10 asks for it by name). Spec 70 §1.9's
+   pool tracking, deadlock detection and I/O verification are among them too.
 2. **Keep the PC awake for 25 hours.** Settings → System → Power → *Screen
    and sleep*: set sleep to **Never** (the screen may turn off). Settings →
    Windows Update → **Pause updates** for a week, so no restart comes in the
@@ -445,11 +451,16 @@ doing something wrong.
    cd C:\cachyq-tools
    powershell -ExecutionPolicy Bypass -File .\windows-soak.ps1 -App "<APP>" -Vadctl C:\cachyq-tools\cachyq-vadctl.exe -ConfigDir C:\cachyq-audio-mixer-test.soak -Strip1 "CachyQ (System)" -Strip2 "<STRIP2>" -Recorder "CachyQ (Stream Mic)" -Out C:\cachyq-evidence\WIN-10\trial -Hours 0.25 -WindowMinutes 5 -CycleSeconds 60
    ```
-   It must print `endpoints: …` with three ids, and then a `sample at …`
+   It first prints how long the PC has been up. Within 15 minutes of a
+   restart it says `waiting … min` and waits; that's expected. Then it prints
+   `stall probe: … in …\stall-probe.txt` and
+   `endpoints: …` with three ids, and then a `sample at …`
    line, a `window shown` line and a `window hidden` line every 5 minutes.
    At the end it prints `quit: the app left through its exit path …`, then
    `engine: …` with the engine's stop line (*the audio thread ran …*),
-   `recorder: …`, `players: …` and `done`. If it stops
+   `recorder: …`, `players: …`, a closing `stall probe: N line(s) …` (it
+   can take a few minutes to come, since the probe runs on a little past the
+   quit) and `done`. If it stops
    with `no active … endpoint named …`, a name is wrong: check it with
    `cachyq-vadctl list`. Copy the app's logs folder to `WIN-10\trial\`.
 
@@ -477,9 +488,10 @@ doing something wrong.
 8. Copy the whole `%LOCALAPPDATA%\cachyq-audio-mixer\logs\` folder to
    `WIN-10\run\logs\` **before** you start any CachyQ again, because the next
    start renames the log. The run's folder already holds `soak.log`,
-   `soak.csv`, `recorder.txt`, `player1.txt`, `player2.txt`, and the three
+   `soak.csv`, `recorder.txt`, `player1.txt`, `player2.txt`, the three
    event files `recorder-events.txt`, `player1-events.txt` and
-   `player2-events.txt`. Bring them all back, even if they're empty.
+   `player2-events.txt`, and `stall-probe.txt`. Bring them all back, even if
+   they're empty.
 9. In an administrator Command Prompt, run `verifier /query >
    C:\cachyq-evidence\WIN-10\verifier-after.txt`. Then turn Driver Verifier
    off with `verifier /reset` and restart. Turn sleep, updates and CachyQ's
@@ -496,6 +508,7 @@ you only need to bring them back.
 | The app's log | No `the driver started free-running`, no `period(s) missed`, no `the audio thread woke more than a period late`. It also holds the engine's stop line, which the script copies into `soak.log`. |
 | `soak.csv` | At 24 h, the app's private memory and handle count are within **5 %** of their 1 h values, and the driver's non-paged pool figure is the same, ± one page (4 096 bytes). |
 | `soak.log` | A `window shown` / `window hidden` pair every hour, and no `the app ended during the soak` line. Near the end, `quit: the app left through its exit path`, then **`engine: … the audio thread ran …`**: the stop line, whose figures (the latest wake-up, the wake-ups later than half a period, the longest work) are reported. If it says instead `quit: … it was killed (Stop-Process), so its log has no stop line`, or `engine: no stop line`, the run ended by force. The audio figures still count, but **report it**: the stop line's numbers are missing, and the app didn't quit within 30 s. |
+| `stall-probe.txt` | **It explains, never excuses.** The probe's lines show how late each of its Pro Audio threads (one kept on each processor, one free) was woken. If anything above fails, these lines help find out why, for example when every thread was late in the same second. But on this PC a late block, missed period or glitch fails the row **whatever the probe shows**. Bring the file back even if the run passed. |
 | The machine | No blue screen, and no Driver Verifier stop. |
 
 ### WIN-19 · The shell on the real PC
