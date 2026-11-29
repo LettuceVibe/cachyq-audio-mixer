@@ -19,6 +19,13 @@
 #     -Recorder "CachyQ (Stream Mic)" -Out C:\cachyq-w4\soak
 #
 # What it does:
+# - waits until the machine has been up for -BootMinutes (15, as the row
+#   says for the VM: the first minutes after a start have stalls of their own);
+# - starts `cachyq-vadctl stall-probe` just before the app, for the whole run
+#   and a few minutes more, writing to stall-probe.txt: a line whenever one of
+#   its threads (one kept on each processor and one free) is woken 5 ms or more
+#   late. On the VM the row takes a line showing every thread late as the
+#   witness of a whole-machine stall; on the real PC it only explains one;
 # - starts the app with CACHYQ_TEST_DRIVER=1, the folder, and the soak switch
 #   CACHYQ_TEST_SOAK_EVERY_S=600 (a virtual strip added, renamed and removed
 #   every 10 minutes);
@@ -33,8 +40,8 @@
 #   hour after, to soak.csv;
 # - at the end, quits the app through its normal exit path (the end-of-session
 #   messages, so the engine writes its stop line, which the log copies here),
-#   killing it only if it has not left after -QuitSeconds, and writes the
-#   recorder's and players' reports.
+#   killing it only if it has not left after -QuitSeconds, waits for the stall
+#   probe's closing line, and writes the recorder's and players' reports.
 # The judgement against the row's limits is made from those files and the
 # app's log (%LOCALAPPDATA%\cachyq-audio-mixer\logs).
 
@@ -53,7 +60,11 @@ param(
     [double] $WindowMinutes = 60,
     # How long the app has to leave after the end-of-session messages before
     # it is killed.
-    [int] $QuitSeconds = 30
+    [int] $QuitSeconds = 30,
+    # How long the machine must have been up before the soak starts (0: no wait).
+    [int] $BootMinutes = 15,
+    # The stall probe's threshold in ms (the row's 5 ms).
+    [int] $ProbeLateMs = 5
 )
 
 $ErrorActionPreference = 'Stop'
@@ -161,11 +172,36 @@ $env:CACHYQ_CONFIG_DIR = $ConfigDir
 $env:CACHYQ_TEST_SOAK_EVERY_S = "$CycleSeconds"
 
 Say "WIN-10 soak: $Hours h; app $App; folder $ConfigDir"
+
+# The row: on the VM the soak starts no sooner than 15 minutes after the
+# machine starts.
+$boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+$upFor = (Get-Date) - $boot
+if ($upFor.TotalMinutes -lt $BootMinutes) {
+    $wait = [TimeSpan]::FromMinutes($BootMinutes) - $upFor
+    Say ("the machine started {0:N1} min ago ({1:s}); waiting {2:N1} min, until it has been up {3} min" -f $upFor.TotalMinutes, $boot, $wait.TotalMinutes, $BootMinutes)
+    Start-Sleep -Seconds ([Math]::Ceiling($wait.TotalSeconds))
+} else {
+    Say ("the machine has been up {0:N0} min (since {1:s})" -f $upFor.TotalMinutes, $boot)
+}
+
+# The stall probe, from before the app starts until after it has quit: the
+# soak's length, the players' extra minute and the start and quit, with
+# minutes to spare. Its lines carry UTC times.
+$probeMs = [int64]($Hours * 3600 * 1000) + 300000
+$probeFile = Join-Path $Out 'stall-probe.txt'
+$probe = Start-Process -FilePath $Vadctl -ArgumentList @('stall-probe', "$probeMs", "$ProbeLateMs") `
+    -RedirectStandardOutput $probeFile -NoNewWindow -PassThru
+Start-Sleep -Seconds 5
+if ($probe.HasExited) { Say "the stall probe ended at start-up (exit $($probe.ExitCode)): $((Get-Content $probeFile -ErrorAction SilentlyContinue) -join ' / ')"; exit 1 }
+Say "stall probe: $probeMs ms, lines from $ProbeLateMs ms, in $probeFile"
+# Should the script stop on an error from here on, the probe goes with it.
+trap { if (-not $probe.HasExited) { $probe.Kill() }; break }
 # A build with debug assertions is a console program: its console starts
 # hidden, as closing it would end the app (console event 2: a quit).
 $proc = Start-Process -FilePath $App -WindowStyle Hidden -PassThru
 Start-Sleep -Seconds 15
-if ($proc.HasExited) { Say "the app ended at start-up (exit $($proc.ExitCode))"; exit 1 }
+if ($proc.HasExited) { Say "the app ended at start-up (exit $($proc.ExitCode))"; $probe.Kill(); exit 1 }
 
 # The three endpoints by their exact names, then by id: a name could
 # otherwise match more than one endpoint (the soak cycle adds strips).
@@ -235,5 +271,9 @@ if (-not $proc.HasExited) { Quit-App }
 $appLog = Join-Path $env:LOCALAPPDATA 'cachyq-audio-mixer\logs\cachyq-audio-mixer.log'
 $stopLine = Select-String -Path $appLog -Pattern 'the audio thread ran' -ErrorAction SilentlyContinue | Select-Object -Last 1
 if ($stopLine) { Say "engine: $($stopLine.Line)" } else { Say "engine: no stop line in $appLog" }
+# The probe ends on its own a few minutes after the quit, with its totals.
+if (-not $probe.WaitForExit(600000)) { $probe.Kill(); Say "stall probe: still running 10 min after the quit; killed, so it has no closing line" }
+$probeLines = @(Get-Content $probeFile -ErrorAction SilentlyContinue)
+Say ("stall probe: {0} line(s) of a thread {1} ms or more late; {2}" -f @($probeLines | Where-Object { $_ -match 'woken .* late' }).Count, $ProbeLateMs, ($probeLines | Select-Object -Last 1))
 Say "players: $((Get-Content (Join-Path $Out 'player1.txt') -ErrorAction SilentlyContinue) -join ' / ') ; $((Get-Content (Join-Path $Out 'player2.txt') -ErrorAction SilentlyContinue) -join ' / ')"
 Say "done; the app's log is in $env:LOCALAPPDATA\cachyq-audio-mixer\logs"
