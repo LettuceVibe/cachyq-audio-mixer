@@ -6,6 +6,7 @@ pub mod clock;
 mod com;
 pub mod devices;
 pub mod driver;
+pub mod memory;
 pub mod policy;
 pub mod sessions;
 pub mod wasapi;

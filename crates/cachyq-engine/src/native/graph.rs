@@ -254,6 +254,35 @@ fn block_times_from_env() -> bool {
     on
 }
 
+/// A test switch: `CACHYQ_TEST_LOCK_MEMORY=<seconds>` locks all the memory
+/// the process has that many seconds after the engine starts (debug builds
+/// with `CACHYQ_TEST_DRIVER=1` only). A trial: does Windows leave locked
+/// pages alone when it combines pages of identical content?
+pub const LOCK_MEMORY_VAR: &str = "CACHYQ_TEST_LOCK_MEMORY";
+
+/// The seconds [`LOCK_MEMORY_VAR`] asks for, if it is on.
+pub fn lock_memory_after(debug_build: bool, value: Option<&str>, test_driver: Option<&str>) -> Option<u64> {
+    if !debug_build || test_driver != Some("1") {
+        return None;
+    }
+    value?.trim().parse().ok()
+}
+
+/// Starts the thread that locks the memory, if this process was asked to.
+fn lock_memory_from_env() {
+    let value = std::env::var(LOCK_MEMORY_VAR).ok();
+    let driver = std::env::var(crate::persist::TEST_DRIVER_VAR).ok();
+    let Some(seconds) = lock_memory_after(cfg!(debug_assertions), value.as_deref(), driver.as_deref()) else { return };
+    log::warn!("{LOCK_MEMORY_VAR}={seconds}: the process's memory is locked {seconds} s from now (a test switch)");
+    let spawned = std::thread::Builder::new().name("cachyq-lock-memory".into()).spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(seconds));
+        log::warn!("{LOCK_MEMORY_VAR}: {}", priority::lock_memory());
+    });
+    if let Err(e) = spawned {
+        log::warn!("{LOCK_MEMORY_VAR}: no thread to lock the memory: {e}");
+    }
+}
+
 /// Where one block's time went, in counter ticks, as the audio thread
 /// measured it ([`BLOCK_TIMES_VAR`]).
 #[derive(Debug, Clone, Copy, Default)]
@@ -1391,6 +1420,7 @@ impl Engine {
         let (retired_tx, retired) = rt::ring(RETIRED_QUEUE);
         let (meter_tx, meter_records) = rt::ring(METER_QUEUE);
         let block_times = block_times_from_env();
+        lock_memory_from_env();
         let (times_tx, timed) = times_ring(block_times);
         let stats = Arc::new(Stats::default());
         stats.ended.store(true, Ordering::SeqCst);

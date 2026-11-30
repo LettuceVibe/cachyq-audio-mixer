@@ -50,6 +50,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
     # The cycles a thread has used (the block times test switch).
     "Win32_System_WindowsProgramming",
+    # Locking memory (the lock-memory test switch).
+    "Win32_System_Memory",
     # Hardware streams.
     "Win32_Media_Audio",
     "Win32_System_Com_StructuredStorage",

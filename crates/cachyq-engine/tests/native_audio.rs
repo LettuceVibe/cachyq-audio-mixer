@@ -1904,3 +1904,14 @@ fn the_engine_moves_audio_from_a_program_to_a_bus_under_its_control_thread() {
     assert!(!sys.handle_open());
     assert_eq!(REALTIME_ALLOCATIONS.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn the_lock_memory_switch_needs_a_debug_build_the_test_driver_and_a_number() {
+    use cachyq_engine::native::graph::lock_memory_after;
+    assert_eq!(lock_memory_after(true, Some("20"), Some("1")), Some(20));
+    assert_eq!(lock_memory_after(true, Some(" 0 "), Some("1")), Some(0));
+    assert_eq!(lock_memory_after(false, Some("20"), Some("1")), None);
+    assert_eq!(lock_memory_after(true, Some("20"), None), None);
+    assert_eq!(lock_memory_after(true, Some("yes"), Some("1")), None);
+    assert_eq!(lock_memory_after(true, None, Some("1")), None);
+}

@@ -35,3 +35,25 @@ pub fn thread_cycles() -> u64 {
         0
     }
 }
+
+/// Locks the memory the process has now into its working set and says, in
+/// one line, what came of it (Windows; nothing elsewhere). For the
+/// lock-memory test switch only: it walks the whole address space.
+pub fn lock_memory() -> String {
+    #[cfg(windows)]
+    {
+        let l = super::win::memory::lock_all();
+        format!(
+            "locked {} region(s), {} KiB; refused {} region(s), {} KiB; working-set minimum raised: {}",
+            l.regions,
+            l.bytes >> 10,
+            l.refused,
+            l.refused_bytes >> 10,
+            l.quota_raised
+        )
+    }
+    #[cfg(not(windows))]
+    {
+        "nothing to lock on this system".to_string()
+    }
+}
