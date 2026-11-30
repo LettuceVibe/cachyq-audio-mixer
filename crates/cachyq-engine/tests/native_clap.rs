@@ -13,9 +13,11 @@ mod native_rig;
 
 use std::sync::atomic::Ordering;
 
-use cachyq_engine::native::clap::{param_id, written_symbols, Encoding, Processing};
+use cachyq_engine::native::clap::{param_id, written_symbols, Encoding, Processing, PRIME_BLOCKS};
 use cachyq_engine::native::clap_fake::{FakeClap, InstanceStats};
+use cachyq_engine::native::fake::FAKE_PERIOD;
 use cachyq_engine::native::graph::StageSlot;
+use cachyq_engine::native::rt;
 use cachyq_engine::native::seams::{AudioChange, AudioLink};
 use cachyq_protocol::{BandKind, BusId, Target};
 use fixtures::band;
@@ -54,12 +56,16 @@ fn every_strip_gets_three_stages_and_every_bus_a_limiter_with_all_keys_written()
     }
     assert!(rig.link.handle(b1, StageSlot::Limiter).is_some());
 
-    // Before the first block the plug-ins still hold their defaults: the
-    // values arrive as events at the start of the next block.
-    assert!((value(&rig, strip, StageSlot::Gate, "gt") - 0.0631).abs() < 1e-6);
-    about(value(&rig, b1, StageSlot::Limiter, "boost"), 1.0);
-    rig.sys.run_periods(1);
+    // The values go as events at the start of a stage's next block, and a
+    // new stage's first blocks are run on the control thread before the
+    // audio thread has it: the plug-ins hold their values already.
     let gate = &fake.instances(StageSlot::Gate)[0];
+    assert_eq!(gate.blocks.load(Ordering::Relaxed), PRIME_BLOCKS as u64);
+    assert_eq!(gate.blocks_with_events.load(Ordering::Relaxed), 1);
+    assert!((value(&rig, strip, StageSlot::Gate, "gt") - 0.01).abs() < 1e-6, "-40 dB, not the default 0.0631");
+    about(value(&rig, b1, StageSlot::Limiter, "boost"), 0.0);
+    rig.sys.run_periods(1);
+    assert_eq!(gate.blocks.load(Ordering::Relaxed), PRIME_BLOCKS as u64 + 1, "in the strip's first block");
     assert_eq!(gate.blocks_with_events.load(Ordering::Relaxed), 1);
     assert_eq!(gate.events.load(Ordering::Relaxed), 5, "the gate's five keys in one block");
     let eq = &fake.instances(StageSlot::Equaliser)[0];
@@ -158,7 +164,12 @@ fn every_call_is_made_on_its_thread() {
         assert_eq!(st.started_on_audio_thread.load(Ordering::Relaxed), 1, "{slot:?}");
         assert_eq!(st.started_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
         assert_eq!(st.processed_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
-        assert!(st.blocks.load(Ordering::Relaxed) >= 5);
+        // Its audio thread was the control thread first, for the start and
+        // the first blocks, and the engine's audio thread from then on.
+        assert_eq!(st.started_in_a_block.load(Ordering::Relaxed), 0, "{slot:?}");
+        assert_eq!(st.first_blocks_in_a_block.load(Ordering::Relaxed), 0, "{slot:?}");
+        assert_eq!(st.blocks_ahead.load(Ordering::Relaxed), PRIME_BLOCKS as u64, "{slot:?}");
+        assert_eq!(st.blocks.load(Ordering::Relaxed), PRIME_BLOCKS as u64 + 5, "{slot:?}");
     }
     // Removing the strip retires its stages: the audio thread stops them
     // once, and they are freed on the control thread.
@@ -212,7 +223,7 @@ fn the_audio_thread_stops_every_stage_when_it_ends() {
 }
 
 #[test]
-fn a_stage_that_never_ran_is_never_stopped() {
+fn a_stage_the_audio_thread_never_ran_is_stopped_by_the_thread_that_started_it() {
     let fake = FakeClap::new();
     let mut rig = fake_rig(&fake);
     // The strip comes and goes before the audio thread runs a block.
@@ -223,9 +234,77 @@ fn a_stage_that_never_ran_is_never_stopped() {
     for slot in [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser] {
         let st = &fake.instances(slot)[0];
         assert!(st.destroyed.load(Ordering::Acquire), "{slot:?} destroyed");
-        assert_eq!(st.started_on_audio_thread.load(Ordering::Relaxed), 0, "{slot:?} never started");
-        assert_eq!(st.stopped_on_audio_thread.load(Ordering::Relaxed), 0, "{slot:?}");
-        assert_eq!(st.stopped_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
+        // Started when it was primed, so stopped before it is deactivated:
+        // by the control thread, as the instance's audio thread both times.
+        assert_eq!(st.started_on_audio_thread.load(Ordering::Relaxed), 1, "{slot:?}");
+        assert_eq!(st.blocks.load(Ordering::Relaxed), PRIME_BLOCKS as u64, "{slot:?}: no block of the engine's");
+        assert_stopped_on_the_audio_thread(st, &format!("{slot:?}"));
+        assert_eq!(st.started_in_a_block.load(Ordering::Relaxed), 0, "{slot:?}");
+        assert_eq!(st.lifecycle_out_of_order.load(Ordering::Relaxed), 0, "{slot:?}");
+        assert_eq!(st.lifecycle_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
+    }
+}
+
+#[test]
+fn a_strip_added_costs_the_audio_thread_no_plugins_first_work() {
+    // WIN-10 allows no late block at a strip's add. A plug-in's start and
+    // its first block (every parameter taken in, every buffer used for the
+    // first time) are its expensive moments: here each takes two and a half
+    // periods of whichever thread does it. The engine's audio thread must
+    // never be that thread, for a new strip's stages or a restarted one.
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    let (strips, buses) = rig.reference_chain();
+    assert!(rig.sys.play_sine(STRIP1, 1000.0, 0.5));
+    rig.sys.run_periods(20);
+    let probe = rig.link.graph().probe();
+    let sys = rig.sys.clone();
+    fake.first_work(move || {
+        if rt::on_realtime_thread() {
+            sys.advance_clock(5 * FAKE_PERIOD / 2);
+        }
+    });
+
+    let mut with = strips.clone();
+    with.push(native_rig::routed(fixtures::virtual_strip(7, "Virtual 6"), &[BusId::b(1)]));
+    with[1].gate.enabled = true;
+    for cycle in 0..10u64 {
+        rig.mixer(&with, &buses);
+        // The new strip's stages run from its first block on.
+        rig.sys.run_periods(1);
+        for slot in [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser] {
+            let newest = fake.instances(slot).pop().unwrap();
+            assert_eq!(newest.blocks.load(Ordering::Relaxed), PRIME_BLOCKS as u64 + 1, "cycle {cycle}: {slot:?}");
+        }
+        rig.sys.run_periods(1 + cycle % 3);
+        if cycle == 4 {
+            // A restart is an activation, and a first block, once more.
+            fake.ask_restart(StageSlot::Equaliser);
+            for _ in 0..3 {
+                rig.link.housekeeping();
+                rig.sys.run_periods(2);
+            }
+            let eq = fake.instances(StageSlot::Equaliser).pop().unwrap();
+            assert_eq!(eq.activations.load(Ordering::Relaxed), 2, "restarted");
+        }
+        rig.mixer(&strips, &buses);
+        rig.sys.run_periods(1 + cycle % 4);
+        rig.link.housekeeping();
+    }
+
+    assert_eq!(probe.long_work().0, 0, "no block's work took longer than a period");
+    assert_eq!((probe.late_blocks(), probe.skipped_blocks()), (0, 0));
+    for slot in [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser] {
+        let all = fake.instances(slot);
+        assert_eq!(all.len(), 11, "{slot:?}: strip 1's and ten of strip 7's");
+        for st in &all {
+            assert_eq!(st.started_in_a_block.load(Ordering::Relaxed), 0, "{slot:?}: started by the engine's audio thread");
+            assert_eq!(st.first_blocks_in_a_block.load(Ordering::Relaxed), 0, "{slot:?}: first block on the engine's audio thread");
+            assert_eq!(st.started_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
+            assert_eq!(st.processed_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
+            assert_eq!(st.stopped_elsewhere.load(Ordering::Relaxed), 0, "{slot:?}");
+            assert_eq!(st.lifecycle_out_of_order.load(Ordering::Relaxed), 0, "{slot:?}");
+        }
     }
 }
 
@@ -321,13 +400,18 @@ fn stage_swaps_lost_with_a_dead_audio_thread_are_made_again() {
         assert!(began.elapsed() < std::time::Duration::from_secs(10), "the thread did not die");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    // While the thread is dead a second strip gets its stages: their swaps
-    // go into the dead thread's queue.
+    // While the thread is dead a second strip gets its stages, and strip
+    // 1's gate is still the swap that went into the dead thread's queue.
     strips.push(native_rig::routed(fixtures::virtual_strip(2, "Music"), &[BusId::b(1)]));
     rig.mixer(&strips, &buses);
     rig.link.housekeeping();
     assert!(!probe.ended(), "started again");
     rig.sys.await_waiters(1);
+    // Strip 2's first stages went into its channel with the mixer change;
+    // the audio thread swaps them for the ones put in afresh, and they are
+    // freed once they are back.
+    rig.sys.run_periods(2);
+    rig.link.housekeeping();
     let running = |fake: &FakeClap| -> Vec<u64> {
         fake.instances(StageSlot::Gate)
             .iter()

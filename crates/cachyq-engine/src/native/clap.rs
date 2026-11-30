@@ -11,13 +11,25 @@
 //!
 //! Every lifecycle call (create, init, activate, deactivate, destroy) is
 //! made on the control thread; `start_processing`, `process` and
-//! `stop_processing` on the audio thread. The graph tells a stage when the
-//! audio thread is done with it (`Stage::retire`), and the instance is
-//! stopped there, before it travels back to the control thread to be
-//! deactivated and destroyed. Only an instance the audio thread never got
-//! to retire, because that thread died in a panic, is stopped where it is
-//! dropped.
+//! `stop_processing` on the instance's audio thread. CLAP's audio thread
+//! is a role, not one thread of the system: the host may move it, as long
+//! as no two threads hold it for an instance at once. Here the control
+//! thread holds it first ([`ClapStage::prime`]): it starts the instance
+//! and runs its first blocks, on silence, before the stage is handed to
+//! the graph. What a plug-in does once (its start, taking in every
+//! parameter for the first time, the first use of its buffers) took most
+//! of a period for a new strip's three plug-ins when the engine's audio
+//! thread did it, and now and then more (chapter 90 WIN-10). From the
+//! hand-over on the role is the engine's audio thread's.
+//!
+//! The graph tells a stage when the audio thread is done with it
+//! (`Stage::retire`), and the instance is stopped there, before it travels
+//! back to the control thread to be deactivated and destroyed. An instance
+//! that is still processing where it is dropped never reached the audio
+//! thread, or that thread died in a panic; the control thread takes the
+//! role once more and stops it.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fmt;
@@ -68,6 +80,12 @@ pub const MAX_KEYS: usize = 1 + 4 * cachyq_protocol::EQ_SLOTS;
 const WRITE_QUEUE: usize = 16;
 /// Writes one block hands to a plug-in at most.
 const WRITES_PER_BLOCK: usize = 4;
+/// The blocks of silence a stage is run for on the control thread before
+/// the audio thread gets it ([`ClapStage::prime`]): one second. The first
+/// takes in the parameters; the rest let the plug-in come round every
+/// buffer it keeps (a look-ahead line, a level detector's window) and
+/// finish any change it spreads over time.
+pub const PRIME_BLOCKS: usize = 100;
 
 /// The bundle's file name in the install folder's `clap` directory
 /// (chapter 70 §5.2).
@@ -680,11 +698,39 @@ unsafe extern "C" fn host_log(host: *const clap_host, severity: clap_log_severit
 }
 
 unsafe extern "C" fn host_is_main_thread(host: *const clap_host) -> bool {
-    HostData::from(host).is_some_and(|h| h.main == thread::current().id())
+    !AudioRole::held() && HostData::from(host).is_some_and(|h| h.main == thread::current().id())
 }
 
 unsafe extern "C" fn host_is_audio_thread(_host: *const clap_host) -> bool {
-    rt::on_realtime_thread()
+    rt::on_realtime_thread() || AudioRole::held()
+}
+
+thread_local! {
+    static AUDIO_ROLE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// While one of these lives, the calling thread is the audio thread of the
+/// instances it calls into: the control thread, for a stage the engine's
+/// audio thread does not have (not yet, or no longer). Nothing else may be
+/// called on a plug-in meanwhile but what CLAP allows its audio thread.
+struct AudioRole {
+    before: bool,
+}
+
+impl AudioRole {
+    fn take() -> AudioRole {
+        AudioRole { before: AUDIO_ROLE.with(|r| r.replace(true)) }
+    }
+
+    fn held() -> bool {
+        AUDIO_ROLE.try_with(|r| r.get()).unwrap_or(false)
+    }
+}
+
+impl Drop for AudioRole {
+    fn drop(&mut self) {
+        let _ = AUDIO_ROLE.try_with(|r| r.set(self.before));
+    }
 }
 
 /// Nothing to rescan: the table is fixed once built, and the host shows no
@@ -707,14 +753,16 @@ struct Plugin {
     params: *const clap_plugin_params,
     host: Arc<HostData>,
     active: bool,
-    /// Set on the audio thread once `start_processing` succeeded.
+    /// Set once `start_processing` succeeded, by the thread that was the
+    /// instance's audio thread then.
     processing: bool,
     _bundle: Arc<Bundle>,
 }
 
 // SAFETY: the instance is used by one thread at a time: the control thread
-// until the stage reaches the graph, then the audio thread until it has
-// retired the stage, then the control thread again when it is dropped.
+// until the stage reaches the graph (as its main thread and, while it is
+// primed, its audio thread), then the audio thread until it has retired
+// the stage, then the control thread again when it is dropped.
 unsafe impl Send for Plugin {}
 
 impl Plugin {
@@ -810,8 +858,9 @@ impl Plugin {
         self.activate()
     }
 
-    /// Ends processing, if it began. On the audio thread, except for an
-    /// instance that thread can no longer reach.
+    /// Ends processing, if it began. On the instance's audio thread: the
+    /// engine's, or the control thread in that role for an instance the
+    /// engine's cannot reach.
     fn stop_processing(&mut self) {
         if !self.processing {
             return;
@@ -830,9 +879,13 @@ impl Plugin {
 impl Drop for Plugin {
     fn drop(&mut self) {
         // The audio thread stops an instance when it retires the stage. One
-        // still processing here was never retired: that thread is gone, so
-        // stopping it on this one races with nothing.
-        self.stop_processing();
+        // still processing here was primed and never reached that thread,
+        // or was never retired because that thread is gone. Either way no
+        // other thread has it, and this one stops it as its audio thread.
+        if self.processing {
+            let _audio = AudioRole::take();
+            self.stop_processing();
+        }
         // SAFETY: nothing else uses the instance any more.
         unsafe {
             let p = &*self.raw;
@@ -901,6 +954,14 @@ unsafe extern "C" fn events_push(_list: *const clap_output_events, _event: *cons
     true
 }
 
+/// Room for `capacity` events, in the process already: the audio thread
+/// fills the list and must not be the first to use its memory.
+fn events_room(capacity: usize) -> Vec<clap_event_param_value> {
+    let mut list = Vec::with_capacity(capacity);
+    rt::prefault(list.spare_capacity_mut());
+    list
+}
+
 /// Buffers of one side's audio ports, made once.
 struct Ports {
     /// Each port's samples, channel after channel.
@@ -912,7 +973,7 @@ struct Ports {
 
 impl Ports {
     fn new(channels: &[u32]) -> Ports {
-        let mut storage: Vec<Vec<f32>> = channels.iter().map(|c| vec![0.0; *c as usize * BLOCK]).collect();
+        let mut storage: Vec<Vec<f32>> = channels.iter().map(|c| rt::silence(*c as usize * BLOCK)).collect();
         let mut pointers: Vec<Vec<*mut f32>> = storage
             .iter_mut()
             .map(|s| s.chunks_exact_mut(BLOCK).map(|c| c.as_mut_ptr()).collect())
@@ -932,8 +993,9 @@ impl Ports {
     }
 }
 
-/// A plug-in in a stage slot. Made on the control thread; `process` and
-/// `retire` run on the audio thread. A stage its plug-in asked to restart
+/// A plug-in in a stage slot. Made and primed on the control thread; from
+/// then on `process` and `retire` run on the audio thread. A stage its
+/// plug-in asked to restart
 /// is taken out of its slot and, when the graph frees it on the control
 /// thread, its instance goes back to its handle's [`Home`] to be
 /// reactivated, instead of being destroyed.
@@ -990,7 +1052,7 @@ impl Core {
             plugin,
             table,
             writes,
-            events: Box::new(Events { list: Vec::with_capacity(capacity) }),
+            events: Box::new(Events { list: events_room(capacity) }),
             inputs: Ports::new(&inputs),
             outputs: Ports::new(&outputs),
             steady: 0,
@@ -1032,6 +1094,29 @@ impl Core {
     }
 }
 
+impl ClapStage {
+    /// Starts the instance and runs its first blocks, on silence, on the
+    /// calling thread: the control thread as the instance's audio thread,
+    /// before the stage goes to the graph. The writes that wait (a new
+    /// stage's every key) are taken in by the first of them. What is
+    /// expensive once is paid here; the engine's audio thread gets a stage
+    /// whose next block costs what every later one does.
+    pub fn prime(&mut self) {
+        let Some(core) = self.core.as_mut() else { return };
+        let _audio = AudioRole::take();
+        let (mut left, mut right) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+        for _ in 0..PRIME_BLOCKS {
+            if core.broken {
+                break;
+            }
+            // Whatever the plug-in made of silence is thrown away.
+            left.fill(0.0);
+            right.fill(0.0);
+            core.process(&mut left, &mut right);
+        }
+    }
+}
+
 impl super::graph::Stage for ClapStage {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         if let Some(core) = self.core.as_mut() {
@@ -1053,8 +1138,8 @@ impl Core {
             return;
         }
         let raw = self.plugin.raw;
-        // SAFETY: on the audio thread, the instance active; every pointer
-        // handed over lives until `process` returns.
+        // SAFETY: on the instance's audio thread, the instance active;
+        // every pointer handed over lives until `process` returns.
         unsafe {
             if !self.plugin.processing {
                 let started = (*raw).start_processing.is_none_or(|start| start(raw));
@@ -1195,13 +1280,18 @@ impl StageHandle {
         self.restarting = true;
     }
 
-    /// The stage's instance, back from the graph, reactivated and in a new
-    /// stage ready for its slot. None while it has not come back.
+    /// The stage's instance, back from the graph, reactivated, primed and
+    /// in a new stage ready for its slot. None while it has not come back.
     fn finish_restart(&mut self) -> Option<Result<ClapStage, ClapError>> {
         let mut core = self.home.back.lock().ok()?.take()?;
         self.restarting = false;
         core.broken = false;
-        Some(core.plugin.reactivate().map(|()| ClapStage { core: Some(core), home: Arc::downgrade(&self.home) }))
+        Some(core.plugin.reactivate().map(|()| {
+            let mut stage = ClapStage { core: Some(core), home: Arc::downgrade(&self.home) };
+            // An activation is a start from nothing for the plug-in.
+            stage.prime();
+            stage
+        }))
     }
 
     /// Answers what the plug-in asked for since the last call. A callback
@@ -1350,7 +1440,10 @@ impl Processing {
         }
     }
 
-    /// Brings the stages in line with the mixer the graph was just given.
+    /// Brings the stages in line with the mixer the graph is about to be
+    /// given. A new strip's or bus's stages are made here, whole, before
+    /// the graph hears of it, and the graph puts them into the plan that
+    /// brings it.
     fn sync(&mut self, strips: &[StripState], buses: &[BusState]) {
         let mut wanted: Vec<(TargetKey, StageSlot, Written)> = Vec::new();
         for s in strips {
@@ -1362,7 +1455,7 @@ impl Processing {
         for b in buses {
             wanted.push((TargetKey::Bus(b.id), StageSlot::Limiter, Written::Limiter(b.limiter)));
         }
-        // Stages of strips and buses that are gone left with their channel;
+        // Stages of strips and buses that are gone leave with their channel;
         // the audio thread stops them when it takes the plan without it.
         self.stages.retain(|(t, n), _| wanted.iter().any(|(wt, ws, _)| wt == t && slot_number(*ws) == *n));
         let Some(bundle) = self.bundle() else { return };
@@ -1383,12 +1476,19 @@ impl Processing {
         }
     }
 
-    /// A fresh instance with every key written, put into its slot.
+    /// A fresh instance with every key written and taken in, primed, and
+    /// put into its slot: at once where the graph has the strip or bus, or
+    /// else with the mixer change that brings it.
     fn start_stage(&mut self, bundle: &Arc<Bundle>, t: TargetKey, slot: StageSlot, params: Written) -> Held {
         match bundle.stage(slot) {
-            Ok((stage, mut handle)) => {
+            Ok((mut stage, mut handle)) => {
                 handle.write(&params.controls());
-                if self.graph.set_stage(t.target(), slot, Some(Box::new(stage))) {
+                stage.prime();
+                let placed = match self.graph.stage_ahead(t.target(), slot, Box::new(stage)) {
+                    Ok(()) => true,
+                    Err(stage) => self.graph.set_stage(t.target(), slot, Some(stage)),
+                };
+                if placed {
                     Held::Live { handle, written: params }
                 } else {
                     log::warn!("{t:?} has no {slot:?} slot");
@@ -1470,9 +1570,8 @@ impl AudioLink for Processing {
     fn send(&mut self, change: AudioChange) {
         match change {
             AudioChange::Mixer { strips, buses } => {
-                let (s, b) = (strips.clone(), buses.clone());
+                self.sync(&strips, &buses);
                 self.graph.send(AudioChange::Mixer { strips, buses });
-                self.sync(&s, &b);
             }
             AudioChange::Stop => {
                 self.graph.send(AudioChange::Stop);

@@ -958,6 +958,58 @@ fn a_stage_that_never_ran_is_retired_at_most_quietly_and_freed_on_the_control_th
 }
 
 #[test]
+fn a_stage_kept_ahead_runs_from_its_strips_first_block() {
+    // A new strip and its stages reach the audio thread in one change of
+    // plan: the stages are in the strip's channel before that thread sees it.
+    let mut rig = Rig::new();
+    let (mut strips, buses) = rig.reference_chain();
+    rig.sys.run_periods(2);
+    let ahead = |rig: &mut Rig, target, slot| {
+        let (stage, left) = leaver();
+        (rig.engine.stage_ahead(target, slot, stage.unwrap()).is_ok(), left)
+    };
+    assert!(!ahead(&mut rig, Target::Strip(1), StageSlot::Gate).0, "strip 1 is there already");
+    assert!(!ahead(&mut rig, Target::Strip(2), StageSlot::Limiter).0, "a strip has no limiter slot");
+
+    let (kept, replaced_left) = ahead(&mut rig, Target::Strip(2), StageSlot::Gate);
+    assert!(kept);
+    let (kept, gate_left) = ahead(&mut rig, Target::Strip(2), StageSlot::Gate);
+    assert!(kept);
+    assert_eq!(replaced_left.freed.load(Ordering::Relaxed), 1, "a second stage for a slot takes the first one's place");
+    let (kept, eq_left) = ahead(&mut rig, Target::Strip(2), StageSlot::Equaliser);
+    assert!(kept);
+    let (kept, stray_left) = ahead(&mut rig, Target::Strip(3), StageSlot::Compressor);
+    assert!(kept);
+    rig.sys.run_periods(2);
+    assert_eq!(gate_left.blocks.load(Ordering::Relaxed), 0, "not run before its strip is there");
+
+    strips.push(routed(virtual_strip(2, "Music"), &[BusId::b(1)]));
+    rig.mixer(&strips, &buses);
+    assert_eq!(stray_left.freed.load(Ordering::Relaxed), 1, "strip 3 did not come: its stage is freed");
+    rig.sys.run_periods(1);
+    assert_eq!(gate_left.blocks.load(Ordering::Relaxed), 1, "in the strip's first block");
+    assert_eq!(eq_left.blocks.load(Ordering::Relaxed), 1);
+    rig.sys.run_periods(2);
+    assert_eq!(gate_left.blocks.load(Ordering::Relaxed), 3);
+    // Once its strip is there a stage is swapped as any other.
+    assert!(!ahead(&mut rig, Target::Strip(2), StageSlot::Gate).0);
+
+    // And it leaves as any other.
+    strips.pop();
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(2);
+    rig.engine.housekeeping();
+    for left in [&replaced_left, &gate_left, &eq_left, &stray_left] {
+        assert_eq!(left.freed.load(Ordering::Relaxed), 1);
+        assert_eq!(left.freed_off_the_control_thread.load(Ordering::Relaxed), 0);
+        assert_eq!(left.retired_elsewhere.load(Ordering::Relaxed), 0);
+    }
+    assert_eq!(gate_left.retired(), (1, 0), "retired by the audio thread with its strip");
+    assert_eq!(eq_left.retired(), (1, 0));
+    assert_eq!((replaced_left.retired(), stray_left.retired()), ((0, 0), (0, 0)), "never run, never retired");
+}
+
+#[test]
 fn the_audio_thread_retires_every_stage_when_it_ends_and_frees_none() {
     let mut rig = Rig::new();
     let (_, buses) = rig.reference_chain();

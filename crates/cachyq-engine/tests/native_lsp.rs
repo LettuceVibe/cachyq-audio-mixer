@@ -17,7 +17,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
 use cachyq_engine::native::clap::{param_id, plugin_id, Bundle, Encoding, Processing};
-use cachyq_engine::native::graph::StageSlot;
+use cachyq_engine::native::graph::{Stage, StageSlot};
+use cachyq_engine::native::rt;
 use cachyq_engine::native::seams::AudioLink;
 use cachyq_engine::params;
 use cachyq_protocol::{BandKind, BusId, BusState, Levels, StripState, Target};
@@ -450,4 +451,73 @@ fn restarts_settle_and_cost_no_gaps() {
     println!("restarts in 5 s: {restarts}; {} frames judged, longest zero run {longest}", frames.len());
     assert!(restarts <= 4, "{restarts} restart requests in 5 s: the stages never settle");
     assert!(longest < 48, "a run of {longest} zero frames at B1");
+}
+
+/// One fresh instance of `slot` with every key written: how long the block
+/// the engine's audio thread runs first takes, and the longest of the 200
+/// after it. Primed, the control thread has started the instance and run
+/// its first blocks before; unprimed is what the audio thread used to get.
+fn first_block_and_later(slot: StageSlot, controls: &[params::Control], primed: bool) -> (std::time::Duration, std::time::Duration) {
+    let (mut stage, mut handle) = bundle().stage(slot).unwrap_or_else(|e| panic!("{slot:?}: {e}"));
+    handle.write(controls);
+    if primed {
+        stage.prime();
+    }
+    let (mut left, mut right) = ([0f32; 480], [0f32; 480]);
+    // To the plug-in, this thread is the engine's audio thread from here.
+    rt::mark_realtime(true);
+    let began = std::time::Instant::now();
+    stage.process(&mut left, &mut right);
+    let first = began.elapsed();
+    let mut later = std::time::Duration::ZERO;
+    for _ in 0..200 {
+        let began = std::time::Instant::now();
+        stage.process(&mut left, &mut right);
+        later = later.max(began.elapsed());
+    }
+    stage.retire();
+    rt::mark_realtime(false);
+    (first, later)
+}
+
+/// WIN-10's long work at a strip's add: a new strip's three plug-ins ran
+/// their start and their first block inside one block of the audio thread.
+/// This prints what that first block costs with LSP's own plug-ins, and
+/// checks that a primed stage's first block on the audio thread is an
+/// ordinary one. (The times are this machine's; the comparison is the point.)
+#[test]
+#[ignore = "needs LSP's CLAP bundle: make test-clap"]
+fn a_primed_stages_first_block_on_the_audio_thread_is_an_ordinary_one() {
+    let strip = fixtures::virtual_strip(7, "Virtual 6");
+    let bus = fixtures::bus(BusId::b(1), "Stream", None);
+    let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+    let (mut cold_strip, mut warm_strip) = (0.0, 0.0);
+    for slot in [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser, StageSlot::Limiter] {
+        let controls = match slot {
+            StageSlot::Gate => params::gate_controls(&strip.gate),
+            StageSlot::Compressor => params::comp_controls(&strip.comp),
+            StageSlot::Equaliser => params::eq_controls(&strip.eq),
+            StageSlot::Limiter => params::limiter_controls(&bus.limiter),
+        };
+        // The best of three: a busy machine must not decide this.
+        let best = |primed: bool| {
+            (0..3).map(|_| first_block_and_later(slot, &controls, primed)).min_by_key(|(first, _)| *first).unwrap()
+        };
+        let (cold, cold_later) = best(false);
+        let (warm, warm_later) = best(true);
+        println!(
+            "{slot:?}: first block unprimed {:.3} ms (later blocks at most {:.3} ms); primed {:.3} ms (later at most {:.3} ms)",
+            ms(cold),
+            ms(cold_later),
+            ms(warm),
+            ms(warm_later)
+        );
+        if slot != StageSlot::Limiter {
+            cold_strip += ms(cold);
+            warm_strip += ms(warm);
+        }
+    }
+    println!("a new strip's three stages, first block: unprimed {cold_strip:.3} ms, primed {warm_strip:.3} ms (a period is 10 ms)");
+    assert!(warm_strip < 1.0, "a primed strip's first block took {warm_strip:.3} ms");
+    assert!(warm_strip < cold_strip, "priming saved nothing: {warm_strip:.3} ms against {cold_strip:.3} ms");
 }

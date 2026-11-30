@@ -15,6 +15,13 @@
 //! stages, a stream's resampler) sits behind reference counts that the
 //! control thread always lets go of last.
 //!
+//! A change must cost the audio thread no more than an ordinary block
+//! does (chapter 90 WIN-10 allows no late block at a strip's add). So the
+//! memory of everything handed over is in the process before it goes
+//! ([`rt::prefault`]), a stage arrives having done its first work already
+//! (see [`Stage`]), and a new strip's or bus's stages travel inside the
+//! plan that brings it ([`Engine::stage_ahead`]).
+//!
 //! A processing stage is told on the audio thread when that thread is done
 //! with it ([`Stage::retire`]): when it is swapped out of its slot, when
 //! its strip or bus is missing from a new plan, and when the thread ends.
@@ -72,6 +79,11 @@ const QUIET: Duration = Duration::from_secs(1);
 /// One processing stage of a strip or bus: it changes a block in place.
 /// Built and made ready on the control thread, run on the audio thread,
 /// which must find it free of locks, allocation and system calls.
+///
+/// Made ready means that its first block on the audio thread costs what
+/// any later one does: whatever a stage does once (starting, taking in its
+/// first parameters, using its buffers for the first time) it has done on
+/// the control thread before it is handed over.
 pub trait Stage: Send {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]);
 
@@ -843,7 +855,7 @@ impl AudioThread {
             }
         }
         // No stage runs again. Changes still waiting in the ring carry
-        // only stages that never ran.
+        // only stages this thread never ran.
         self.plan.retire_all();
         rt::mark_realtime(false);
         self.plan
@@ -1129,6 +1141,9 @@ pub struct Engine {
     measured: BTreeMap<u32, MeterRecord>,
     late: Watched,
     long_work: Watched,
+    /// Stages for strips and buses the next mixer change brings
+    /// ([`Engine::stage_ahead`]), with their place in the run order.
+    ahead: Vec<(Target, usize, Box<dyn Stage>)>,
     /// How far ahead of the position capture endpoints are written, in
     /// frames: the contract's period, unless a test build was told otherwise.
     capture_lead: u64,
@@ -1169,6 +1184,7 @@ impl Engine {
             measured: BTreeMap::new(),
             late: Watched::default(),
             long_work: Watched::default(),
+            ahead: Vec::new(),
             capture_lead,
         }
     }
@@ -1190,6 +1206,31 @@ impl Engine {
         let (Some(channel), Some(slot)) = (channel.cloned(), slot.index(target)) else { return false };
         self.push(Change::Stage { channel, slot, stage });
         true
+    }
+
+    /// Keeps a processing stage for a strip or bus the graph does not have
+    /// yet. The next mixer change that brings the strip or bus puts the
+    /// stage into its slot before the audio thread first sees it, so the
+    /// stage runs from that strip's or bus's first block, and the audio
+    /// thread gets both in one change of plan. A stage whose strip or bus
+    /// that mixer change does not bring is freed then.
+    ///
+    /// The stage comes back when the graph has the strip or bus already
+    /// (`set_stage` is the way then) or `target` has no such slot.
+    pub fn stage_ahead(&mut self, target: Target, slot: StageSlot, stage: Box<dyn Stage>) -> Result<(), Box<dyn Stage>> {
+        let known = match target {
+            Target::Strip(id) => self.strip_channels.contains_key(&id),
+            Target::Bus(id) => self.bus_channels.contains_key(&id),
+        };
+        match slot.index(target) {
+            Some(index) if !known => {
+                // A second stage for the same slot takes the first one's place.
+                self.ahead.retain(|(t, i, _)| (*t, *i) != (target, index));
+                self.ahead.push((target, index, stage));
+                Ok(())
+            }
+            _ => Err(stage),
+        }
     }
 
     /// The counters of a hardware strip's or A bus's stream, while open.
@@ -1252,7 +1293,7 @@ impl Engine {
             stats: self.stats.clone(),
             plan: Box::default(),
             next: 0,
-            scratch: vec![0.0; BLOCK * 2],
+            scratch: rt::silence(BLOCK * 2),
         };
         self.stats.in_block.store(0, Ordering::SeqCst);
         self.stats.ended.store(false, Ordering::SeqCst);
@@ -1334,6 +1375,7 @@ impl Engine {
         self.endpoints.clear();
         self.captures.clear();
         self.renders.clear();
+        self.ahead.clear();
         self.free_retired();
     }
 
@@ -1423,14 +1465,27 @@ impl Engine {
 
     // ---- the plan ---------------------------------------------------------------------
 
-    fn channel(next_cell: &mut u32, gain: f32) -> Arc<Channel> {
+    /// A new strip's or bus's channel, with the stages kept ahead for it.
+    /// Nothing but this thread knows the channel yet, so its stages are put
+    /// in here and not sent as changes.
+    fn channel(next_cell: &mut u32, gain: f32, ahead: &mut Vec<(Target, usize, Box<dyn Stage>)>, target: Target) -> Arc<Channel> {
         let cell = *next_cell;
         *next_cell = next_cell.wrapping_add(1);
+        let mut stages: [Option<Box<dyn Stage>>; STAGES] = [None, None, None];
+        let mut at = 0;
+        while at < ahead.len() {
+            if ahead[at].0 == target {
+                let (_, index, stage) = ahead.swap_remove(at);
+                stages[index] = Some(stage);
+            } else {
+                at += 1;
+            }
+        }
         Arc::new(Channel {
             cell,
             rt: RtCell::new(ChannelRt {
                 gain,
-                stages: [None, None, None],
+                stages,
                 meter: MeterRecord { cell, ..MeterRecord::default() },
                 stays: false,
             }),
@@ -1446,8 +1501,11 @@ impl Engine {
         self.strip_channels.retain(|id, _| self.strips.iter().any(|s| s.id == *id));
         for s in &self.strips {
             let gain = if s.mute || (any_solo && !s.solo) { 0.0 } else { volume_gain(s.gain_db) };
-            let channel =
-                self.strip_channels.entry(s.id).or_insert_with(|| Self::channel(&mut self.next_cell, gain)).clone();
+            let channel = self
+                .strip_channels
+                .entry(s.id)
+                .or_insert_with(|| Self::channel(&mut self.next_cell, gain, &mut self.ahead, Target::Strip(s.id)))
+                .clone();
             let source = match s.kind {
                 StripKind::Virtual => self
                     .endpoints
@@ -1466,16 +1524,19 @@ impl Engine {
                 source,
                 gain,
                 sends: sends.collect(),
-                left: vec![0.0; BLOCK],
-                right: vec![0.0; BLOCK],
+                left: rt::silence(BLOCK),
+                right: rt::silence(BLOCK),
             });
         }
 
         self.bus_channels.retain(|id, _| bus_index.contains_key(id));
         for b in &self.buses {
             let gain = if b.mute { 0.0 } else { volume_gain(b.gain_db) };
-            let channel =
-                self.bus_channels.entry(b.id).or_insert_with(|| Self::channel(&mut self.next_cell, gain)).clone();
+            let channel = self
+                .bus_channels
+                .entry(b.id)
+                .or_insert_with(|| Self::channel(&mut self.next_cell, gain, &mut self.ahead, Target::Bus(b.id)))
+                .clone();
             let sink = if b.id.is_a() {
                 self.renders.get(&b.id).and_then(|hw| hw.port.clone()).map_or(Sink::Nowhere, Sink::Render)
             } else {
@@ -1484,7 +1545,7 @@ impl Engine {
                     .filter(|e| e.port.kind == EndpointKind::Capture)
                     .map_or(Sink::Nowhere, |e| Sink::Endpoint(e.port.clone()))
             };
-            plan.buses.push(BusPlan { channel, sink, gain, left: vec![0.0; BLOCK], right: vec![0.0; BLOCK] });
+            plan.buses.push(BusPlan { channel, sink, gain, left: rt::silence(BLOCK), right: rt::silence(BLOCK) });
         }
 
         plan.endpoints = self.endpoints.values().map(|e| e.port.clone()).collect();
@@ -1571,6 +1632,8 @@ impl AudioLink for Engine {
                 self.buses = buses;
                 self.sync_streams(false);
                 self.rebuild();
+                // Stages kept for a strip or bus this change did not bring.
+                self.ahead.clear();
             }
             AudioChange::EndpointUp { key, kind, mapping } => {
                 let port = Arc::new(EndpointPort::new(kind, mapping, self.format).with_lead(self.capture_lead));

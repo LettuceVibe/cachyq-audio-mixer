@@ -64,8 +64,12 @@ pub struct Consumer<T> {
 pub fn ring<T>(capacity: usize) -> (Producer<T>, Consumer<T>) {
     let capacity = capacity.max(1);
     let slots = capacity.next_power_of_two();
+    let mut cells: Box<[UnsafeCell<MaybeUninit<T>>]> = (0..slots).map(|_| UnsafeCell::new(MaybeUninit::uninit())).collect();
+    // A real-time thread may be the first to write a slot (retired objects
+    // and meter records are put in by the audio thread).
+    prefault(&mut cells);
     let ring = Arc::new(Shared {
-        slots: (0..slots).map(|_| UnsafeCell::new(MaybeUninit::uninit())).collect(),
+        slots: cells,
         mask: slots - 1,
         capacity,
         head: Padded(AtomicUsize::new(0)),
@@ -265,6 +269,44 @@ impl<T> RtCell<T> {
 }
 
 // ---------------------------------------------------------------------------
+// Memory a real-time thread is the first to use
+// ---------------------------------------------------------------------------
+
+/// The page size reckoned with; a smaller step than the real one only
+/// touches a page more than once.
+const PAGE: usize = 4096;
+
+/// Touches every page of `memory`, so that the system gives the process
+/// the pages now. Memory that was allocated but never written (and zeroed
+/// memory may be exactly that) costs a page fault at its first use, which
+/// a real-time thread must not be the one to pay. Whatever the memory
+/// holds is left as it is.
+pub fn prefault<T>(memory: &mut [T]) {
+    let bytes = std::mem::size_of_val(memory);
+    let base = memory.as_mut_ptr().cast::<MaybeUninit<u8>>();
+    let touch = |at: usize| {
+        // SAFETY: `at` is inside `memory`, which this function holds alone;
+        // a byte read as possibly uninitialised and written back unchanged
+        // is valid for any `T`. Volatile, so the compiler keeps both.
+        unsafe {
+            let p = base.add(at);
+            p.write_volatile(p.read_volatile());
+        }
+    };
+    (0..bytes).step_by(PAGE).for_each(touch);
+    if bytes > 0 {
+        touch(bytes - 1);
+    }
+}
+
+/// A block of silence whose memory is in the process already.
+pub fn silence(frames: usize) -> Vec<f32> {
+    let mut block = vec![0.0; frames];
+    prefault(&mut block);
+    block
+}
+
+// ---------------------------------------------------------------------------
 // The real-time mark
 // ---------------------------------------------------------------------------
 
@@ -393,6 +435,18 @@ mod tests {
             }
         }
         writer.join().unwrap();
+    }
+
+    #[test]
+    fn prefaulting_leaves_memory_as_it_was() {
+        let mut data: Vec<u32> = (0..10_000).collect();
+        prefault(&mut data);
+        assert!(data.iter().enumerate().all(|(i, v)| *v == i as u32));
+        prefault::<u64>(&mut []);
+        let mut one = [7u8];
+        prefault(&mut one);
+        assert_eq!(one, [7]);
+        assert_eq!(silence(480), vec![0.0; 480]);
     }
 
     #[test]

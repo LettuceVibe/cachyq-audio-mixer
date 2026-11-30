@@ -33,6 +33,7 @@ use clap_sys::version::CLAP_VERSION;
 
 use super::clap::{param_id, plugin_id, written_symbols, Bundle, ClapError, Encoding};
 use super::graph::StageSlot;
+use super::rt;
 
 const SLOTS: [StageSlot; 4] = [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser, StageSlot::Limiter];
 
@@ -120,6 +121,14 @@ pub struct InstanceStats {
     pub started_elsewhere: AtomicU32,
     pub stopped_on_audio_thread: AtomicU32,
     pub stopped_elsewhere: AtomicU32,
+    /// Starts, and first blocks after an activation, that the engine's own
+    /// audio thread ran inside one of its blocks. They are a plug-in's
+    /// expensive moments, and belong to the control thread (as the
+    /// instance's audio thread) before the stage is handed over.
+    pub started_in_a_block: AtomicU32,
+    pub first_blocks_in_a_block: AtomicU32,
+    /// Blocks run before the engine's audio thread had the instance.
+    pub blocks_ahead: AtomicU64,
     /// `process` called from a thread the host does not call its audio
     /// thread.
     pub processed_elsewhere: AtomicU32,
@@ -146,7 +155,11 @@ struct Shared {
     ranged: Mutex<Option<(StageSlot, String, f64, f64)>>,
     /// Every instance made, oldest first.
     instances: Mutex<Vec<(StageSlot, Arc<InstanceStats>, usize)>>,
+    /// Called at each start and each first block after an activation.
+    first_work: Mutex<Option<FirstWork>>,
 }
+
+type FirstWork = Arc<dyn Fn() + Send + Sync>;
 
 #[repr(C)]
 struct Factory {
@@ -226,6 +239,14 @@ impl FakeClap {
     /// Makes creating `slot`'s plug-in fail.
     pub fn refuse(&self, slot: StageSlot) {
         *self.factory.shared.refused.lock().unwrap() = Some(slot);
+    }
+
+    /// From the next instance on, `work` is called where a plug-in does
+    /// what it does once: in its start and in its first block after an
+    /// activation, on whichever thread makes the call. A test has it stand
+    /// for work that takes time.
+    pub fn first_work(&self, work: impl Fn() + Send + Sync + 'static) {
+        *self.factory.shared.first_work.lock().unwrap() = Some(Arc::new(work));
     }
 
     /// The stats of every instance of `slot` made so far, oldest first.
@@ -322,6 +343,8 @@ unsafe extern "C" fn factory_create(
         _names: names,
         values,
         stats,
+        first_work: factory.shared.first_work.lock().unwrap().clone(),
+        fresh: false,
     });
     check_main(&plugin);
     plugin.clap.plugin_data = &mut *plugin as *mut Instance as *mut c_void;
@@ -337,6 +360,9 @@ struct Instance {
     _names: Vec<CString>,
     values: Vec<f64>,
     stats: Arc<InstanceStats>,
+    first_work: Option<FirstWork>,
+    /// Activated, and no block run since.
+    fresh: bool,
 }
 
 impl Instance {
@@ -387,6 +413,7 @@ unsafe extern "C" fn plugin_activate(p: *const clap_plugin, rate: f64, _min: u32
     let i = Instance::from(p);
     check_main(i);
     i.stats.activations.fetch_add(1, Ordering::Relaxed);
+    i.fresh = true;
     if i.stats.active.swap(true, Ordering::AcqRel) {
         i.stats.lifecycle_out_of_order.fetch_add(1, Ordering::Relaxed);
     }
@@ -408,6 +435,12 @@ unsafe extern "C" fn plugin_start(p: *const clap_plugin) -> bool {
     counter.fetch_add(1, Ordering::Relaxed);
     if !i.stats.active.load(Ordering::Acquire) || i.stats.processing.swap(true, Ordering::AcqRel) {
         i.stats.lifecycle_out_of_order.fetch_add(1, Ordering::Relaxed);
+    }
+    if rt::on_realtime_thread() {
+        i.stats.started_in_a_block.fetch_add(1, Ordering::Relaxed);
+    }
+    if let Some(work) = &i.first_work {
+        work();
     }
     true
 }
@@ -435,6 +468,18 @@ unsafe extern "C" fn plugin_process(p: *const clap_plugin, process: *const clap_
     let pr = &*process;
     if !i.on_audio() {
         i.stats.processed_elsewhere.fetch_add(1, Ordering::Relaxed);
+    }
+    let in_a_block = rt::on_realtime_thread();
+    if !in_a_block {
+        i.stats.blocks_ahead.fetch_add(1, Ordering::Relaxed);
+    }
+    if std::mem::take(&mut i.fresh) {
+        if in_a_block {
+            i.stats.first_blocks_in_a_block.fetch_add(1, Ordering::Relaxed);
+        }
+        if let Some(work) = &i.first_work {
+            work();
+        }
     }
     let events = &*pr.in_events;
     let count = events.size.map_or(0, |f| f(events));
