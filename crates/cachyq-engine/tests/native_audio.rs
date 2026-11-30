@@ -460,6 +460,37 @@ fn blocks_are_due_at_absolute_times_and_a_late_thread_runs_at_most_two() {
 }
 
 #[test]
+fn a_wake_up_late_within_its_own_period_is_counted_apart() {
+    // Nothing is skipped for it and WIN-10 counts no late block, but a
+    // capture endpoint's reader may have been at the block's frames first:
+    // a lone glitch there needs a line of the app's beside it (the line
+    // itself is looked for in native_clap.rs, which keeps the log).
+    let mut rig = Rig::new();
+    rig.endpoint(EndpointKind::Render, HOLD);
+    rig.sys.run_periods(5);
+
+    // Exactly half a period is not more than half.
+    rig.probe.stall(FAKE_PERIOD / 2);
+    rig.sys.run_periods(1);
+    rig.sys.run_until(rig.sys.boundary_qpc(5) + FAKE_PERIOD / 2);
+    rig.sys.run_periods(1);
+    assert_eq!((rig.probe.blocks(), rig.probe.near_late_wakes(), rig.probe.half_late_wakes()), (7, 0, 0));
+
+    rig.probe.stall(3 * FAKE_PERIOD / 4);
+    rig.sys.run_periods(1);
+    rig.sys.run_until(rig.sys.boundary_qpc(7) + 3 * FAKE_PERIOD / 4);
+    rig.sys.run_periods(1);
+    assert_eq!((rig.probe.blocks(), rig.probe.near_late_wakes(), rig.probe.half_late_wakes()), (9, 1, 1));
+    assert_eq!((rig.probe.late_blocks(), rig.probe.skipped_blocks()), (0, 0));
+
+    // More than a period late is the other count, and the other line.
+    rig.probe.stall(3 * FAKE_PERIOD / 2);
+    rig.sys.run_periods(2);
+    rig.sys.run_until(rig.sys.boundary_qpc(11) + FAKE_PERIOD / 2);
+    assert_eq!((rig.probe.near_late_wakes(), rig.probe.half_late_wakes(), rig.probe.late_blocks()), (1, 2, 1));
+}
+
+#[test]
 fn a_block_more_than_a_period_late_does_no_endpoint_work() {
     // Chapter 70 §2.4: of the two blocks a late thread runs back to back,
     // the older reads silence from virtual strips and writes no B bus.

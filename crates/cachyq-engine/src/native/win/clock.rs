@@ -9,11 +9,25 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_FAILED};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateWaitableTimerExW, SetWaitableTimer,
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateWaitableTimerExW, GetCurrentThread, SetWaitableTimer,
     WaitForSingleObject, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS,
 };
 
+use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
+
 use crate::native::seams::BlockClock;
+
+/// The processor cycles the calling thread has used; 0 if the system
+/// does not say.
+pub fn thread_cycles() -> u64 {
+    let mut cycles = 0u64;
+    // SAFETY: the pseudo-handle of the calling thread and a plain
+    // out-parameter.
+    match unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) } {
+        Ok(()) => cycles,
+        Err(_) => 0,
+    }
+}
 
 /// The waitable timer counts in units of 100 ns.
 const TIMER_HZ: i128 = 10_000_000;

@@ -309,6 +309,90 @@ fn a_strip_added_costs_the_audio_thread_no_plugins_first_work() {
 }
 
 #[test]
+fn the_test_switches_bring_back_the_unprimed_add_and_time_its_blocks() {
+    // For measuring on the test machine what a strip's add costs the audio
+    // thread, part by part, with priming and without: CACHYQ_TEST_NO_PRIME
+    // and CACHYQ_TEST_BLOCK_TIMES, set here by hand.
+    let fake = FakeClap::new();
+    let mut rig = Rig::new(|mut engine| {
+        engine.set_block_times(true);
+        let mut link = Processing::with_bundle(engine, fake.bundle().expect("fake bundle"));
+        link.set_priming(false);
+        link
+    });
+    let (strips, buses) = rig.reference_chain();
+    rig.sys.run_periods(20);
+    let first = rig.link.graph_mut().take_block_times();
+    assert_eq!((first[0].nth, first[0].since_change, first[0].strips_before), (0, 0, 0), "the thread's first block");
+    assert!(first[0].plans >= 1);
+    // On the fake counter a block takes no time, so none is the longest.
+    assert!(first.iter().all(|t| t.since_change <= 3), "nothing else is kept: {first:?}");
+
+    // Each start and each first block takes two and a half periods.
+    let sys = rig.sys.clone();
+    fake.first_work(move || {
+        if rt::on_realtime_thread() {
+            sys.advance_clock(5 * FAKE_PERIOD / 2);
+        }
+    });
+    let mut with = strips.clone();
+    with.push(native_rig::routed(fixtures::virtual_strip(7, "Virtual 6"), &[BusId::b(1)]));
+    rig.mixer(&with, &buses);
+    rig.sys.run_periods(30);
+
+    for slot in [StageSlot::Gate, StageSlot::Compressor, StageSlot::Equaliser] {
+        let newest = fake.instances(slot).pop().unwrap();
+        assert_eq!(newest.started_in_a_block.load(Ordering::Relaxed), 1, "{slot:?}: as before priming");
+        assert_eq!(newest.first_blocks_in_a_block.load(Ordering::Relaxed), 1, "{slot:?}");
+        assert_eq!(newest.blocks_ahead.load(Ordering::Relaxed), 0, "{slot:?}");
+    }
+    assert!(rig.link.graph().probe().long_work().0 >= 1, "the add's block ran long");
+    let times = rig.link.graph_mut().take_block_times();
+    let add = times.iter().find(|t| t.plans == 1).expect("the block that took the plan");
+    assert_eq!((add.since_change, add.strips_before, add.strips_after), (0, 1, 2));
+    // The three swaps come after the plan: with it, or in the next block.
+    let swaps = times.iter().find(|t| t.stage_swaps > 0).expect("the block that took the swaps");
+    assert_eq!(times.iter().map(|t| t.stage_swaps).sum::<u32>(), 3);
+    assert!(swaps.longest && swaps.strip_stages >= 15 * FAKE_PERIOD, "three starts and three first blocks: {swaps:?}");
+    assert!(swaps.total >= swaps.strip_stages + swaps.changes + swaps.sources + swaps.mixing);
+    assert!(swaps.dearest.iter().all(|call| call.2 >= 5 * FAKE_PERIOD), "{:?}", swaps.dearest);
+    assert_eq!(swaps.on_processor, -1, "no cycle count off Windows");
+    let after: Vec<u32> = times.iter().skip_while(|t| t.stage_swaps == 0).skip(1).map(|t| t.since_change).collect();
+    assert_eq!(after, [1, 2, 3], "the three blocks after the change, and no more");
+
+    // The control thread logs each timed block and each stage's first work.
+    rig.mixer(&strips, &buses);
+    rig.sys.run_periods(5);
+    rig.mixer(&with, &buses);
+    rig.sys.run_periods(5);
+    rig.link.housekeeping();
+    assert!(logged_count("block times: block ") >= 4);
+    assert!(logged_count("was started in ") >= 3 && logged_count("ms, on the audio thread") >= 3);
+}
+
+#[test]
+fn a_wake_up_late_within_its_own_period_gets_a_line() {
+    // Nothing is skipped for it, but a capture endpoint's reader may have
+    // been at the block's frames first: a lone glitch there needs a line
+    // of the app's beside it.
+    let fake = FakeClap::new();
+    let mut rig = fake_rig(&fake);
+    rig.reference_chain();
+    rig.sys.run_periods(5);
+    let line = "woke more than half a period late, yet in its own period, 1 time(s) (the last time 7.5 ms";
+    let said = logged_count(line);
+    let probe = rig.link.graph().probe();
+    let blocks = probe.blocks();
+    rig.link.stall_once(3 * FAKE_PERIOD / 4);
+    rig.sys.run_periods(1);
+    assert_eq!(probe.blocks(), blocks, "still standing");
+    rig.sys.run_until(rig.sys.clock_now() + 3 * FAKE_PERIOD / 4);
+    assert_eq!((probe.blocks(), probe.near_late_wakes(), probe.late_blocks()), (blocks + 1, 1, 0));
+    rig.link.housekeeping();
+    assert_eq!(logged_count(line), said + 1);
+}
+
+#[test]
 fn a_restart_request_reactivates_the_same_instance_with_its_values() {
     // CLAP's restart is a deactivate and an activate of the same instance
     // (chapter 70 §2.5). A fresh instance in its place would ask again:

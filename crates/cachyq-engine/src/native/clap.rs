@@ -30,6 +30,7 @@
 //! role once more and stops it.
 
 use std::cell::Cell;
+use std::time::Instant;
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fmt;
@@ -86,6 +87,24 @@ const WRITES_PER_BLOCK: usize = 4;
 /// buffer it keeps (a look-ahead line, a level detector's window) and
 /// finish any change it spreads over time.
 pub const PRIME_BLOCKS: usize = 100;
+
+/// The test-only variable that brings back what the engine did before it
+/// primed stages (a debug build with `CACHYQ_TEST_DRIVER=1`): the audio
+/// thread starts every instance and runs its first block, and a new
+/// strip's stages reach it as three swaps after the plan. For measuring
+/// the one against the other.
+pub const NO_PRIME_VAR: &str = "CACHYQ_TEST_NO_PRIME";
+
+/// What an instance's start and first block cost, and where they ran
+/// (`CACHYQ_TEST_BLOCK_TIMES`). Written by the thread that ran them.
+#[derive(Default)]
+struct FirstTimes {
+    start_ns: AtomicU64,
+    block_ns: AtomicU64,
+    on_audio_thread: AtomicBool,
+    /// Set when the three above are new.
+    measured: AtomicBool,
+}
 
 /// The bundle's file name in the install folder's `clap` directory
 /// (chapter 70 §5.2).
@@ -570,8 +589,11 @@ impl Bundle {
             pending: None,
             home: home.clone(),
             restarting: false,
+            first: Arc::new(FirstTimes::default()),
         };
-        let stage = ClapStage { core: Some(Core::new(plugin, table, ports, writes_rx)), home: Arc::downgrade(&home) };
+        let mut core = Core::new(plugin, table, ports, writes_rx);
+        core.first = handle.first.clone();
+        let stage = ClapStage { core: Some(core), home: Arc::downgrade(&home) };
         Ok((stage, handle))
     }
 }
@@ -1039,6 +1061,10 @@ struct Core {
     /// through from then on.
     broken: bool,
     errors: Arc<AtomicU64>,
+    /// Whether the start and first block after each activation are timed,
+    /// and where the times go.
+    timed: bool,
+    first: Arc<FirstTimes>,
 }
 
 // SAFETY: the raw pointers point into this stage's own buffers and its
@@ -1058,6 +1084,8 @@ impl Core {
             steady: 0,
             broken: false,
             errors: Arc::new(AtomicU64::new(0)),
+            timed: false,
+            first: Arc::new(FirstTimes::default()),
         }
     }
 
@@ -1095,6 +1123,14 @@ impl Core {
 }
 
 impl ClapStage {
+    /// Has the instance's start and first block timed, after every
+    /// activation, for its handle to report (`CACHYQ_TEST_BLOCK_TIMES`).
+    pub fn time_first(&mut self) {
+        if let Some(core) = self.core.as_mut() {
+            core.timed = true;
+        }
+    }
+
     /// Starts the instance and runs its first blocks, on silence, on the
     /// calling thread: the control thread as the instance's audio thread,
     /// before the stage goes to the graph. The writes that wait (a new
@@ -1140,9 +1176,14 @@ impl Core {
         let raw = self.plugin.raw;
         // SAFETY: on the instance's audio thread, the instance active;
         // every pointer handed over lives until `process` returns.
+        // The clock is read only where the first block is timed: a test
+        // switch. It allocates nothing and takes no lock.
+        let first = (self.timed && !self.plugin.processing).then(Instant::now);
+        let mut started_after = None;
         unsafe {
             if !self.plugin.processing {
                 let started = (*raw).start_processing.is_none_or(|start| start(raw));
+                started_after = first.map(|t| t.elapsed());
                 if !started {
                     self.broken = true;
                     self.errors.fetch_add(1, Ordering::Relaxed);
@@ -1190,6 +1231,13 @@ impl Core {
                 self.errors.fetch_add(1, Ordering::Relaxed);
             }
         }
+        if let (Some(first), Some(start)) = (first, started_after) {
+            let whole = first.elapsed();
+            self.first.start_ns.store(start.as_nanos() as u64, Ordering::Relaxed);
+            self.first.block_ns.store(whole.saturating_sub(start).as_nanos() as u64, Ordering::Relaxed);
+            self.first.on_audio_thread.store(rt::on_realtime_thread(), Ordering::Relaxed);
+            self.first.measured.store(true, Ordering::Release);
+        }
         self.steady += frames as i64;
     }
 }
@@ -1207,6 +1255,7 @@ pub struct StageHandle {
     home: Arc<Home>,
     /// Out of its slot for a restart, waiting for its instance to come back.
     restarting: bool,
+    first: Arc<FirstTimes>,
 }
 
 // SAFETY: the handle is used on the control thread only; the plug-in
@@ -1272,6 +1321,16 @@ impl StageHandle {
             .collect()
     }
 
+    /// What the instance's start and its first block took, in ms, and
+    /// whether the engine's audio thread ran them; once per measurement.
+    fn first_times(&self) -> Option<(f64, f64, bool)> {
+        if !self.first.measured.swap(false, Ordering::AcqRel) {
+            return None;
+        }
+        let ms = |ns: &AtomicU64| ns.load(Ordering::Relaxed) as f64 / 1e6;
+        Some((ms(&self.first.start_ns), ms(&self.first.block_ns), self.first.on_audio_thread.load(Ordering::Relaxed)))
+    }
+
     /// Marks the stage to come back to this handle when the graph frees
     /// it, rather than be destroyed: its owner is about to take it out of
     /// its slot for a restart.
@@ -1282,14 +1341,16 @@ impl StageHandle {
 
     /// The stage's instance, back from the graph, reactivated, primed and
     /// in a new stage ready for its slot. None while it has not come back.
-    fn finish_restart(&mut self) -> Option<Result<ClapStage, ClapError>> {
+    fn finish_restart(&mut self, prime: bool) -> Option<Result<ClapStage, ClapError>> {
         let mut core = self.home.back.lock().ok()?.take()?;
         self.restarting = false;
         core.broken = false;
         Some(core.plugin.reactivate().map(|()| {
             let mut stage = ClapStage { core: Some(core), home: Arc::downgrade(&self.home) };
             // An activation is a start from nothing for the plug-in.
-            stage.prime();
+            if prime {
+                stage.prime();
+            }
             stage
         }))
     }
@@ -1364,6 +1425,20 @@ pub struct Processing {
     stages: BTreeMap<(TargetKey, usize), Held>,
     /// Plug-ins whose failure was logged already: once each per run.
     logged: [bool; 4],
+    /// Stages are primed and go ahead of their strip ([`NO_PRIME_VAR`]
+    /// turns it off).
+    prime: bool,
+}
+
+/// Whether this process primes its stages, read once from the environment.
+fn prime_from_env() -> bool {
+    let value = std::env::var(NO_PRIME_VAR).ok();
+    let driver = std::env::var(crate::persist::TEST_DRIVER_VAR).ok();
+    let off = super::graph::test_switch_on(cfg!(debug_assertions), value.as_deref(), driver.as_deref());
+    if off {
+        log::warn!("{NO_PRIME_VAR}=1: the audio thread starts every plug-in instance and runs its first block itself (a test switch)");
+    }
+    !off
 }
 
 /// `Target` in a form that sorts.
@@ -1385,12 +1460,18 @@ impl TargetKey {
 impl Processing {
     /// `bundle` is the bundle's full path, or `None` where there is none.
     pub fn new(graph: Engine, bundle: Option<PathBuf>) -> Processing {
-        Processing { graph, source: Source::Unloaded(bundle), stages: BTreeMap::new(), logged: [false; 4] }
+        Processing { graph, source: Source::Unloaded(bundle), stages: BTreeMap::new(), logged: [false; 4], prime: prime_from_env() }
     }
 
     /// With a bundle already loaded (tests share one between engines).
     pub fn with_bundle(graph: Engine, bundle: Arc<Bundle>) -> Processing {
-        Processing { graph, source: Source::Loaded(bundle), stages: BTreeMap::new(), logged: [false; 4] }
+        Processing { graph, source: Source::Loaded(bundle), stages: BTreeMap::new(), logged: [false; 4], prime: prime_from_env() }
+    }
+
+    /// Turns priming on or off, as [`NO_PRIME_VAR`] does for a whole
+    /// process. It holds for stages made after the call.
+    pub fn set_priming(&mut self, on: bool) {
+        self.prime = on;
     }
 
     pub fn graph(&self) -> &Engine {
@@ -1483,10 +1564,17 @@ impl Processing {
         match bundle.stage(slot) {
             Ok((mut stage, mut handle)) => {
                 handle.write(&params.controls());
-                stage.prime();
-                let placed = match self.graph.stage_ahead(t.target(), slot, Box::new(stage)) {
-                    Ok(()) => true,
-                    Err(stage) => self.graph.set_stage(t.target(), slot, Some(stage)),
+                if self.graph.block_times() {
+                    stage.time_first();
+                }
+                let placed = if self.prime {
+                    stage.prime();
+                    match self.graph.stage_ahead(t.target(), slot, Box::new(stage)) {
+                        Ok(()) => true,
+                        Err(stage) => self.graph.set_stage(t.target(), slot, Some(stage)),
+                    }
+                } else {
+                    self.graph.set_stage(t.target(), slot, Some(Box::new(stage)))
                 };
                 if placed {
                     Held::Live { handle, written: params }
@@ -1536,11 +1624,19 @@ impl Processing {
     /// again, and again (LSP's limiter does, every time).
     fn service(&mut self) {
         let mut failed = Vec::new();
+        let prime = self.prime;
         for ((t, n), held) in self.stages.iter_mut() {
             let Held::Live { handle, .. } = held else { continue };
             let slot = ALL_SLOTS[*n];
+            if let Some((start, block, on_audio_thread)) = handle.first_times() {
+                log::info!(
+                    "block times: plug-in {} on {t:?} was started in {start:.3} ms and ran its first block in {block:.3} ms, {}",
+                    plugin_id(slot),
+                    if on_audio_thread { "on the audio thread" } else { "ahead, on the control thread" }
+                );
+            }
             if handle.restarting {
-                match handle.finish_restart() {
+                match handle.finish_restart(prime) {
                     None => {}
                     Some(Ok(stage)) => {
                         if !self.graph.set_stage(t.target(), slot, Some(Box::new(stage))) {
@@ -1569,9 +1665,15 @@ impl Processing {
 impl AudioLink for Processing {
     fn send(&mut self, change: AudioChange) {
         match change {
-            AudioChange::Mixer { strips, buses } => {
+            AudioChange::Mixer { strips, buses } if self.prime => {
                 self.sync(&strips, &buses);
                 self.graph.send(AudioChange::Mixer { strips, buses });
+            }
+            AudioChange::Mixer { strips, buses } => {
+                // As it was before priming: the graph has the strip first,
+                // and its stages follow as swaps.
+                self.graph.send(AudioChange::Mixer { strips: strips.clone(), buses: buses.clone() });
+                self.sync(&strips, &buses);
             }
             AudioChange::Stop => {
                 self.graph.send(AudioChange::Stop);

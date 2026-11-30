@@ -137,6 +137,14 @@ struct Stats {
     skipped: AtomicU64,
     /// Wake-ups more than half a period late (the late ones among them).
     half_late: AtomicU64,
+    /// Those of them that were no more than a period late, which no block
+    /// was skipped for; and at the last of them, in counter ticks: how
+    /// long after its time the thread woke, how long after the time it
+    /// asked for, and how far past the due time the work before had run.
+    near_late: AtomicU64,
+    near_late_by: AtomicI64,
+    near_late_slept: AtomicI64,
+    near_late_behind: AtomicI64,
     /// The latest any wake-up came after its due time, in counter ticks.
     latest_wake: AtomicI64,
     /// At the last late wake-up, in counter ticks: how long after the time
@@ -186,6 +194,12 @@ impl Probe {
         self.0.half_late.load(Ordering::Acquire)
     }
 
+    /// Wake-ups more than half a period late that were still in their own
+    /// period, so that no block was skipped for them.
+    pub fn near_late_wakes(&self) -> u64 {
+        self.0.near_late.load(Ordering::Acquire)
+    }
+
     /// The latest any wake-up came after its due time, in counter ticks.
     pub fn latest_wake(&self) -> i64 {
         self.0.latest_wake.load(Ordering::Acquire)
@@ -209,6 +223,88 @@ impl Probe {
     /// looks at the time.
     pub fn stall(&self, ticks: i64) {
         self.0.stall.store(ticks, Ordering::Release);
+    }
+}
+
+/// The test-only variable that makes the audio thread time the parts of
+/// its blocks and the control thread log them (a debug build with
+/// `CACHYQ_TEST_DRIVER=1`): each block that takes a change and the three
+/// after it, each block that took longer than every one before, and each
+/// block run after a wake-up more than half a period late.
+pub const BLOCK_TIMES_VAR: &str = "CACHYQ_TEST_BLOCK_TIMES";
+/// Blocks after a change whose times are kept as well as the change's own.
+pub const TIMED_AFTER_CHANGE: u32 = 3;
+/// Timed blocks the control thread can be behind by before any is dropped.
+const TIMES_QUEUE: usize = 256;
+
+/// Whether a test switch that is either on or off is on: its variable is
+/// `1`, `CACHYQ_TEST_DRIVER` is `1`, and the build is a debug build.
+pub fn test_switch_on(debug_build: bool, value: Option<&str>, test_driver: Option<&str>) -> bool {
+    debug_build && value == Some("1") && test_driver == Some("1")
+}
+
+/// Whether this process was asked for [`BLOCK_TIMES_VAR`], read once.
+fn block_times_from_env() -> bool {
+    let value = std::env::var(BLOCK_TIMES_VAR).ok();
+    let driver = std::env::var(crate::persist::TEST_DRIVER_VAR).ok();
+    let on = test_switch_on(cfg!(debug_assertions), value.as_deref(), driver.as_deref());
+    if on {
+        log::warn!("{BLOCK_TIMES_VAR}=1: the audio thread times the parts of its blocks (a test switch)");
+    }
+    on
+}
+
+/// Where one block's time went, in counter ticks, as the audio thread
+/// measured it ([`BLOCK_TIMES_VAR`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BlockTimes {
+    /// The block's number, and how many blocks this audio thread had run
+    /// before it.
+    pub block: u64,
+    pub nth: u64,
+    /// Blocks since the last one that took a change (0: this one took it).
+    pub since_change: u32,
+    /// No block before it on this thread took as long.
+    pub longest: bool,
+    /// How long after its time the thread woke for it.
+    pub woke_late: i64,
+    /// What the block took in: plans, stage swaps, and the number of strips
+    /// before and after.
+    pub plans: u32,
+    pub stage_swaps: u32,
+    pub strips_before: u32,
+    pub strips_after: u32,
+    /// The whole block, and the time of it the thread was on a processor
+    /// (-1 where the system does not say).
+    pub total: i64,
+    pub on_processor: i64,
+    /// Its parts: taking the changes; reading the strips' sources; the
+    /// strips' stages; gains, meters and sums; the buses' stages; writing
+    /// the buses' sinks; handing the meter records over; telling the
+    /// endpoints.
+    pub changes: i64,
+    pub sources: i64,
+    pub strip_stages: i64,
+    pub mixing: i64,
+    pub bus_stages: i64,
+    pub sinks: i64,
+    pub meters: i64,
+    pub publishing: i64,
+    /// The three dearest stage calls: the channel's meter cell, the slot,
+    /// the ticks. Unused places have 0 ticks.
+    pub dearest: [(u32, u32, i64); 3],
+    /// Timed blocks dropped before this one because the queue was full.
+    pub lost: u32,
+}
+
+impl BlockTimes {
+    fn stage_call(&mut self, cell: u32, slot: usize, ticks: i64) {
+        let mut call = (cell, slot as u32, ticks);
+        for place in self.dearest.iter_mut() {
+            if call.2 > place.2 {
+                std::mem::swap(place, &mut call);
+            }
+        }
     }
 }
 
@@ -767,6 +863,34 @@ struct AudioThread {
     /// The next block to run.
     next: u64,
     scratch: Vec<f32>,
+    /// Where timed blocks go; None when blocks are not timed.
+    times: Option<Producer<BlockTimes>>,
+    timing: Timing,
+}
+
+/// What the audio thread keeps between blocks to time them.
+#[derive(Default)]
+struct Timing {
+    /// Blocks run by this thread.
+    nth: u64,
+    /// Blocks since one took a change; large before the first.
+    since_change: u32,
+    longest: i64,
+    /// How late the thread woke for the block about to run.
+    woke_late: i64,
+    /// Processor cycles per counter tick: the most any block showed, which
+    /// is a block the thread ran through without being taken off.
+    cycles_per_tick: f64,
+    lost: u32,
+}
+
+/// What `take_changes` took.
+#[derive(Default, Clone, Copy)]
+struct Taken {
+    plans: u32,
+    stage_swaps: u32,
+    strips_before: u32,
+    strips_after: u32,
 }
 
 /// Clears the in-block mark and says the thread is gone, also when a block
@@ -832,6 +956,7 @@ impl AudioThread {
             if woke - due > period / 2 {
                 stats.half_late.fetch_add(1, Ordering::Relaxed);
             }
+            self.timing.woke_late = woke - due;
             let current = self.period_at(woke);
             let done = if current > self.next {
                 // More than a period late. Two blocks back to back, the
@@ -845,6 +970,15 @@ impl AudioThread {
                 self.next = current + 1;
                 done
             } else {
+                if woke - due > period / 2 {
+                    // Late, but in its own period still: nothing is
+                    // skipped, yet a capture endpoint's reader may have
+                    // been at this block's frames first.
+                    stats.near_late_by.store(woke - due, Ordering::Relaxed);
+                    stats.near_late_slept.store(woke - asked, Ordering::Relaxed);
+                    stats.near_late_behind.store(asked - due, Ordering::Relaxed);
+                    stats.near_late.fetch_add(1, Ordering::Release);
+                }
                 let done = self.block(self.next, 0);
                 self.next += 1;
                 done
@@ -861,18 +995,21 @@ impl AudioThread {
         self.plan
     }
 
-    fn take_changes(&mut self) {
+    fn take_changes(&mut self) -> Taken {
+        let mut taken = Taken { strips_before: self.plan.strips.len() as u32, ..Taken::default() };
         // Every change retires at most one thing; take one only when there
         // is room to hand that back.
         while self.retired.free() > 0 {
             let Some(change) = self.changes.pop() else { break };
             let old = match change {
                 Change::Plan(new) => {
+                    taken.plans += 1;
                     let old = std::mem::replace(&mut self.plan, new);
                     old.retire_leavers(&self.plan);
                     Retired::Plan(old)
                 }
                 Change::Stage { channel, slot, stage } => {
+                    taken.stage_swaps += 1;
                     // SAFETY: the audio thread, with no other reference to
                     // this channel alive.
                     let mut old = std::mem::replace(&mut unsafe { channel.rt.get() }.stages[slot], stage);
@@ -887,23 +1024,43 @@ impl AudioThread {
                 std::mem::forget(lost);
             }
         }
+        taken.strips_after = self.plan.strips.len() as u32;
+        taken
     }
 
     /// Runs block `n`, `late` periods after its own. Answers the counter as
     /// the block ended.
     fn block(&mut self, n: u64, late: u64) -> i64 {
         self.stats.in_block.store(1, Ordering::SeqCst);
-        self.take_changes();
+        // Timed blocks only: the counter between the block's parts. An
+        // untimed block reads the counter exactly as often as before.
+        let timed = self.times.is_some();
+        let (began, cycles_before) = if timed { (self.clock.now(), priority::thread_cycles()) } else { (0, 0) };
+        let taken = self.take_changes();
         let now = self.clock.now();
         let hz = self.frequency;
         let at = BlockTime { block: n, late, epoch: self.epoch, hz, now };
         let Plan { strips, buses, endpoints } = &mut *self.plan;
         let scratch = &mut self.scratch[..];
+        let clock = &self.clock;
+        let mut times = BlockTimes { changes: now - began, ..BlockTimes::default() };
+        let mut mark = now;
+        // The ticks since the last call, where blocks are timed.
+        let mut lap = || {
+            if !timed {
+                return 0;
+            }
+            let t = clock.now();
+            let ticks = t - mark;
+            mark = t;
+            ticks
+        };
 
         for bus in buses.iter_mut() {
             bus.left.fill(0.0);
             bus.right.fill(0.0);
         }
+        times.mixing += lap();
         for strip in strips.iter_mut() {
             let StripPlan { channel, source, gain, sends, left, right } = strip;
             match source {
@@ -915,11 +1072,19 @@ impl AudioThread {
                 // SAFETY: the audio thread; a stream belongs to one strip.
                 Source::Capture(port) => unsafe { port.feed.get() }.read(now, hz, left, right),
             }
+            times.sources += lap();
             // SAFETY: the audio thread; one reference per channel at a time.
             let rt = unsafe { channel.rt.get() };
             fade(&mut rt.gain, *gain, left, right);
-            for stage in rt.stages.iter_mut().flatten() {
+            times.mixing += lap();
+            for (slot, stage) in rt.stages.iter_mut().enumerate() {
+                let Some(stage) = stage else { continue };
                 stage.process(left, right);
+                if timed {
+                    let ticks = lap();
+                    times.strip_stages += ticks;
+                    times.stage_call(channel.cell, slot, ticks);
+                }
             }
             rt.meter.add(left, right);
             for &to in sends.iter() {
@@ -932,22 +1097,32 @@ impl AudioThread {
                     }
                 }
             }
+            times.mixing += lap();
         }
         for bus in buses.iter_mut() {
             let BusPlan { channel, sink, gain, left, right } = bus;
             // SAFETY: as for strips.
             let rt = unsafe { channel.rt.get() };
             fade(&mut rt.gain, *gain, left, right);
-            for stage in rt.stages.iter_mut().flatten() {
+            times.mixing += lap();
+            for (slot, stage) in rt.stages.iter_mut().enumerate() {
+                let Some(stage) = stage else { continue };
                 stage.process(left, right);
+                if timed {
+                    let ticks = lap();
+                    times.bus_stages += ticks;
+                    times.stage_call(channel.cell, slot, ticks);
+                }
             }
             rt.meter.add(left, right);
+            times.mixing += lap();
             match sink {
                 Sink::Nowhere => {}
                 Sink::Endpoint(port) => port.write(&at, scratch, left, right),
-                // SAFETY: the audio thread; a stream belongs to one bus.
+                // SAFETY: a stream belongs to one bus.
                 Sink::Render(port) => unsafe { port.feed.get() }.write(now, hz, left, right),
             }
+            times.sinks += lap();
         }
 
         // Meters: one record per channel, if the control thread has room.
@@ -958,6 +1133,7 @@ impl AudioThread {
             let _ = self.meters.push(rt.meter);
             rt.meter = MeterRecord { cell: channel.cell, ..MeterRecord::default() };
         }
+        times.meters = lap();
 
         let frames = (n + 1) * u64::from(PERIOD_FRAMES);
         let done = self.clock.now();
@@ -965,8 +1141,48 @@ impl AudioThread {
             port.publish(frames, done);
         }
         self.stats.blocks.fetch_add(1, Ordering::Release);
+        if timed {
+            times.publishing = lap();
+            self.timed(n, began, cycles_before, taken, times);
+        }
         self.stats.in_block.store(0, Ordering::SeqCst);
         done
+    }
+
+    /// Finishes a timed block's record and hands it over if it is one the
+    /// control thread is to log.
+    fn timed(&mut self, n: u64, began: i64, cycles_before: u64, taken: Taken, mut times: BlockTimes) {
+        let total = self.clock.now() - began;
+        let cycles = priority::thread_cycles().wrapping_sub(cycles_before);
+        let t = &mut self.timing;
+        // Too short a block would give the rate from too few ticks.
+        if cycles > 0 && total >= self.frequency / 10_000 {
+            t.cycles_per_tick = t.cycles_per_tick.max(cycles as f64 / total as f64);
+        }
+        t.since_change = if taken.plans + taken.stage_swaps > 0 { 0 } else { t.since_change.saturating_add(1) };
+        let longest = total > t.longest;
+        t.longest = t.longest.max(total);
+        let period = self.frequency * i64::from(PERIOD_FRAMES) / i64::from(SAMPLE_RATE);
+        if t.since_change <= TIMED_AFTER_CHANGE || longest || t.woke_late > period / 2 {
+            times.block = n;
+            times.nth = t.nth;
+            times.since_change = t.since_change;
+            times.longest = longest;
+            times.woke_late = t.woke_late;
+            times.plans = taken.plans;
+            times.stage_swaps = taken.stage_swaps;
+            times.strips_before = taken.strips_before;
+            times.strips_after = taken.strips_after;
+            times.total = total;
+            times.on_processor =
+                if cycles > 0 && t.cycles_per_tick > 0.0 { (cycles as f64 / t.cycles_per_tick) as i64 } else { -1 };
+            times.lost = t.lost;
+            match self.times.as_mut().map(|queue| queue.push(times)) {
+                Some(Ok(())) => t.lost = 0,
+                _ => t.lost = t.lost.saturating_add(1),
+            }
+        }
+        t.nth += 1;
     }
 }
 
@@ -1110,6 +1326,19 @@ fn sync_side<K: Ord + Copy, P>(
     changed
 }
 
+/// The audio thread's ends of the rings.
+type ThreadEnds = (Consumer<Change>, Producer<Retired>, Producer<MeterRecord>, Option<Producer<BlockTimes>>);
+
+/// The ring timed blocks come through, where blocks are timed.
+fn times_ring(on: bool) -> (Option<Producer<BlockTimes>>, Option<Consumer<BlockTimes>>) {
+    if on {
+        let (tx, rx) = rt::ring(TIMES_QUEUE);
+        (Some(tx), Some(rx))
+    } else {
+        (None, None)
+    }
+}
+
 /// The audio side of the engine, as the control thread holds it.
 pub struct Engine {
     clock: Box<dyn BlockClock>,
@@ -1121,7 +1350,10 @@ pub struct Engine {
     retired: Consumer<Retired>,
     meter_records: Consumer<MeterRecord>,
     /// Handed to the audio thread when it starts.
-    thread_ends: Option<(Consumer<Change>, Producer<Retired>, Producer<MeterRecord>)>,
+    thread_ends: Option<ThreadEnds>,
+    /// Whether the audio thread times its blocks, and where it puts them.
+    block_times: bool,
+    timed: Option<Consumer<BlockTimes>>,
     thread: Option<JoinHandle<Box<Plan>>>,
     /// Block 0's due time, when the thread was last started, and how many
     /// times in a row it died quickly.
@@ -1140,6 +1372,7 @@ pub struct Engine {
     /// Meter records gathered per channel since the last drain.
     measured: BTreeMap<u32, MeterRecord>,
     late: Watched,
+    near_late: Watched,
     long_work: Watched,
     /// Stages for strips and buses the next mixer change brings
     /// ([`Engine::stage_ahead`]), with their place in the run order.
@@ -1157,6 +1390,8 @@ impl Engine {
         let (changes, change_rx) = rt::ring(CHANGE_QUEUE);
         let (retired_tx, retired) = rt::ring(RETIRED_QUEUE);
         let (meter_tx, meter_records) = rt::ring(METER_QUEUE);
+        let block_times = block_times_from_env();
+        let (times_tx, timed) = times_ring(block_times);
         let stats = Arc::new(Stats::default());
         stats.ended.store(true, Ordering::SeqCst);
         Engine {
@@ -1167,7 +1402,9 @@ impl Engine {
             backlog: VecDeque::new(),
             retired,
             meter_records,
-            thread_ends: Some((change_rx, retired_tx, meter_tx)),
+            thread_ends: Some((change_rx, retired_tx, meter_tx, times_tx)),
+            block_times,
+            timed,
             thread: None,
             epoch: 0,
             started: Instant::now(),
@@ -1183,6 +1420,7 @@ impl Engine {
             next_cell: 0,
             measured: BTreeMap::new(),
             late: Watched::default(),
+            near_late: Watched::default(),
             long_work: Watched::default(),
             ahead: Vec::new(),
             capture_lead,
@@ -1191,6 +1429,29 @@ impl Engine {
 
     pub fn probe(&self) -> Probe {
         Probe(self.stats.clone())
+    }
+
+    /// Whether the audio thread times the parts of its blocks
+    /// ([`BLOCK_TIMES_VAR`]).
+    pub fn block_times(&self) -> bool {
+        self.block_times
+    }
+
+    /// Turns the timing of blocks on or off, as [`BLOCK_TIMES_VAR`] does
+    /// for a whole process. It holds for an audio thread started after the
+    /// call.
+    pub fn set_block_times(&mut self, on: bool) {
+        self.block_times = on;
+        if let Some(ends) = self.thread_ends.as_mut() {
+            (ends.3, self.timed) = times_ring(on);
+        }
+    }
+
+    /// The timed blocks the audio thread has handed over since the last
+    /// call, oldest first.
+    pub fn take_block_times(&mut self) -> Vec<BlockTimes> {
+        let Some(timed) = self.timed.as_mut() else { return Vec::new() };
+        std::iter::from_fn(|| timed.pop()).collect()
     }
 
     /// Puts a processing stage into a strip's or bus's slot, or empties the
@@ -1282,7 +1543,7 @@ impl Engine {
         self.spawn(ends);
     }
 
-    fn spawn(&mut self, (changes, retired, meters): (Consumer<Change>, Producer<Retired>, Producer<MeterRecord>)) {
+    fn spawn(&mut self, (changes, retired, meters, times): ThreadEnds) {
         let audio = AudioThread {
             clock: self.clock.another(),
             frequency: self.clock.frequency().max(1),
@@ -1294,6 +1555,8 @@ impl Engine {
             plan: Box::default(),
             next: 0,
             scratch: rt::silence(BLOCK * 2),
+            times,
+            timing: Timing { since_change: u32::MAX, ..Timing::default() },
         };
         self.stats.in_block.store(0, Ordering::SeqCst);
         self.stats.ended.store(false, Ordering::SeqCst);
@@ -1343,7 +1606,10 @@ impl Engine {
         self.changes = changes;
         self.retired = retired;
         self.meter_records = meter_records;
-        self.spawn((change_rx, retired_tx, meter_tx));
+        self.log_block_times();
+        let (times_tx, timed) = times_ring(self.block_times);
+        self.timed = timed;
+        self.spawn((change_rx, retired_tx, meter_tx, times_tx));
         self.rebuild();
     }
 
@@ -1355,6 +1621,7 @@ impl Engine {
                 Ok(plan) => drop(plan),
                 Err(_) => log::error!("the audio thread ended with a panic"),
             }
+            self.log_block_times();
             // What a soak is judged by, and what tells a machine that
             // keeps time from one that does not.
             let (long, longest) = (self.stats.long_work.load(Ordering::Relaxed), self.stats.longest_work.load(Ordering::Relaxed));
@@ -1561,6 +1828,62 @@ impl Engine {
         ticks as f64 * 1000.0 / self.clock.frequency().max(1) as f64
     }
 
+    /// A meter cell's strip or bus, for a log line.
+    fn cell_name(&self, cell: u32) -> String {
+        let strip = self.strip_channels.iter().find(|(_, c)| c.cell == cell).map(|(id, _)| format!("strip {id}"));
+        let bus = || self.bus_channels.iter().find(|(_, c)| c.cell == cell).map(|(id, _)| format!("bus {id:?}"));
+        strip.or_else(bus).unwrap_or_else(|| format!("a strip or bus that is gone (cell {cell})"))
+    }
+
+    /// Logs the timed blocks the audio thread handed over.
+    fn log_block_times(&mut self) {
+        for t in self.take_block_times() {
+            let mut why = Vec::new();
+            match t.since_change {
+                0 => why.push(format!(
+                    "it took {} plan(s) and {} stage swap(s), {} strip(s) before and {} after",
+                    t.plans, t.stage_swaps, t.strips_before, t.strips_after
+                )),
+                n if n <= TIMED_AFTER_CHANGE => why.push(format!("{n} block(s) after a change")),
+                _ => {}
+            }
+            if t.longest {
+                why.push("the longest so far".to_owned());
+            }
+            if t.woke_late > self.clock.frequency() * i64::from(PERIOD_FRAMES) / i64::from(SAMPLE_RATE) / 2 {
+                why.push("woken more than half a period late".to_owned());
+            }
+            let on_processor = match t.on_processor {
+                ticks if ticks >= 0 => format!(", {:.3} ms of it on a processor", self.ms(ticks)),
+                _ => String::new(),
+            };
+            let dearest: Vec<String> = t
+                .dearest
+                .iter()
+                .filter(|call| call.2 > 0)
+                .map(|(cell, slot, ticks)| format!("{} slot {slot} {:.3} ms", self.cell_name(*cell), self.ms(*ticks)))
+                .collect();
+            let lost = if t.lost > 0 { format!("; {} timed block(s) before it were dropped", t.lost) } else { String::new() };
+            log::info!(
+                "block times: block {} (this thread's {}th; {}) took {:.3} ms{on_processor}, woken {:.2} ms after its time: changes {:.3}, sources {:.3}, strip stages {:.3}, mixing {:.3}, bus stages {:.3}, sinks {:.3}, meters {:.3}, publishing {:.3} ms; dearest stage calls: {}{lost}",
+                t.block,
+                t.nth,
+                why.join("; "),
+                self.ms(t.total),
+                self.ms(t.woke_late),
+                self.ms(t.changes),
+                self.ms(t.sources),
+                self.ms(t.strip_stages),
+                self.ms(t.mixing),
+                self.ms(t.bus_stages),
+                self.ms(t.sinks),
+                self.ms(t.meters),
+                self.ms(t.publishing),
+                if dearest.is_empty() { "none".to_owned() } else { dearest.join(", ") },
+            );
+        }
+    }
+
     fn report(&mut self) {
         if let Some(by) = self.late.grown(self.stats.late.load(Ordering::Acquire)) {
             // Which of the two it was: the system woke the thread late, or
@@ -1572,6 +1895,17 @@ impl Engine {
                 self.ms(self.stats.late_behind.load(Ordering::Relaxed))
             );
         }
+        if let Some(by) = self.near_late.grown(self.stats.near_late.load(Ordering::Acquire)) {
+            // No fault by itself: nothing was skipped. It is what a lone
+            // glitch on a capture endpoint has beside it in the log.
+            log::info!(
+                "the audio thread woke more than half a period late, yet in its own period, {by} time(s) (the last time {:.1} ms after its time: woken {:.1} ms after the time it asked for, and its work before had run {:.1} ms past that block's time)",
+                self.ms(self.stats.near_late_by.load(Ordering::Relaxed)),
+                self.ms(self.stats.near_late_slept.load(Ordering::Relaxed)),
+                self.ms(self.stats.near_late_behind.load(Ordering::Relaxed))
+            );
+        }
+        self.log_block_times();
         if let Some(by) = self.long_work.grown(self.stats.long_work.load(Ordering::Relaxed)) {
             log::warn!(
                 "the audio thread's work took longer than a period {by} time(s); the longest so far took {:.1} ms",

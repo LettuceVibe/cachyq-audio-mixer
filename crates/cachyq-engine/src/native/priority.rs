@@ -20,3 +20,18 @@ pub fn join_pro_audio(wanted: bool) -> ProAudio {
         _registration: if wanted { super::win::clock::Registration::pro_audio() } else { None },
     }
 }
+
+/// The processor cycles the calling thread has used so far, where the
+/// system counts them (Windows: `QueryThreadCycleTime`, which leaves out
+/// the time the thread was taken off its processor and the time interrupts
+/// took); 0 elsewhere. Real-time safe: no allocation, no lock.
+pub fn thread_cycles() -> u64 {
+    #[cfg(windows)]
+    {
+        super::win::clock::thread_cycles()
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
