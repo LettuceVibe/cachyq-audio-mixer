@@ -18,6 +18,7 @@ pub mod apps;
 pub mod bench;
 pub mod devices;
 pub mod engine;
+pub mod heard;
 pub mod keep;
 pub mod linking;
 pub mod meter;

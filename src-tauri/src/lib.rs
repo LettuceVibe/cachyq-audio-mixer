@@ -28,6 +28,7 @@ pub mod restart;
 pub mod run_key;
 pub mod session_events;
 pub mod state_cell;
+pub mod tray_presence;
 pub mod supervisor;
 pub mod tiled;
 pub mod webview_band;
@@ -124,6 +125,8 @@ pub fn run() {
             commands::set_window_move_handle,
             commands::get_window_tiled,
             commands::get_global_keys,
+            commands::get_tray,
+            commands::quit,
             commands::set_gain,
             commands::set_mute,
             commands::set_solo,
@@ -161,10 +164,11 @@ pub fn run() {
             #[cfg(windows)]
             win::on_window_event(window, event);
             if let WindowEvent::CloseRequested { api, .. } = event {
-                // Closing hides to the tray; the engine and devices stay.
+                // Closing hides to the tray, or minimises with no tray; the
+                // engine and devices stay.
                 api.prevent_close();
                 if let Some(shell) = window.app_handle().try_state::<Arc<Shell>>() {
-                    shell.apply(window.app_handle(), on_close_request());
+                    shell.apply(window.app_handle(), on_close_request(tray_presence::present()));
                 }
             }
         })

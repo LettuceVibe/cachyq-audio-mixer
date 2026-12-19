@@ -128,6 +128,9 @@ struct AppTap {
     stream: StreamId,
     acc: Arc<Accumulator>,
     strip: u32,
+    /// On a mini strip: feeds the meter frame. Other taps serve only the
+    /// last-heard times (chapter 20 §12.9).
+    mini: bool,
     app: String,
     name: String,
 }
@@ -275,6 +278,9 @@ struct Engine {
     profiles_sent: Vec<String>,
     streams_sent: Vec<ProgramStream>,
     apps_sent: Vec<cachyq_protocol::AvailableApp>,
+    /// When each app was last heard, and the quiet list last sent (§12.9).
+    heard: crate::heard::Heard,
+    quiet_sent: Vec<String>,
 
     // ---- the graph ----
     built: bool,
@@ -388,6 +394,8 @@ impl Engine {
             profiles_sent: Vec::new(),
             streams_sent: Vec::new(),
             apps_sent: Vec::new(),
+            heard: crate::heard::Heard::default(),
+            quiet_sent: Vec::new(),
             built: false,
             linker: Linker::new(),
             app_linker: Linker::new(),
@@ -1695,16 +1703,17 @@ impl Engine {
     // Mini strips and meters (chapter 20 §9, §12.7)
     // =======================================================================
 
-    /// Playback streams on mini strips: (stream, strip, program).
-    fn mini_streams(&self) -> Vec<(u32, u32, String)> {
-        let minis: Vec<(u32, String)> = self
+    /// Playback streams on virtual strips, mini or not (chapter 20 §12.7,
+    /// §12.9): (stream, strip, program, mini).
+    fn tapped_streams(&self) -> Vec<(u32, u32, String, bool)> {
+        let sinks: Vec<(u32, String, bool)> = self
             .mixer
             .strips
             .iter()
-            .filter(|s| s.mini && s.kind == StripKind::Virtual)
-            .map(|s| (s.id, strip_nodes(s.id, s.kind).control))
+            .filter(|s| s.kind == StripKind::Virtual)
+            .map(|s| (s.id, strip_nodes(s.id, s.kind).control, s.mini))
             .collect();
-        if minis.is_empty() {
+        if sinks.is_empty() {
             return Vec::new();
         }
         let mut out = Vec::new();
@@ -1714,21 +1723,24 @@ impl Engine {
                 continue;
             }
             let peers = self.peers(*id);
-            let Some((strip, _)) = minis.iter().find(|(_, sink)| peers.contains(sink)) else { continue };
+            let Some((strip, _, mini)) = sinks.iter().find(|(_, sink, _)| peers.contains(sink)) else { continue };
             let Some(app) = self.program_of(*id) else { continue };
-            out.push((*id, *strip, app));
+            out.push((*id, *strip, app, *mini));
         }
         out
     }
 
     /// Per-app taps and gains brought up to date.
     fn update_minis(&mut self) {
-        let wanted = self.mini_streams();
-        // Taps: drop those whose stream left, changed strip or program.
+        let tapped = self.tapped_streams();
+        // Taps: drop those whose stream left, changed strip or program, or
+        // whose strip turned mini or back.
         let stale: Vec<u32> = self
             .app_taps
             .iter()
-            .filter(|(s, t)| !wanted.iter().any(|(ws, wst, wa)| ws == *s && *wst == t.strip && *wa == t.app))
+            .filter(|(s, t)| {
+                !tapped.iter().any(|(ws, wst, wa, wm)| ws == *s && *wst == t.strip && *wa == t.app && *wm == t.mini)
+            })
             .map(|(s, _)| *s)
             .collect();
         for s in stale {
@@ -1736,7 +1748,7 @@ impl Engine {
                 self.conn.destroy_stream(t.stream);
             }
         }
-        for (stream, strip, app) in &wanted {
+        for (stream, strip, app, mini) in &tapped {
             if self.app_taps.contains_key(stream) {
                 continue;
             }
@@ -1744,13 +1756,16 @@ impl Engine {
             let acc = Arc::new(Accumulator::new());
             match self.conn.create_tap(&name, acc.clone()) {
                 Ok(id) => {
-                    self.app_taps.insert(*stream, AppTap { stream: id, acc, strip: *strip, app: app.clone(), name });
+                    self.app_taps.insert(*stream, AppTap { stream: id, acc, strip: *strip, mini: *mini, app: app.clone(), name });
                 }
                 Err(e) => log::warn!("per-app tap {name} failed: {e}"),
             }
         }
         self.relink_app_taps();
-        // Gains: written only when the value changes; back to unity once.
+        // Gains (mini strips only): written only when the value changes;
+        // back to unity once.
+        let wanted: Vec<(u32, u32, String)> =
+            tapped.into_iter().filter(|t| t.3).map(|(s, st, a, _)| (s, st, a)).collect();
         let ids: Vec<u32> = self.streams.keys().copied().collect();
         for id in ids {
             let want = wanted.iter().find(|(s, _, _)| *s == id).and_then(|(_, strip, app)| {
@@ -1800,15 +1815,21 @@ impl Engine {
         let drain = |t: Option<&TapRec>| t.map(|t| t.acc.drain()).unwrap_or_else(silent);
         let strips: Vec<Levels> = self.mixer.strips.iter().map(|s| drain(self.taps.get(&strip_tap(s.id)))).collect();
         let buses: Vec<Levels> = self.mixer.buses.iter().map(|b| drain(self.taps.get(&bus_tap(b.id)))).collect();
-        let per_stream: Vec<StreamLevels> = self
-            .app_taps
-            .values()
-            .map(|t| StreamLevels { strip: t.strip, app: t.app.clone(), levels: t.acc.drain() })
+        let now = Instant::now();
+        let mut per_stream: Vec<StreamLevels> = Vec::new();
+        for t in self.app_taps.values() {
+            let levels = t.acc.drain();
             // Only audio actually playing into the strip makes an entry
             // (chapter 20 §9.3): a tap that read nothing or pure silence
             // since the last frame is left out.
-            .filter(|l| l.levels.iter().any(|v| *v > FLOOR_DB))
-            .collect();
+            if !levels.iter().any(|v| *v > FLOOR_DB) {
+                continue;
+            }
+            self.heard.note(&t.app, now);
+            if t.mini {
+                per_stream.push(StreamLevels { strip: t.strip, app: t.app.clone(), levels });
+            }
+        }
         let frame = MeterFrame { seq: self.frames.take(), strips, buses, apps: app_entries(&per_stream) };
         self.send(EngineEvent::Meters(frame));
     }
@@ -1818,9 +1839,11 @@ impl Engine {
     fn refresh_lists(&mut self) {
         let streams = self.stream_list();
         let apps = self.app_list();
-        if streams != self.streams_sent || apps != self.apps_sent {
+        let quiet = self.heard.quiet(&apps, Instant::now());
+        if streams != self.streams_sent || apps != self.apps_sent || quiet != self.quiet_sent {
             self.streams_sent = streams;
             self.apps_sent = apps;
+            self.quiet_sent = quiet;
             let state = self.state(false);
             self.send(EngineEvent::State(state));
         }
@@ -1832,6 +1855,15 @@ impl Engine {
         }
         self.learn();
         self.update_minis();
+        // Meters off: the taps are still judged for hearing (§12.9).
+        if !self.meters_enabled {
+            let now = Instant::now();
+            for t in self.app_taps.values() {
+                if t.acc.drain().iter().any(|v| *v > FLOOR_DB) {
+                    self.heard.note(&t.app, now);
+                }
+            }
+        }
         if self.dirty {
             self.save_now();
         }
@@ -1911,6 +1943,7 @@ impl Engine {
             devices: self.devices_sent.clone(),
             streams: self.streams_sent.clone(),
             apps: self.apps_sent.clone(),
+            quiet_apps: self.quiet_sent.clone(),
             profile_name: self.profile_name.clone(),
             profiles: self.profiles_sent.clone(),
             take_default_output: self.take_default_output,

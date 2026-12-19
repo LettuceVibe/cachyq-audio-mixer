@@ -21,6 +21,7 @@
   import KeyBinds from "./components/KeyBinds.svelte";
   import StripRack from "./components/StripRack.svelte";
   import { startHotkeys } from "./lib/state/hotkeys";
+  import { watchTray } from "./lib/state/tray.svelte";
   import TopBar from "./components/TopBar.svelte";
   import VoiceColorPanel from "./components/VoiceColorPanel.svelte";
 
@@ -30,8 +31,14 @@
     void prefs.init();
     void mixer.start();
     void rememberWindowSize().catch(() => undefined);
+    // Whether there is a tray icon (chapter 30 §7.4).
+    const stopTray = watchTray();
     // The MUTE and SOLO keys bound in Easy route.
-    return startHotkeys();
+    const stopKeys = startHotkeys();
+    return () => {
+      stopTray();
+      stopKeys();
+    };
   });
 
   // The theme colours each meter by its column (chapter 60 §6.3 item 3).

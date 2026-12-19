@@ -6,6 +6,7 @@
   import { mixer } from "../lib/state/mixer.svelte";
   import { prefs } from "../lib/state/prefs.svelte";
   import { ui } from "../lib/state/ui.svelte";
+  import { quitApp, tray } from "../lib/state/tray.svelte";
   import PopMenu from "./PopMenu.svelte";
 
   let open = $state(false);
@@ -96,6 +97,10 @@
   <div class="mlabel">Engine</div>
   <button class="mi" onclick={() => run(() => void mixer.restartEngine())}>Restart audio engine</button>
   <button class="mi danger" onclick={resetMixer}>{resetArmed ? "Click again to reset" : "Reset mixer to defaults"}</button>
+  {#if !tray.present}
+    <!-- No tray icon, so no tray Quit (chapter 10 §10). -->
+    <button class="mi" onclick={() => run(() => void quitApp())}>Quit</button>
+  {/if}
 </PopMenu>
 
 <style>

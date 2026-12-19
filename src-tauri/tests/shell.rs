@@ -194,9 +194,16 @@ fn s05_commands_without_an_engine_fail() {
 #[test]
 fn s06_window_events() {
     let args = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let close = on_close_request();
+    let close = on_close_request(true);
     for a in [WindowAction::PreventClose, WindowAction::Hide, WindowAction::MetersEnabled(false)] {
         assert!(close.contains(&a), "close: {close:?}");
+    }
+    // No tray: minimised, meters left on, never hidden (chapter 30 §7.5).
+    let close = on_close_request(false);
+    assert_eq!(close, [WindowAction::PreventClose, WindowAction::Minimize]);
+    let missing = on_tray_missing_while_hidden();
+    for a in [WindowAction::Show, WindowAction::Minimize, WindowAction::MetersEnabled(true)] {
+        assert!(missing.contains(&a), "tray missing: {missing:?}");
     }
     let show = on_show_mixer();
     for a in [WindowAction::Show, WindowAction::Focus, WindowAction::MetersEnabled(true)] {

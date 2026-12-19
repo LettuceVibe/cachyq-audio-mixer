@@ -45,7 +45,7 @@
     }
     const kind: StreamKind = strip ? "playback" : "record";
     const node = strip ? stripNode(strip.id) : bus ? busNode(bus.id) : "";
-    const menu = appMenu(mixer.apps, kind, node);
+    const menu = appMenu(mixer.apps, kind, node, mixer.quietApps);
     const here = new Set(menu.selected);
     const options: Option[] = [
       {

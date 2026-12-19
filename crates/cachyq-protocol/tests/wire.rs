@@ -108,6 +108,7 @@ fn sample_state() -> AppState {
             playback_target: None,
             record_target: Some("cachyq.bus.b1".into()),
         }],
+        quiet_apps: vec!["bin:discord".into()],
         profile_name: "Default".into(),
         profiles: vec!["Default".into()],
         take_default_output: true,
@@ -128,7 +129,7 @@ fn w01_state_serialises_with_camel_case_keys() {
     assert_eq!(
         keys_of(&v),
         sorted(vec![
-            "strips", "buses", "devices", "streams", "apps", "profileName", "profiles", "takeDefaultOutput",
+            "strips", "buses", "devices", "streams", "apps", "quietApps", "profileName", "profiles", "takeDefaultOutput",
             "miniMode", "order"
         ])
     );
@@ -212,7 +213,7 @@ fn w05_absent_optional_fields_decode_as_empty() {
     let state: AppState = from_json(json!({
         "strips": [], "buses": [], "devices": [], "profileName": "Default", "takeDefaultOutput": false
     }));
-    assert!(state.streams.is_empty() && state.apps.is_empty() && state.profiles.is_empty());
+    assert!(state.streams.is_empty() && state.apps.is_empty() && state.quiet_apps.is_empty() && state.profiles.is_empty());
     assert!(!state.mini_mode);
     assert_eq!(state.order, RackOrder::default());
 }

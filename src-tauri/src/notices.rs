@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn the_system_device_name_follows_the_strips_label() {
         assert_eq!(system_device_name(None), "CachyQ (System)");
-        let mut state = AppState { strips: vec![], buses: vec![], devices: vec![], streams: vec![], apps: vec![], profile_name: String::new(), profiles: vec![], take_default_output: false, mini_mode: false, order: Default::default() };
+        let mut state = AppState { strips: vec![], buses: vec![], devices: vec![], streams: vec![], apps: vec![], quiet_apps: vec![], profile_name: String::new(), profiles: vec![], take_default_output: false, mini_mode: false, order: Default::default() };
         assert_eq!(system_device_name(Some(&state)), "CachyQ (System)");
         state.strips.push(strip(1, StripKind::Virtual, "Discord"));
         state.strips.push(strip(2, StripKind::Virtual, "SYSTEM"));

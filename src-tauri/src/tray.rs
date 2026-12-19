@@ -96,10 +96,12 @@ impl Tray for MixerTray {
 
     fn watcher_online(&self) {
         log::info!("tray: registered with the status notifier watcher");
+        crate::tray_presence::set(&self.app, true);
     }
 
     fn watcher_offline(&self, reason: OfflineReason) -> bool {
         log::info!("tray: no status notifier host ({reason:?}); running without a tray icon until one appears");
+        crate::tray_presence::set(&self.app, false);
         // Keep the service, so the icon appears when a host does.
         true
     }
@@ -110,7 +112,7 @@ impl Tray for MixerTray {
 pub fn start(shell: Arc<Shell>, app: AppHandle, pictures: &[Picture]) {
     let icons = argb_icons(pictures);
     let in_flatpak = std::env::var("FLATPAK_ID").is_ok_and(|v| !v.is_empty());
-    let tray = MixerTray { shell, app, icons };
+    let tray = MixerTray { shell, app: app.clone(), icons };
     // Inside the sandbox only names under the app id may be owned, so the
     // item registers under its connection's unique name instead.
     let spawned = tray.disable_dbus_name(in_flatpak).assume_sni_available(true).spawn();
@@ -118,8 +120,12 @@ pub fn start(shell: Arc<Shell>, app: AppHandle, pictures: &[Picture]) {
         // The service runs on its own thread; the handle is kept to change the icon.
         Ok(handle) => {
             let _ = RUNNING.set(handle);
+            crate::tray_presence::started(&app);
         }
-        Err(e) => log::info!("tray: not available ({e}); running without a tray icon"),
+        Err(e) => {
+            log::info!("tray: not available ({e}); running without a tray icon");
+            crate::tray_presence::set(&app, false);
+        }
     }
 }
 

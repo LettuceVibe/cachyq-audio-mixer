@@ -11,6 +11,8 @@ pub enum WindowAction {
     Hide,
     Show,
     Unminimize,
+    /// Minimise to the task bar (no tray: chapter 30 §7.4, §7.5).
+    Minimize,
     Focus,
     /// Send "meters enabled" to the engine.
     MetersEnabled(bool),
@@ -26,9 +28,20 @@ fn bring_forward() -> Vec<WindowAction> {
     vec![WindowAction::Show, WindowAction::Unminimize, WindowAction::Focus, WindowAction::MetersEnabled(true)]
 }
 
-/// The user closed the window.
-pub fn on_close_request() -> Vec<WindowAction> {
-    vec![WindowAction::PreventClose, WindowAction::Hide, WindowAction::MetersEnabled(false)]
+/// The user closed the window: hidden to the tray, or, with no tray icon,
+/// minimised with meters left on (chapter 30 §7.5).
+pub fn on_close_request(tray: bool) -> Vec<WindowAction> {
+    if tray {
+        vec![WindowAction::PreventClose, WindowAction::Hide, WindowAction::MetersEnabled(false)]
+    } else {
+        vec![WindowAction::PreventClose, WindowAction::Minimize]
+    }
+}
+
+/// The tray was found missing while the window is hidden: show it minimised,
+/// so the task bar or dock can bring it back (chapter 30 §7.4).
+pub fn on_tray_missing_while_hidden() -> Vec<WindowAction> {
+    vec![WindowAction::Show, WindowAction::Minimize, WindowAction::MetersEnabled(true)]
 }
 
 /// The tray's "Show mixer".

@@ -70,6 +70,8 @@ export class MixerStore {
   devices = $state<Device[]>([]);
   streams = $state<ProgramStream[]>([]);
   apps = $state<AvailableApp[]>([]);
+  /** Apps not heard for 60 s: the apps menu leaves them out (chapter 10 §5.4). */
+  quietApps = $state<string[]>([]);
   profileName = $state("");
   profiles = $state<string[]>([]);
   takeDefaultOutput = $state(false);
@@ -207,6 +209,7 @@ export class MixerStore {
     this.devices = copy(state.devices ?? []);
     this.streams = copy(state.streams ?? []);
     this.apps = copy(state.apps ?? []);
+    this.quietApps = [...(state.quietApps ?? [])];
     this.profileName = state.profileName;
     this.profiles = [...(state.profiles ?? [])];
     this.takeDefaultOutput = state.takeDefaultOutput;

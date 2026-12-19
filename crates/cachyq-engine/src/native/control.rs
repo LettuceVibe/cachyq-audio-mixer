@@ -1828,6 +1828,8 @@ impl Control {
             devices: self.devices_sent.clone(),
             streams: self.streams_sent.clone(),
             apps: self.apps_sent.clone(),
+            // Not kept on Windows yet (chapter 20 §12.9).
+            quiet_apps: Vec::new(),
             profile_name: self.profile_name.clone(),
             profiles: self.profiles_sent.clone(),
             take_default_output: self.take_default_output,

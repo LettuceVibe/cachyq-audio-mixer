@@ -266,6 +266,7 @@ impl Shell {
                     WindowAction::Hide => w.hide(),
                     WindowAction::Show => w.show(),
                     WindowAction::Unminimize => w.unminimize(),
+                    WindowAction::Minimize => w.minimize(),
                     WindowAction::Focus => w.set_focus(),
                     WindowAction::MetersEnabled(_) | WindowAction::PreventClose => Ok(()),
                 };

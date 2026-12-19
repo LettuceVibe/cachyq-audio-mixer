@@ -37,4 +37,12 @@ describe("appMenu", () => {
     expect(menu.selected).toEqual(["discord"]);
     expect(menu.options.map((o) => o.note)).toEqual([undefined, "recording", undefined]);
   });
+
+  it("leaves quiet apps out of the playback list, ticked or not, and keeps them for recording", () => {
+    const quiet = ["brave", "steam"];
+    const menu = appMenu(apps, "playback", "cachyq.strip.2", quiet);
+    expect(menu.options.map((o) => o.label)).toEqual(["Discord"]);
+    expect(menu).toMatchObject({ selected: [], display: "no apps" });
+    expect(appMenu(apps, "record", "cachyq.bus.b1", quiet).options).toHaveLength(3);
+  });
 });

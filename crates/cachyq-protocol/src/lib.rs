@@ -364,6 +364,8 @@ pub struct AppState {
     pub devices: Vec<Device>,
     pub streams: Vec<ProgramStream>,
     pub apps: Vec<AvailableApp>,
+    /// The apps of `apps` not heard for 60 s, sorted (chapter 20 §12.9).
+    pub quiet_apps: Vec<String>,
     pub profile_name: String,
     pub profiles: Vec<String>,
     pub take_default_output: bool,

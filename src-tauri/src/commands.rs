@@ -57,6 +57,21 @@ pub async fn set_ui_prefs(app: tauri::AppHandle, shell: Shared<'_>, prefs: UiPre
     .map_err(|e| e.to_string())?
 }
 
+/// Whether a tray icon is shown now (chapter 30 §7.4).
+#[tauri::command]
+pub fn get_tray() -> bool {
+    crate::tray_presence::present()
+}
+
+/// Quits through the normal exit path, as the tray's Quit does (chapter 30
+/// §7.2, §7.5); offered by the page only while there is no tray.
+#[tauri::command]
+pub fn quit(app: tauri::AppHandle, shell: Shared<'_>) {
+    let shell = shell.inner().clone();
+    // The exit path waits; the command must not.
+    std::thread::spawn(move || shell.leave(&app));
+}
+
 /// Whether the shell reads the Easy route keys from the keyboard devices, and which.
 #[tauri::command]
 pub fn get_global_keys(keys: State<'_, crate::global_keys::GlobalKeys>) -> crate::global_keys::Status {

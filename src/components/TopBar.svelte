@@ -16,6 +16,7 @@
   import { placeWordmark } from "../lib/utils/banner";
   import { DragStarter } from "../lib/utils/dragStart";
   import { bringsOverlay, onBareBar, OVERLAY_SELECTOR } from "../lib/utils/moveHandle";
+  import { tray } from "../lib/state/tray.svelte";
   import { closeWindow, minimizeWindow, setMoveHandle, startWindowDrag, toggleMaximize, watchMaximized } from "../lib/window";
   import { prefs } from "../lib/state/prefs.svelte";
   import { mainColorOf, mainDimOf } from "../lib/utils/mainColor";
@@ -181,7 +182,7 @@
         >
       {/if}
     </button>
-    <button class="win close" title="Close to the tray (the mixer keeps running)" aria-label="Close" onclick={() => void closeWindow()}>
+    <button class="win close" title={tray.present ? "Close to the tray (the mixer keeps running)" : "Minimise (no tray icon; the mixer keeps running)"} aria-label="Close" onclick={() => void closeWindow()}>
       <svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" stroke-width="1.25" /></svg>
     </button>
       </div>

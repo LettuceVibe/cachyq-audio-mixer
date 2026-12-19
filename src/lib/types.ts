@@ -119,6 +119,8 @@ export interface AppState {
   devices: Device[];
   streams?: ProgramStream[];
   apps?: AvailableApp[];
+  /** App ids not heard for 60 s (chapter 20 §12.9); absent from older engines. */
+  quietApps?: string[];
   profileName: string;
   profiles?: string[];
   takeDefaultOutput: boolean;
