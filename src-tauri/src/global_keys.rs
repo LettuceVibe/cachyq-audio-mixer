@@ -79,6 +79,11 @@ pub fn shortcuts(route: &EasyRoute) -> Vec<Shortcut> {
 /// `CTRL+SHIFT+m`): the XDG shortcuts format, modifiers CTRL, ALT, SHIFT and
 /// LOGO, then an xkb key name. None for a key with no known name; the desktop
 /// then asks the user for one.
+///
+/// A number-pad key also carries NUM (`Numpad5` → `NUM+KP_5`): KDE's portal
+/// reads NUM as Qt's keypad flag and does not add it for a `KP_` name by
+/// itself, so without it the shortcut lands on the main-row key (`KP_Decimal`
+/// was stored as `.`, and the number-pad `.` never fired it).
 pub fn trigger(name: &str) -> Option<String> {
     let mut parts: Vec<&str> = name.split('+').collect();
     let code = parts.pop()?;
@@ -93,6 +98,9 @@ pub fn trigger(name: &str) -> Option<String> {
         });
     }
     let key = keysym(code)?;
+    if code.starts_with("Numpad") {
+        out.push("NUM");
+    }
     out.push(&key);
     Some(out.join("+"))
 }
@@ -459,8 +467,9 @@ mod tests {
         assert_eq!(trigger("Ctrl+KeyM").as_deref(), Some("CTRL+m"));
         assert_eq!(trigger("Ctrl+Alt+Shift+Super+Digit1").as_deref(), Some("CTRL+ALT+SHIFT+LOGO+1"));
         assert_eq!(trigger("F13").as_deref(), Some("F13"));
-        assert_eq!(trigger("Numpad5").as_deref(), Some("KP_5"));
-        assert_eq!(trigger("Shift+NumpadAdd").as_deref(), Some("SHIFT+KP_Add"));
+        assert_eq!(trigger("Numpad5").as_deref(), Some("NUM+KP_5"));
+        assert_eq!(trigger("Shift+NumpadAdd").as_deref(), Some("SHIFT+NUM+KP_Add"));
+        assert_eq!(trigger("NumpadDecimal").as_deref(), Some("NUM+KP_Decimal"));
         assert_eq!(trigger("ArrowUp").as_deref(), Some("Up"));
         assert_eq!(trigger("Alt+Backquote").as_deref(), Some("ALT+grave"));
         assert_eq!(trigger("PageDown").as_deref(), Some("Next"));
