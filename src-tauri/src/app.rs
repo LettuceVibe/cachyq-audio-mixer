@@ -56,6 +56,10 @@ pub struct Shell {
     notes: Mutex<Sender<Note>>,
     clock: Instant,
     leaving: AtomicBool,
+    /// Whether the window rules last hid the window (true until start-up
+    /// shows it). Kept here because the toolkit carries out a show later than
+    /// it is asked for, so asking the window would answer "hidden" too early.
+    hidden: AtomicBool,
     /// Fires (or disconnects) when the newest engine's event stream has ended.
     stream_done: Mutex<Option<mpsc::Receiver<()>>>,
     /// The newest engine's start-step record (chapter 30 §7.17).
@@ -243,6 +247,11 @@ impl Shell {
         crate::win::remove_toast_icon(app);
     }
 
+    /// Whether the window rules last hid the window.
+    pub fn window_hidden(&self) -> bool {
+        self.hidden.load(Ordering::SeqCst)
+    }
+
     /// Applies the window rules' steps (chapter 30 §7.4–§7.6). Window calls
     /// are queued to the interface thread, never waited for.
     pub fn apply(&self, app: &AppHandle, actions: Vec<WindowAction>) {
@@ -250,6 +259,14 @@ impl Shell {
         for a in actions {
             match a {
                 WindowAction::MetersEnabled(on) => self.set_meters(on),
+                WindowAction::Hide => {
+                    self.hidden.store(true, Ordering::SeqCst);
+                    window_steps.push(a);
+                }
+                WindowAction::Show => {
+                    self.hidden.store(false, Ordering::SeqCst);
+                    window_steps.push(a);
+                }
                 // The close request is cancelled by the caller, which holds it.
                 WindowAction::PreventClose => {}
                 step => window_steps.push(step),
@@ -326,6 +343,7 @@ pub fn start(app: &AppHandle, prefs: PrefsFile, hidden: bool, marked: bool) -> A
         notes: Mutex::new(tx),
         clock: Instant::now(),
         leaving: AtomicBool::new(false),
+        hidden: AtomicBool::new(true),
         stream_done: Mutex::new(None),
         steps: Mutex::new(None),
         policy: Mutex::new(None),

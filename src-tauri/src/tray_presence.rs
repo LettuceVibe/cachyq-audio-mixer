@@ -13,7 +13,6 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::app::Shell;
 use crate::window_policy::on_tray_missing_while_hidden;
-use crate::MAIN_WINDOW;
 
 /// The tray notice: `{ "present": p }`.
 pub const EVENT_TRAY: &str = "tray";
@@ -56,15 +55,10 @@ fn announce(app: &AppHandle, on: bool) {
         return;
     }
     // A window hidden now (start with --minimized, or a host that went away)
-    // would have no way back: show it minimised.
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let Some(w) = handle.get_webview_window(MAIN_WINDOW) else { return };
-        if w.is_visible().unwrap_or(true) {
-            return;
-        }
-        if let Some(shell) = handle.try_state::<std::sync::Arc<Shell>>() {
-            shell.apply(&handle, on_tray_missing_while_hidden());
-        }
-    });
+    // would have no way back: show it minimised. A window start-up has asked
+    // to show counts as shown, though the toolkit may not have shown it yet.
+    let Some(shell) = app.try_state::<std::sync::Arc<Shell>>() else { return };
+    if shell.window_hidden() {
+        shell.apply(app, on_tray_missing_while_hidden());
+    }
 }
