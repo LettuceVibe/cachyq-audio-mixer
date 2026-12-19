@@ -87,10 +87,9 @@ export function patchKeys(old: StripKeys | undefined, patch: Partial<StripKeys>)
   return stock ? null : next;
 }
 
-/** The shell's id for a control registered with the desktop portal
+/** The id the shell reports a bound control's key under
  *  (src-tauri/src/global_keys.rs): `mute|KeyN|in:Mic`. The bound key is part
- *  of the id: a desktop keeps the trigger it first stored for an id (KDE
- *  does), so a new key has to be a new shortcut. */
+ *  of the id, so a report from an older bind of the control is ignored. */
 export const shortcutId = (control: "mute" | "solo", key: string, column: string): string =>
   `${control}|${key}|${column}`;
 
