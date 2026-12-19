@@ -43,7 +43,7 @@ function onKeyDown(e: KeyboardEvent): void {
   if (binding.active || e.repeat || typing(e.target)) return;
   const name = keyName(e);
   if (!name) return;
-  const actions = actionsFor(prefs.easyRoute.strips, name).filter((a) => !portalBound.has(shortcutId(a.control, a.column)));
+  const actions = actionsFor(prefs.easyRoute.strips, name).filter((a) => !portalBound.has(shortcutId(a.control, name, a.column)));
   if (actions.length === 0) return;
   e.preventDefault();
   for (const a of actions) {
@@ -87,7 +87,8 @@ export function onGlobalKey(id: string, down: boolean): void {
   if (binding.active) return;
   const k = prefs.easyRoute.strips[c.column];
   const key = c.control === "mute" ? k?.muteKey : k?.soloKey;
-  if (!k || !key) return;
+  // A shortcut left from an older bind of this control does nothing.
+  if (!k || !key || key !== c.key) return;
   const hold = c.control === "mute" ? k.muteHold : k.soloHold;
   apply(c.column, c.control, hold, true);
   if (hold) globalHeld.add(id);

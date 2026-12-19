@@ -38,42 +38,50 @@ describe("Easy route keys through the desktop portal", () => {
   });
 
   it("uses the shell's shortcut ids", () => {
-    expect(shortcutId("mute", "in:Mic")).toBe("mute|in:Mic");
-    expect(parseShortcutId("solo|in:Game|1")).toEqual({ control: "solo", column: "in:Game|1" });
-    expect(parseShortcutId("gain|in:Mic")).toBeNull();
-    expect(parseShortcutId("mute|bus:A1")).toBeNull();
+    expect(shortcutId("mute", "Ctrl+KeyM", "in:Mic")).toBe("mute|Ctrl+KeyM|in:Mic");
+    expect(parseShortcutId("solo|KeyN|in:Game|1")).toEqual({ control: "solo", key: "KeyN", column: "in:Game|1" });
+    expect(parseShortcutId("gain|KeyN|in:Mic")).toBeNull();
+    expect(parseShortcutId("mute|KeyN|bus:A1")).toBeNull();
+    expect(parseShortcutId("mute|in:Mic")).toBeNull();
     expect(parseShortcutId("nothing")).toBeNull();
   });
 
   it("a hold control is on from the press to the release", () => {
-    onGlobalKey("mute|in:Mic", true);
+    onGlobalKey("mute|Ctrl+KeyM|in:Mic", true);
     expect(mic.mute).toBe(true);
-    onGlobalKey("mute|in:Mic", false);
+    onGlobalKey("mute|Ctrl+KeyM|in:Mic", false);
     expect(mic.mute).toBe(false);
   });
 
   it("a toggle flips on the press and ignores the release", () => {
-    onGlobalKey("solo|in:Mic", true);
-    onGlobalKey("solo|in:Mic", false);
+    onGlobalKey("solo|KeyS|in:Mic", true);
+    onGlobalKey("solo|KeyS|in:Mic", false);
     expect(mic.solo).toBe(true);
-    onGlobalKey("solo|in:Mic", true);
+    onGlobalKey("solo|KeyS|in:Mic", true);
     expect(mic.solo).toBe(false);
-    onGlobalKey("mute|in:Game|1", true);
+    onGlobalKey("mute|KeyG|in:Game|1", true);
     expect(game.mute).toBe(true);
   });
 
   it("ignores presses while a BIND waits, and unbound controls", () => {
     binding.active = true;
-    onGlobalKey("mute|in:Game|1", true);
+    onGlobalKey("mute|KeyG|in:Game|1", true);
     expect(game.mute).toBe(false);
     binding.active = false;
-    onGlobalKey("solo|in:Game|1", true);
-    onGlobalKey("mute|in:Nobody", true);
+    onGlobalKey("solo|KeyS|in:Game|1", true);
+    onGlobalKey("mute|KeyN|in:Nobody", true);
     expect(game.solo).toBe(false);
   });
 
+  it("ignores a shortcut left from an older key of the control", () => {
+    onGlobalKey("mute|KeyQ|in:Game|1", true);
+    expect(game.mute).toBe(false);
+    onGlobalKey("mute|KeyG|in:Game|1", true);
+    expect(game.mute).toBe(true);
+  });
+
   it("reads the shell's status defensively", () => {
-    expect(asStatus({ portal: true, bound: ["mute|in:Mic", 3] })).toEqual({ portal: true, bound: ["mute|in:Mic"] });
+    expect(asStatus({ portal: true, bound: ["mute|Ctrl+KeyM|in:Mic", 3] })).toEqual({ portal: true, bound: ["mute|Ctrl+KeyM|in:Mic"] });
     expect(asStatus(null)).toEqual({ portal: false, bound: [] });
   });
 });

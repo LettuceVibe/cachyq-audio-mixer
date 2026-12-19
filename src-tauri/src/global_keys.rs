@@ -51,10 +51,33 @@ pub struct Shortcut {
     pub trigger: Option<String>,
 }
 
-/// The shortcut's id for a control of a column: `mute|in:Mic`. The page
-/// splits it at the first `|` (a label may hold one; the control never does).
-pub fn shortcut_id(control: &str, column: &str) -> String {
-    format!("{control}|{column}")
+/// The shortcut's id for a control of a column bound to a key:
+/// `mute|KeyN|in:Mic`. The key is part of the id because a desktop keeps the
+/// trigger it first stored for an id and ignores a later `preferred_trigger`
+/// (KDE does): with the key in the id, binding a new key is a new shortcut,
+/// which the desktop takes with the key asked for. The page splits it at the
+/// first two `|` (a label may hold one; the control and key never do).
+pub fn shortcut_id(control: &str, key: &str, column: &str) -> String {
+    format!("{control}|{key}|{column}")
+}
+
+/// How a key name is shown in the desktop's shortcut list: `Ctrl+KeyM` →
+/// `Ctrl+M`, `Digit1` → `1`, `Numpad5` → `Num 5`, `ArrowUp` → `Up`.
+pub fn key_label(name: &str) -> String {
+    let code = &name[name.rfind('+').map_or(0, |i| i + 1)..];
+    let mods = &name[..name.len() - code.len()];
+    let label = if let Some(c) = code.strip_prefix("Key").filter(|c| c.len() == 1) {
+        c.to_string()
+    } else if let Some(d) = code.strip_prefix("Digit").filter(|d| d.len() == 1) {
+        d.to_string()
+    } else if let Some(n) = code.strip_prefix("Numpad") {
+        format!("Num {n}")
+    } else if let Some(a) = code.strip_prefix("Arrow") {
+        a.to_string()
+    } else {
+        code.to_string()
+    };
+    format!("{mods}{label}")
 }
 
 /// Every bound control of the record, in column order, MUTE before SOLO.
@@ -65,8 +88,8 @@ pub fn shortcuts(route: &EasyRoute) -> Vec<Shortcut> {
         for (control, key) in [("mute", &keys.mute_key), ("solo", &keys.solo_key)] {
             if let Some(key) = key {
                 out.push(Shortcut {
-                    id: shortcut_id(control, column),
-                    description: format!("{} {label}", control.to_uppercase()),
+                    id: shortcut_id(control, key, column),
+                    description: format!("{} {label} ({})", control.to_uppercase(), key_label(key)),
                     trigger: trigger(key),
                 });
             }
@@ -491,11 +514,14 @@ mod tests {
         assert_eq!(
             list,
             [
-                Shortcut { id: "mute|in:Mic".into(), description: "MUTE Mic".into(), trigger: Some("CTRL+m".into()) },
-                Shortcut { id: "solo|in:Mic".into(), description: "SOLO Mic".into(), trigger: None },
+                Shortcut { id: "mute|Ctrl+KeyM|in:Mic".into(), description: "MUTE Mic (Ctrl+M)".into(), trigger: Some("CTRL+m".into()) },
+                Shortcut { id: "solo|Lang1|in:Mic".into(), description: "SOLO Mic (Lang1)".into(), trigger: None },
             ]
         );
-        assert_eq!(shortcut_id("solo", "in:Game|1"), "solo|in:Game|1");
+        assert_eq!(shortcut_id("solo", "KeyN", "in:Game|1"), "solo|KeyN|in:Game|1");
+        assert_eq!(key_label("NumpadDecimal"), "Num Decimal");
+        assert_eq!(key_label("Shift+Digit3"), "Shift+3");
+        assert_eq!(key_label("ArrowUp"), "Up");
     }
 
     /// By hand, on a desktop with the portal (opens and closes a session on

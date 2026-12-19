@@ -88,16 +88,22 @@ export function patchKeys(old: StripKeys | undefined, patch: Partial<StripKeys>)
 }
 
 /** The shell's id for a control registered with the desktop portal
- *  (src-tauri/src/global_keys.rs): `mute|in:Mic`. */
-export const shortcutId = (control: "mute" | "solo", column: string): string => `${control}|${column}`;
+ *  (src-tauri/src/global_keys.rs): `mute|KeyN|in:Mic`. The bound key is part
+ *  of the id: a desktop keeps the trigger it first stored for an id (KDE
+ *  does), so a new key has to be a new shortcut. */
+export const shortcutId = (control: "mute" | "solo", key: string, column: string): string =>
+  `${control}|${key}|${column}`;
 
-/** The control and column of a portal shortcut id, or null for one this page
- *  did not make. Split at the first `|`: a label may hold one. */
-export function parseShortcutId(id: string): { control: "mute" | "solo"; column: string } | null {
-  const at = id.indexOf("|");
-  if (at < 0) return null;
-  const control = id.slice(0, at);
-  const column = id.slice(at + 1);
-  if ((control !== "mute" && control !== "solo") || !column.startsWith("in:")) return null;
-  return { control, column };
+/** The control, key and column of a portal shortcut id, or null for one this
+ *  page did not make. Split at the first two `|`: a label may hold one. */
+export function parseShortcutId(id: string): { control: "mute" | "solo"; key: string; column: string } | null {
+  const a = id.indexOf("|");
+  if (a < 0) return null;
+  const b = id.indexOf("|", a + 1);
+  if (b < 0) return null;
+  const control = id.slice(0, a);
+  const key = id.slice(a + 1, b);
+  const column = id.slice(b + 1);
+  if ((control !== "mute" && control !== "solo") || !key || !column.startsWith("in:")) return null;
+  return { control, key, column };
 }
