@@ -184,7 +184,7 @@ pub fn run() {
             // The icon's neon in the saved MAIN APP colour, from the first frame.
             app_icon::start(&handle, shell.prefs.load().theme.main_color.as_deref());
             tray::start(shell.clone(), handle.clone(), &app_icon::tray_pictures(&app_icon::applied()));
-            // The Easy route keys system-wide, through the desktop portal.
+            // The Easy route keys system-wide, read from the keyboard devices.
             app.manage(global_keys::GlobalKeys::start(handle.clone(), shell.prefs.load().easy_route));
             #[cfg(target_os = "linux")]
             signals::start(shell, handle);

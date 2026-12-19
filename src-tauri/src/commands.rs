@@ -57,7 +57,7 @@ pub async fn set_ui_prefs(app: tauri::AppHandle, shell: Shared<'_>, prefs: UiPre
     .map_err(|e| e.to_string())?
 }
 
-/// Whether the desktop portal holds the Easy route keys, and which.
+/// Whether the shell reads the Easy route keys from the keyboard devices, and which.
 #[tauri::command]
 pub fn get_global_keys(keys: State<'_, crate::global_keys::GlobalKeys>) -> crate::global_keys::Status {
     keys.status()

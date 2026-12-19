@@ -1,7 +1,8 @@
 /** The Easy route keys while another app has the focus (owner request,
- *  2026-11-12): the shell registers them with the desktop portal's
- *  GlobalShortcuts and reports each press and release. Outside the shell, or
- *  with no portal, nothing is reported and the in-window keys do the work. */
+ *  2026-11-12): the shell reads them from the keyboard devices (no key is
+ *  taken from other apps) and reports each press and release. Outside the
+ *  shell, or when it cannot read the devices, nothing is reported and the
+ *  in-window keys do the work. */
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { IS_TAURI } from "./ipc";
@@ -10,7 +11,8 @@ export const GLOBAL_KEY_EVENT = "global-key";
 export const GLOBAL_KEYS_EVENT = "global-keys";
 export const GLOBAL_KEYS_COMMAND = "get_global_keys";
 
-/** Whether the portal holds the keys, and the shortcut ids it gave a trigger. */
+/** Whether the shell reads the keys (`portal`, the earlier name), and the
+ *  shortcut ids it watches. */
 export interface GlobalStatus {
   portal: boolean;
   bound: string[];

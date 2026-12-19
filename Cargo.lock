@@ -500,7 +500,6 @@ dependencies = [
  "toml 0.8.23",
  "webkit2gtk",
  "windows 0.62.2",
- "zbus",
 ]
 
 [[package]]

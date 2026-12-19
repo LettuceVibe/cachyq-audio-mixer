@@ -22,15 +22,16 @@ finish-args:
   - --share=ipc
   - --socket=wayland
   - --socket=fallback-x11
-  - --device=dri
+  # all, not only dri: the Easy route keys system-wide are read from the
+  # keyboard devices (/dev/input/event*, src-tauri/src/global_keys.rs), which
+  # also needs the user in the input group. dri is part of all.
+  - --device=all
   # The mixer builds its virtual devices through PipeWire's native protocol.
   - --filesystem=xdg-run/pipewire-0
   # Realtime scheduling for the in-process audio threads (libpipewire asks rtkit).
   - --system-talk-name=org.freedesktop.RealtimeKit1
   # Tray icon (StatusNotifierItem over D-Bus, no tray libraries): close-to-tray and the "Show mixer" menu.
   - --talk-name=org.kde.StatusNotifierWatcher
-  # The Easy route keys system-wide use org.freedesktop.portal.GlobalShortcuts,
-  # which every sandbox may reach: no permission line is needed for them.
   # "Start at login" writes an entry the desktop session reads (see set_autostart).
   - --filesystem=xdg-config/autostart:create
   # Where lilv finds the LSP plugins built below.

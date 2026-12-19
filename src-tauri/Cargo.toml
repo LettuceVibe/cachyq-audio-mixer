@@ -35,15 +35,13 @@ env_logger = { version = "0.11", default-features = false, features = ["auto-col
 [dev-dependencies]
 
 # Linux only: the tray speaks StatusNotifierItem and DBusMenu itself (Unlicense),
-# the Easy route keys go through the desktop portal (zbus, MIT; already in the
-# binary through ksni and the single-instance plugin), the termination signals
+# the termination signals
 # are caught with signal-hook, and the window handlers (chapter 30 §7.15,
 # §7.16, §7.18 to §7.21) name the toolkit's Rust bindings themselves, at the
 # versions Tauri resolves (MIT; already in the binary through Tauri).
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3", features = ["blocking"] }
 signal-hook = "0.3"
-zbus = "5"
 gtk = { version = "0.18", default-features = false }
 webkit2gtk = { version = "2", default-features = false }
 

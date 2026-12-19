@@ -1,8 +1,8 @@
 /** The MUTE and SOLO keys bound in Easy route (owner request, 2026-11-12).
- *  Where the desktop portal holds them (src-tauri/src/global_keys.rs), they
- *  act whatever window has the focus, through the shell's reports; any key
- *  the portal does not hold acts while the mixer's window has the keyboard
- *  focus, in either view. Keys typed into a text field are left alone, and so
+ *  Where the shell reads the keyboard devices (src-tauri/src/global_keys.rs),
+ *  they act whatever window has the focus, through the shell's reports, and
+ *  still reach that window; otherwise they act while the mixer's window has
+ *  the keyboard focus, in either view. Keys typed into a text field are left alone, and so
  *  is every key while a BIND is waiting for its key. */
 import { watchGlobalKeys } from "../globalKeys";
 import { actionsFor, keyName, keyResult, parseShortcutId, shortcutId } from "../utils/easyRoute";
@@ -17,10 +17,10 @@ export const binding = { active: false };
  *  even when a modifier went up first. */
 const held = new Map<string, Array<{ column: string; control: "mute" | "solo" }>>();
 
-/** Shortcut ids the portal gave a trigger: the in-window listener leaves
+/** Shortcut ids the shell watches on the keyboard devices: the in-window listener leaves
  *  those controls alone, so a press is not counted twice. */
 let portalBound = new Set<string>();
-/** Hold controls whose portal key is down, by shortcut id. */
+/** Hold controls whose key, reported by the shell, is down, by shortcut id. */
 const globalHeld = new Set<string>();
 
 function typing(t: EventTarget | null): boolean {
@@ -75,7 +75,7 @@ function onBlur(): void {
   for (const code of [...held.keys()]) release(code);
 }
 
-/** A portal key went down or up. A toggle acts on the press only; a hold
+/** A key the shell watches went down or up. A toggle acts on the press only; a hold
  *  is on from the press to the release. */
 export function onGlobalKey(id: string, down: boolean): void {
   const c = parseShortcutId(id);
@@ -85,6 +85,8 @@ export function onGlobalKey(id: string, down: boolean): void {
     return;
   }
   if (binding.active) return;
+  // Typing into one of the mixer's own fields: the key is text there.
+  if (typeof document !== "undefined" && document.hasFocus() && typing(document.activeElement)) return;
   const k = prefs.easyRoute.strips[c.column];
   const key = c.control === "mute" ? k?.muteKey : k?.soloKey;
   // A shortcut left from an older bind of this control does nothing.
