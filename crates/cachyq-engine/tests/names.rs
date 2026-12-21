@@ -273,24 +273,25 @@ fn n14_hardware_device_list() {
     assert_eq!(devices[1].serial, 1040);
 }
 
-/// Chapter 20 §2.4: an A bus's capture source, named by the bus id alone.
+/// Chapter 20 §2.4: an A bus's capture sink, named by the bus id alone.
 #[test]
-fn n15_a_bus_capture_source() {
+fn n15_a_bus_capture_sink() {
     assert!(bus_capture_nodes(BusId::b(1)).is_none() && bus_capture_args(BusId::b(1)).is_none(), "a B bus is a source already");
     let c = bus_capture_nodes(BusId::a(2)).unwrap();
-    assert_eq!((c.source.as_str(), c.input.as_str()), (node("bus.a2.mon").as_str(), node("bus.a2.mon.in").as_str()));
+    assert_eq!((c.sink.as_str(), c.output.as_str()), (node("bus.a2.mon").as_str(), node("bus.a2.mon.out").as_str()));
     let text = bus_capture_args(BusId::a(2)).unwrap();
     let a = spa_json(&text);
     let cap = &a["capture.props"];
-    assert_eq!(s(&cap["node.name"]), node("bus.a2.mon.in"));
-    assert_eq!(s(&cap["media.class"]), "Stream/Input/Audio");
-    assert_eq!(s(&cap["node.autoconnect"]), "false");
-    assert_eq!(s(&cap["node.dont-reconnect"]), "true");
+    assert_eq!(s(&cap["node.name"]), node("bus.a2.mon"));
+    assert_eq!(s(&cap["media.class"]), "Audio/Sink", "a sink, so its monitor is desktop audio");
+    assert_eq!(s(&cap["node.description"]), format!("{DEVICE_PREFIX}A2"));
+    assert_eq!(positions(&cap["audio.position"]), ["FL", "FR"]);
+    assert_eq!(s(&cap["priority.session"]), "0");
     let play = &a["playback.props"];
-    assert_eq!(s(&play["node.name"]), node("bus.a2.mon"));
-    assert_eq!(s(&play["media.class"]), "Audio/Source");
-    assert_eq!(s(&play["node.description"]), format!("{DEVICE_PREFIX}A2"));
-    assert_eq!(positions(&play["audio.position"]), ["FL", "FR"]);
+    assert_eq!(s(&play["node.name"]), node("bus.a2.mon.out"));
+    assert_eq!(s(&play["media.class"]), "Stream/Output/Audio");
+    assert_eq!(s(&play["node.autoconnect"]), "false");
+    assert_eq!(s(&play["node.dont-reconnect"]), "true");
     for side in [cap, play] {
         assert_eq!(s(&side["node.virtual"]), "true");
         assert_eq!(s(&side["state.restore-props"]), "false");

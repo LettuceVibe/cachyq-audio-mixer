@@ -47,21 +47,22 @@ pub fn bus_nodes(id: BusId) -> BusNodes {
     BusNodes { input: format!("{base}.in"), meter_point, base }
 }
 
-/// An A bus's capture source (chapter 20 §2.4): the source programs record
-/// and the input side the engine feeds from the bus's `.out`.
+/// An A bus's capture sink (chapter 20 §2.4): the sink the engine feeds from
+/// the bus's `.out`, whose monitor programs record as desktop audio, and its
+/// other side, which is linked nowhere.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CaptureNodes {
-    /// `<prefix>bus.a1.mon`: the source, and the key of its module.
-    pub source: String,
-    /// `<prefix>bus.a1.mon.in`.
-    pub input: String,
+    /// `<prefix>bus.a1.mon`: the sink, and the key of its module.
+    pub sink: String,
+    /// `<prefix>bus.a1.mon.out`.
+    pub output: String,
 }
 
-/// The capture source of an A bus; none for a B bus, which is a source itself.
+/// The capture sink of an A bus; none for a B bus, which is a source itself.
 pub fn bus_capture_nodes(id: BusId) -> Option<CaptureNodes> {
     id.is_a().then(|| {
-        let source = format!("{}.mon", bus_nodes(id).base);
-        CaptureNodes { input: format!("{source}.in"), source }
+        let sink = format!("{}.mon", bus_nodes(id).base);
+        CaptureNodes { output: format!("{sink}.out"), sink }
     })
 }
 

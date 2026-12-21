@@ -374,7 +374,7 @@ fn stream_kind(n: &NodeRecord) -> StreamKind {
 }
 
 /// Every module a layout wants, keyed by node base name, with its argument
-/// text: each strip, each bus, and each A bus's capture source (chapter 20
+/// text: each strip, each bus, and each A bus's capture sink (chapter 20
 /// §2.4), whose key is its source's node name.
 fn layout_modules(strips: &[StripState], buses: &[BusState]) -> Vec<(String, String)> {
     let mut out = Vec::new();
@@ -384,7 +384,7 @@ fn layout_modules(strips: &[StripState], buses: &[BusState]) -> Vec<(String, Str
     for b in buses {
         out.push((bus_nodes(b.id).base, bus_args(b)));
         if let (Some(c), Some(args)) = (bus_capture_nodes(b.id), bus_capture_args(b.id)) {
-            out.push((c.source, args));
+            out.push((c.sink, args));
         }
     }
     out
@@ -1003,7 +1003,7 @@ impl Engine {
             routes.add(&bus_nodes(b.id).meter_point, &bus_tap(b.id));
             // What the A bus plays, for programs to record (§2.4).
             if let Some(c) = bus_capture_nodes(b.id) {
-                routes.add(&bus_nodes(b.id).meter_point, &c.input);
+                routes.add(&bus_nodes(b.id).meter_point, &c.sink);
             }
         }
         self.routes = routes;
@@ -1273,13 +1273,13 @@ impl Engine {
         model.wanted(&self.routes).is_subset(&linked)
     }
 
-    /// The node names of the app-visible devices (virtual strip sinks and
-    /// B-bus sources) of a layout.
+    /// The node names of the app-visible devices (virtual strip sinks, B-bus
+    /// sources and A-bus capture sinks) of a layout.
     fn visible_devices(strips: &[StripState], buses: &[BusState]) -> Vec<String> {
         let mut out: Vec<String> =
             strips.iter().filter(|s| s.kind == StripKind::Virtual).map(|s| strip_nodes(s.id, s.kind).control).collect();
         out.extend(buses.iter().filter(|b| !b.id.is_a()).map(|b| bus_nodes(b.id).base));
-        out.extend(buses.iter().filter_map(|b| bus_capture_nodes(b.id)).map(|c| c.source));
+        out.extend(buses.iter().filter_map(|b| bus_capture_nodes(b.id)).map(|c| c.sink));
         out
     }
 

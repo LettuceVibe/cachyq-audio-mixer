@@ -170,24 +170,27 @@ fn copy_graph() -> String {
         .to_owned()
 }
 
-/// The filter-chain arguments for an A bus's capture source (chapter 20
-/// §2.4); none for a B bus. Named by the bus id, never the label, so the text
-/// depends on the id alone and a rename never reloads it.
+/// The filter-chain arguments for an A bus's capture sink (chapter 20 §2.4);
+/// none for a B bus. A sink, so programs record its monitor as desktop audio
+/// rather than list it as a microphone. Named by the bus id, never the label,
+/// so the text depends on the id alone and a rename never reloads it.
 pub fn bus_capture_args(id: BusId) -> Option<String> {
     let n = bus_capture_nodes(id)?;
     let shown = format!("{DEVICE_PREFIX}{id}");
     let capture = Block::new()
-        .text("node.name", &n.input)
-        .text("node.description", &format!("{shown} (in)"))
-        .text("media.class", "Stream/Input/Audio")
-        .raw("node.autoconnect", "false")
-        .raw("node.dont-reconnect", "true")
+        .text("node.name", &n.sink)
+        .text("node.description", &shown)
+        .text("media.class", "Audio/Sink")
+        .raw("audio.position", STEREO)
+        // Never the session manager's choice of default output.
+        .raw("priority.session", "0")
         .ours();
     let playback = Block::new()
-        .text("node.name", &n.source)
-        .text("node.description", &shown)
-        .text("media.class", "Audio/Source")
-        .raw("audio.position", STEREO)
+        .text("node.name", &n.output)
+        .text("node.description", &format!("{shown} (out)"))
+        .text("media.class", "Stream/Output/Audio")
+        .raw("node.autoconnect", "false")
+        .raw("node.dont-reconnect", "true")
         .ours();
     Some(module(&shown, copy_graph(), capture, playback))
 }
