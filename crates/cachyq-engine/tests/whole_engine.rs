@@ -1792,6 +1792,39 @@ mod h4 {
         stop(e);
     }
 
+    /// E-62: a recording stream that names its own source stays there, even
+    /// when its program has an app-level entry elsewhere, and teaches nothing
+    /// (chapter 20 §12.4).
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e62_a_recorder_keeps_the_source_it_chose() {
+        begin(V);
+        // A first run writes the starter profile; the memory is seeded before
+        // the second run reads it.
+        let (first, _) = boot();
+        let mut profile = eventually("Default on disk", || persist::load_profile("Default"));
+        stop(first);
+        let dir = fixtures::scratch("e62");
+        let bin = daemon::player_copy(&dir, "cqtestrec62");
+        let pinned = "Input/Audio:bin:cqtestrec62".to_string();
+        profile.app_routes.insert(pinned.clone(), name("strip.2"));
+        save("Default", &profile);
+        let (e, _) = boot();
+
+        let r = daemon::Recorder::start_from_sink(Some(&bin), "cachyq-e62", "cachyq-e62", &name("strip.3"));
+        poll("cachyq-e62 recording strip 3", Duration::from_secs(5), |g| g.fed_by(&r.node_name).contains(&name("strip.3")).then_some(()));
+        // 3 s young, one 5 s learning tick, a margin.
+        thread::sleep(Duration::from_secs(3 + 5 + 4));
+        let to = graph().fed_by(&r.node_name);
+        assert!(to.contains(&name("strip.3")), "still recording strip 3, not {to:?}");
+        assert!(!to.contains(&name("strip.2")), "not pulled to strip 2: {to:?}");
+        let mem = memory();
+        assert_eq!(mem.get(&pinned), Some(&name("strip.2")), "the app-level entry is unchanged");
+        let learned: Vec<_> = mem.iter().filter(|(k, v)| k.starts_with("Input/Audio:") && **v == name("strip.3")).collect();
+        assert!(learned.is_empty(), "nothing learned from it: {learned:?}");
+        stop(e);
+    }
+
     #[test]
     #[ignore = "needs the private PipeWire daemon: make test-audio"]
     fn e55_memory_survives_removing_the_strip() {

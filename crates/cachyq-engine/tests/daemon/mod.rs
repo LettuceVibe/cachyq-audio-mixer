@@ -206,6 +206,14 @@ impl Graph {
         v.dedup();
         v
     }
+    /// Names of the nodes feeding a node's input (what a recorder records).
+    pub fn fed_by(&self, to: &str) -> Vec<String> {
+        let mut v: Vec<String> =
+            self.links_into(to).iter().filter_map(|l| self.node_by_id(l.out_node)).map(|n| n.name.clone()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
     /// A key of the `default` metadata (subject 0).
     pub fn default_key(&self, key: &str) -> Option<&MetaEntry> {
         self.metadata.iter().find(|e| e.metadata == "default" && e.subject == 0 && e.key == key)
@@ -379,6 +387,20 @@ impl Recorder {
         let props = format!("{{ application.name = \"{app_name}\" node.name = \"{node_name}\" }}");
         let child = Command::new("pw-cat")
             .args(["--record", "--raw", "--format", "f32", "--rate", "48000", "--channels", "2", "-P", &props, "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("recorder starts");
+        Recorder { child, node_name: node_name.to_owned() }
+    }
+
+    /// `pw-cat --record` (or `binary`, a copy of it) recording a sink's
+    /// monitor: it names its own source, as a screen recorder does (E-62).
+    pub fn start_from_sink(binary: Option<&Path>, app_name: &str, node_name: &str, sink: &str) -> Recorder {
+        let props = format!("{{ application.name = \"{app_name}\" node.name = \"{node_name}\" stream.capture.sink = true }}");
+        let child = Command::new(binary.map(Path::as_os_str).unwrap_or("pw-cat".as_ref()))
+            .args(["--record", "--raw", "--format", "f32", "--rate", "48000", "--channels", "2", "--target", sink, "-P", &props, "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

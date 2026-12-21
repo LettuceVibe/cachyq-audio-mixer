@@ -369,6 +369,13 @@ fn stream_kind(n: &NodeRecord) -> StreamKind {
     }
 }
 
+/// A recording stream that named its own source (chapter 20 §12.4): its own
+/// node carries `target.object`. The engine's moves write only the `default`
+/// metadata, so they never make a stream count as one.
+fn chose_own_source(n: &NodeRecord) -> bool {
+    stream_kind(n) == StreamKind::Record && n.prop("target.object").is_some_and(|v| !v.is_empty())
+}
+
 impl Engine {
     fn new(
         conn: Connection,
@@ -1461,6 +1468,9 @@ impl Engine {
         let ids: Vec<u32> = self.streams.keys().copied().collect();
         for id in ids {
             let Some(rec) = self.conn.node(id) else { continue };
+            if chose_own_source(&rec) {
+                continue;
+            }
             let Some(key) = app_routes::key(rec.class(), rec.prop("application.name").unwrap_or(""), &rec.name) else {
                 continue;
             };
@@ -1636,6 +1646,9 @@ impl Engine {
             return;
         }
         let Some(rec) = self.conn.node(stream) else { return };
+        if chose_own_source(&rec) {
+            return;
+        }
         let Some(app) = self.program_of(stream) else { return };
         let key = apps::route_key(stream_kind(&rec), &app);
         let Some(dev) = self.app_routes.get(&key).cloned() else { return };
@@ -1902,6 +1915,7 @@ impl Engine {
             .iter()
             .copied()
             .filter(|id| !placed.contains(id) && self.home_of(*id, &available).is_some() == self.remembers(*id))
+            .filter(|id| !self.conn.node(*id).is_some_and(|r| chose_own_source(&r)))
             .collect();
         for &id in &ids {
             let Some(rec) = self.conn.node(id) else { continue };
