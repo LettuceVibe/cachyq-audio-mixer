@@ -1874,6 +1874,37 @@ mod h4 {
         stop(e);
     }
 
+    /// E-65: a recording that chose one of the mixer's devices is kept to it;
+    /// a stray link from elsewhere, as the session manager leaves after a
+    /// mixer restart, is removed (chapter 20 §12.4).
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e65_a_recorder_is_kept_to_its_one_source() {
+        begin(V);
+        let (e, _) = boot();
+        let r = daemon::Recorder::start_aimed(None, "cachyq-e65", "cachyq-e65", &name("strip.3"), true);
+        poll("cachyq-e65 recording strip 3", Duration::from_secs(5), |g| g.fed_by(&r.node_name).contains(&name("strip.3")).then_some(()));
+        // The test sink's monitor into the recorder, channel by channel.
+        let g = graph();
+        let outs = g.ports_of(&daemon::test_sink());
+        let ins = g.ports_of(&r.node_name);
+        let mut made = 0;
+        for i in ins.iter().filter(|p| p.input) {
+            if let Some(o) = outs.iter().find(|o| !o.input && o.channel == i.channel) {
+                daemon::link_ports(o.id, i.id);
+                made += 1;
+            }
+        }
+        assert_eq!(made, 2, "stray links made: sink ports {outs:?}, recorder ports {ins:?}");
+        thread::sleep(Duration::from_secs(3));
+        let fed = graph().fed_by(&r.node_name);
+        assert_eq!(fed, vec![name("strip.3")], "only strip 3 feeds it");
+        thread::sleep(Duration::from_secs(5));
+        let fed = graph().fed_by(&r.node_name);
+        assert_eq!(fed, vec![name("strip.3")], "still only strip 3");
+        stop(e);
+    }
+
     #[test]
     #[ignore = "needs the private PipeWire daemon: make test-audio"]
     fn e55_memory_survives_removing_the_strip() {

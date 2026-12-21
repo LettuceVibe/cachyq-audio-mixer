@@ -670,6 +670,13 @@ impl Connection {
         }
     }
 
+    /// Asks the server to destroy a global the engine did not make: a stray
+    /// link into a recording stream (chapter 20 §12.4). Allowed because the
+    /// engine connects as a manager client (chapter 20 §1).
+    pub fn destroy_global(&self, id: u32) {
+        let _ = self.registry.destroy_global(id);
+    }
+
     /// Drops the proxies of links no longer held (their ports went away and
     /// the server already destroyed them).
     pub fn retain_links(&mut self, held: &[(u32, u32)]) {

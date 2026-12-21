@@ -296,6 +296,8 @@ struct Engine {
     taps: BTreeMap<String, TapRec>,
     app_taps: BTreeMap<u32, AppTap>,
     streams: BTreeMap<u32, StreamRec>,
+    /// Stray links already asked to go (chapter 20 §12.4), until they do.
+    strays_sent: BTreeSet<u32>,
     pending_moves: BTreeMap<u32, String>,
     change: Option<Change>,
     /// Props written but not yet seen back, per node id.
@@ -433,6 +435,7 @@ impl Engine {
             taps: BTreeMap::new(),
             app_taps: BTreeMap::new(),
             streams: BTreeMap::new(),
+            strays_sent: BTreeSet::new(),
             pending_moves: BTreeMap::new(),
             change: None,
             unconfirmed: BTreeMap::new(),
@@ -589,6 +592,43 @@ impl Engine {
             if self.reconcile_due {
                 self.reconcile();
             }
+            self.drop_stray_record_links();
+        }
+    }
+
+    /// Chapter 20 §12.4: a recording stream that chose one of the mixer's
+    /// app-visible devices, and is linked from it, keeps only those links.
+    /// After a mixer restart the session manager links it to the device
+    /// again but leaves its fallback links (the default sink's monitor).
+    fn drop_stray_record_links(&mut self) {
+        let doomed: Vec<u32> = {
+            let devices = Self::visible_devices(&self.mixer.strips, &self.mixer.buses);
+            let nodes = self.conn.nodes();
+            let model = self.conn.model();
+            let mut doomed = Vec::new();
+            for &id in self.streams.keys() {
+                let Some(n) = nodes.get(&id) else { continue };
+                if !chose_own_source(n) {
+                    continue;
+                }
+                let target = n.prop("target.object").unwrap_or("");
+                let Some(dev) = nodes.values().find(|d| {
+                    devices.contains(&d.name) && (d.name == target || d.serial().is_some_and(|s| s.to_string() == target))
+                }) else {
+                    continue;
+                };
+                let into: Vec<_> = model.links.iter().filter(|l| l.in_node == id).collect();
+                if into.iter().any(|l| l.out_node == dev.id) {
+                    doomed.extend(into.iter().filter(|l| l.out_node != dev.id).map(|l| l.id));
+                }
+            }
+            doomed
+        };
+        for id in doomed {
+            if self.strays_sent.insert(id) {
+                log::info!("removing stray link {id} into a recording that chose its own source");
+                self.conn.destroy_global(id);
+            }
         }
     }
 
@@ -676,6 +716,9 @@ impl Engine {
             self.retain_links();
         }
         match r {
+            Removed::Link(l) => {
+                self.strays_sent.remove(&l.id);
+            }
             Removed::Node(n) => {
                 self.unconfirmed.remove(&n.id);
                 self.streams.remove(&n.id);

@@ -331,6 +331,14 @@ pub fn link_nodes(from: &str, to: &str) {
     run(Command::new("pw-link").args([from, to]), "pw-link");
 }
 
+/// Links one output port to one input port by id, as a test does. Its exit
+/// status is not checked: pw-link waits for the link to settle and reports
+/// a failure when someone destroys it first, which is what the engine does
+/// to a stray link into a recording (chapter 20 §12.4).
+pub fn link_ports(out_port: u32, in_port: u32) {
+    let _ = Command::new("pw-link").args([&out_port.to_string(), &in_port.to_string()]).stderr(Stdio::null()).status();
+}
+
 // ---------------------------------------------------------------------------
 // Players (tier E)
 // ---------------------------------------------------------------------------
