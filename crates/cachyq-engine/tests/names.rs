@@ -6,7 +6,7 @@ mod fixtures;
 
 use cachyq_engine::devices::{hardware_devices, NodeInfo};
 use cachyq_engine::keep::{kept_modules, Kept};
-use cachyq_engine::modargs::{bus_args, hold_sink_props, strip_args};
+use cachyq_engine::modargs::{bus_args, bus_capture_args, hold_sink_props, strip_args};
 use cachyq_engine::names::*;
 use cachyq_protocol::product::{APP_NAME, DEVICE_PREFIX};
 use cachyq_protocol::*;
@@ -271,4 +271,34 @@ fn n14_hardware_device_list() {
     assert_eq!(devices[0].media_class, "Audio/Source");
     assert_eq!(devices[1].description, "Headphones");
     assert_eq!(devices[1].serial, 1040);
+}
+
+/// Chapter 20 §2.4: an A bus's capture source, named by the bus id alone.
+#[test]
+fn n15_a_bus_capture_source() {
+    assert!(bus_capture_nodes(BusId::b(1)).is_none() && bus_capture_args(BusId::b(1)).is_none(), "a B bus is a source already");
+    let c = bus_capture_nodes(BusId::a(2)).unwrap();
+    assert_eq!((c.source.as_str(), c.input.as_str()), (node("bus.a2.mon").as_str(), node("bus.a2.mon.in").as_str()));
+    let text = bus_capture_args(BusId::a(2)).unwrap();
+    let a = spa_json(&text);
+    let cap = &a["capture.props"];
+    assert_eq!(s(&cap["node.name"]), node("bus.a2.mon.in"));
+    assert_eq!(s(&cap["media.class"]), "Stream/Input/Audio");
+    assert_eq!(s(&cap["node.autoconnect"]), "false");
+    assert_eq!(s(&cap["node.dont-reconnect"]), "true");
+    let play = &a["playback.props"];
+    assert_eq!(s(&play["node.name"]), node("bus.a2.mon"));
+    assert_eq!(s(&play["media.class"]), "Audio/Source");
+    assert_eq!(s(&play["node.description"]), format!("{DEVICE_PREFIX}A2"));
+    assert_eq!(positions(&play["audio.position"]), ["FL", "FR"]);
+    for side in [cap, play] {
+        assert_eq!(s(&side["node.virtual"]), "true");
+        assert_eq!(s(&side["state.restore-props"]), "false");
+    }
+    let g = graph(&a);
+    assert_eq!(strings(&g["inputs"]), ["l:In", "r:In"]);
+    assert_eq!(strings(&g["outputs"]), ["l:Out", "r:Out"]);
+    assert!(g["nodes"].as_array().unwrap().iter().all(|n| s(&n["type"]) == "builtin" && s(&n["label"]) == "copy"));
+    // The label is not in the text: a renamed bus keeps its source.
+    assert_eq!(bus_capture_args(BusId::a(2)), Some(text));
 }

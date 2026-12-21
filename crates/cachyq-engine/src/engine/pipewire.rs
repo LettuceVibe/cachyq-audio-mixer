@@ -31,8 +31,8 @@ use crate::linking::{match_ports, Direction, Linker, Removal, RouteSet};
 use crate::steps::{StartStep, StepRecord};
 use crate::meter::{app_entries, Accumulator, FrameCounter, StreamLevels, FLOOR_DB};
 use crate::mixer::{starter_layout, Devices, Mixer, Outcome, Save, Shape, Write};
-use crate::modargs::{bus_args, hold_sink_props, strip_args};
-use crate::names::{app_tap, bus_nodes, bus_tap, hold_sink, is_ours, strip_nodes, strip_tap};
+use crate::modargs::{bus_args, bus_capture_args, hold_sink_props, strip_args};
+use crate::names::{app_tap, bus_capture_nodes, bus_nodes, bus_tap, hold_sink, is_ours, strip_nodes, strip_tap};
 use crate::params::{
     comp_controls, control_props, decode_props, encode_props, eq_controls, gate_controls, limiter_controls, mute_props,
     volume_gain, volume_props, DecodedProps, ParamField, Props,
@@ -145,6 +145,10 @@ struct StreamRec {
     first_seen: Instant,
     /// The app-level assignment has been applied (or found not to apply).
     assigned: bool,
+    /// The stream's own node info has arrived. Its client's info can come
+    /// first and already name the program, but only the node's info says
+    /// whether it chose its own source (chapter 20 §12.4).
+    info: bool,
     /// The last per-app volume written to the stream node, if any.
     volume: Option<f32>,
 }
@@ -369,6 +373,23 @@ fn stream_kind(n: &NodeRecord) -> StreamKind {
     }
 }
 
+/// Every module a layout wants, keyed by node base name, with its argument
+/// text: each strip, each bus, and each A bus's capture source (chapter 20
+/// §2.4), whose key is its source's node name.
+fn layout_modules(strips: &[StripState], buses: &[BusState]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for s in strips {
+        out.push((strip_nodes(s.id, s.kind).base, strip_args(s)));
+    }
+    for b in buses {
+        out.push((bus_nodes(b.id).base, bus_args(b)));
+        if let (Some(c), Some(args)) = (bus_capture_nodes(b.id), bus_capture_args(b.id)) {
+            out.push((c.source, args));
+        }
+    }
+    out
+}
+
 /// A recording stream that named its own source (chapter 20 §12.4): its own
 /// node carries `target.object`. The engine's moves write only the `default`
 /// metadata, so they never make a stream count as one.
@@ -581,6 +602,9 @@ impl Engine {
             GraphEvent::CoreError { .. } => {}
             GraphEvent::NodeAdded(id) => self.node_added(id),
             GraphEvent::NodeInfo(id) => {
+                if let Some(r) = self.streams.get_mut(&id) {
+                    r.info = true;
+                }
                 if self.built && self.streams.contains_key(&id) {
                     self.apply_assignment(id);
                 }
@@ -613,7 +637,7 @@ impl Engine {
     fn node_added(&mut self, id: u32) {
         let Some(rec) = self.conn.node(id) else { return };
         if is_program_stream(&rec) {
-            self.streams.insert(id, StreamRec { first_seen: Instant::now(), assigned: false, volume: None });
+            self.streams.insert(id, StreamRec { first_seen: Instant::now(), assigned: false, info: false, volume: None });
             // Bound for its full info (process binary) and for per-app volumes.
             self.conn.bind_node(id);
             if self.built {
@@ -899,14 +923,7 @@ impl Engine {
     }
 
     fn wanted_modules(&self) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        for s in &self.mixer.strips {
-            out.push((strip_nodes(s.id, s.kind).base, strip_args(s)));
-        }
-        for b in &self.mixer.buses {
-            out.push((bus_nodes(b.id).base, bus_args(b)));
-        }
-        out
+        layout_modules(&self.mixer.strips, &self.mixer.buses)
     }
 
     /// Loads the modules of strips and buses that have none and unloads the
@@ -984,6 +1001,10 @@ impl Engine {
         }
         for b in &self.mixer.buses {
             routes.add(&bus_nodes(b.id).meter_point, &bus_tap(b.id));
+            // What the A bus plays, for programs to record (§2.4).
+            if let Some(c) = bus_capture_nodes(b.id) {
+                routes.add(&bus_nodes(b.id).meter_point, &c.input);
+            }
         }
         self.routes = routes;
         self.reconcile_due = true;
@@ -1258,6 +1279,7 @@ impl Engine {
         let mut out: Vec<String> =
             strips.iter().filter(|s| s.kind == StripKind::Virtual).map(|s| strip_nodes(s.id, s.kind).control).collect();
         out.extend(buses.iter().filter(|b| !b.id.is_a()).map(|b| bus_nodes(b.id).base));
+        out.extend(buses.iter().filter_map(|b| bus_capture_nodes(b.id)).map(|c| c.source));
         out
     }
 
@@ -1292,13 +1314,7 @@ impl Engine {
         if keep_nothing {
             return BTreeSet::new();
         }
-        let mut wanted: Vec<(String, String)> = Vec::new();
-        for s in &layout.strips {
-            wanted.push((strip_nodes(s.id, s.kind).base, strip_args(s)));
-        }
-        for b in &layout.buses {
-            wanted.push((bus_nodes(b.id).base, bus_args(b)));
-        }
+        let wanted = layout_modules(&layout.strips, &layout.buses);
         self.modules
             .iter()
             .filter(|(base, m)| wanted.iter().any(|(b, a)| b == *base && *a == m.args))
@@ -1468,7 +1484,10 @@ impl Engine {
         let ids: Vec<u32> = self.streams.keys().copied().collect();
         for id in ids {
             let Some(rec) = self.conn.node(id) else { continue };
-            if chose_own_source(&rec) {
+            // A recording is undecided until its own info arrives; its arrival
+            // move covers it then.
+            let undecided = stream_kind(&rec) == StreamKind::Record && self.streams.get(&id).is_some_and(|r| !r.info);
+            if chose_own_source(&rec) || undecided {
                 continue;
             }
             let Some(key) = app_routes::key(rec.class(), rec.prop("application.name").unwrap_or(""), &rec.name) else {
@@ -1637,6 +1656,12 @@ impl Engine {
     /// (chapter 20 §12.4).
     fn apply_assignment(&mut self, stream: u32) {
         if self.streams.get(&stream).is_none_or(|r| r.assigned) || !self.binary_known(stream) {
+            return;
+        }
+        // A recording waits for its own node info: only that says whether it
+        // chose its own source (§12.4).
+        let is_record = self.conn.node(stream).is_some_and(|r| stream_kind(&r) == StreamKind::Record);
+        if is_record && self.streams.get(&stream).is_some_and(|r| !r.info) {
             return;
         }
         if let Some(r) = self.streams.get_mut(&stream) {

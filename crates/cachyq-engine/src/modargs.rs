@@ -7,9 +7,9 @@
 use std::fmt::Write as _;
 
 use cachyq_protocol::product::{APP_NAME, DEVICE_PREFIX};
-use cachyq_protocol::{BusState, StripKind, StripState};
+use cachyq_protocol::{BusId, BusState, StripKind, StripState};
 
-use crate::names::{bus_nodes, hold_sink, strip_nodes};
+use crate::names::{bus_capture_nodes, bus_nodes, hold_sink, strip_nodes};
 
 const LV2_BASE: &str = "http://lsp-plug.in/plugins/lv2/";
 
@@ -162,6 +162,34 @@ pub fn bus_args(bus: &BusState) -> String {
     }
     .ours();
     module(label, bus_graph(), capture, playback)
+}
+
+fn copy_graph() -> String {
+    "{\n    nodes = [\n      { type = builtin name = l label = copy }\n      { type = builtin name = r label = copy }\n    ]\n    \
+     links = [ ]\n    inputs = [ \"l:In\" \"r:In\" ]\n    outputs = [ \"l:Out\" \"r:Out\" ]\n  }"
+        .to_owned()
+}
+
+/// The filter-chain arguments for an A bus's capture source (chapter 20
+/// §2.4); none for a B bus. Named by the bus id, never the label, so the text
+/// depends on the id alone and a rename never reloads it.
+pub fn bus_capture_args(id: BusId) -> Option<String> {
+    let n = bus_capture_nodes(id)?;
+    let shown = format!("{DEVICE_PREFIX}{id}");
+    let capture = Block::new()
+        .text("node.name", &n.input)
+        .text("node.description", &format!("{shown} (in)"))
+        .text("media.class", "Stream/Input/Audio")
+        .raw("node.autoconnect", "false")
+        .raw("node.dont-reconnect", "true")
+        .ours();
+    let playback = Block::new()
+        .text("node.name", &n.source)
+        .text("node.description", &shown)
+        .text("media.class", "Audio/Source")
+        .raw("audio.position", STEREO)
+        .ours();
+    Some(module(&shown, copy_graph(), capture, playback))
 }
 
 /// Properties of the placeholder sink, in the order they are given.

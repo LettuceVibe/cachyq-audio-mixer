@@ -395,12 +395,13 @@ impl Recorder {
         Recorder { child, node_name: node_name.to_owned() }
     }
 
-    /// `pw-cat --record` (or `binary`, a copy of it) recording a sink's
-    /// monitor: it names its own source, as a screen recorder does (E-62).
-    pub fn start_from_sink(binary: Option<&Path>, app_name: &str, node_name: &str, sink: &str) -> Recorder {
-        let props = format!("{{ application.name = \"{app_name}\" node.name = \"{node_name}\" stream.capture.sink = true }}");
+    /// `pw-cat --record` (or `binary`, a copy of it) that names what it
+    /// records, as a screen recorder does: a sink's monitor (E-62) or a
+    /// source (E-63).
+    pub fn start_aimed(binary: Option<&Path>, app_name: &str, node_name: &str, target: &str, is_sink: bool) -> Recorder {
+        let props = format!("{{ application.name = \"{app_name}\" node.name = \"{node_name}\" stream.capture.sink = {is_sink} }}");
         let child = Command::new(binary.map(Path::as_os_str).unwrap_or("pw-cat".as_ref()))
-            .args(["--record", "--raw", "--format", "f32", "--rate", "48000", "--channels", "2", "--target", sink, "-P", &props, "-"])
+            .args(["--record", "--raw", "--format", "f32", "--rate", "48000", "--channels", "2", "--target", target, "-P", &props, "-"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

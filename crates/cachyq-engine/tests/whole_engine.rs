@@ -278,7 +278,8 @@ mod h0 {
         }
         // Never given the sink that exists.
         assert_no_snapshot(&e, "start-up");
-        assert!(graph().linked_to(&name("bus.a1.out")).iter().all(|n| is_tap(n)));
+        // Only its tap and its capture source (chapter 20 §2.4).
+        assert!(graph().linked_to(&name("bus.a1.out")).iter().all(|n| is_tap(n) || *n == name("bus.a1.mon.in")));
         stop(e);
         daemon::assert_none_of_ours("after shutdown");
     }
@@ -1092,6 +1093,24 @@ mod h1 {
         stop(e);
     }
 
+    /// E-64: an A bus with no device still has its capture source, fed from
+    /// its `.out` (chapter 20 §2.4).
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e64_a_bus_without_a_device_can_be_recorded() {
+        begin_h1();
+        let (e, _) = boot();
+        send(&e, EngineCommand::SetBusTarget { bus: BusId::a(2), device: None });
+        wait_for(&e, "A2 without a device", |s| s.buses.iter().any(|b| b.id == BusId::a(2) && b.target_hw_key.is_none()));
+        poll("A2's capture source fed from its .out", Duration::from_secs(5), |g| {
+            let src = g.node(&name("bus.a2.mon"))?;
+            (src.prop("media.class").as_deref() == Some("Audio/Source")
+                && g.linked_to(&name("bus.a2.out")).contains(&name("bus.a2.mon.in")))
+            .then_some(())
+        });
+        stop(e);
+    }
+
     #[test]
     #[ignore = "needs the private PipeWire daemon: make test-audio"]
     fn e58_start_steps_in_order() {
@@ -1395,13 +1414,14 @@ mod h2 {
         let ours: BTreeSet<String> = g.ours().iter().map(|n| n.name.clone()).collect();
         let want: BTreeSet<String> = [
             "strip.1.cap", "strip.1.out", "strip.2", "strip.2.out", "bus.a1.in", "bus.a1.out", "bus.b1.in", "bus.b1",
-            "meter.s1", "meter.s2", "meter.ba1", "meter.bb1",
+            "meter.s1", "meter.s2", "meter.ba1", "meter.bb1", "bus.a1.mon.in", "bus.a1.mon",
         ]
         .iter()
         .map(|n| name(n))
         .collect();
-        assert_eq!(ours, want, "exactly the 12 engine nodes");
-        assert_eq!(g.links.len(), 14, "exactly the 14 engine-made links");
+        assert_eq!(ours, want, "exactly the 14 engine nodes");
+        assert_eq!(g.links.len(), 16, "exactly the 16 engine-made links");
+        assert_eq!(g.links_between(&name("bus.a1.out"), &name("bus.a1.mon.in")).len(), 2, "A1 feeds its capture source");
         let fan = g.links_between(&daemon::test_source(), &name("strip.1.cap"));
         assert_eq!(fan.len(), 2, "the mono port feeds both inputs");
         assert_eq!(fan[0].out_port, fan[1].out_port);
@@ -1811,7 +1831,7 @@ mod h4 {
         save("Default", &profile);
         let (e, _) = boot();
 
-        let r = daemon::Recorder::start_from_sink(Some(&bin), "cachyq-e62", "cachyq-e62", &name("strip.3"));
+        let r = daemon::Recorder::start_aimed(Some(&bin), "cachyq-e62", "cachyq-e62", &name("strip.3"), true);
         poll("cachyq-e62 recording strip 3", Duration::from_secs(5), |g| g.fed_by(&r.node_name).contains(&name("strip.3")).then_some(()));
         // 3 s young, one 5 s learning tick, a margin.
         thread::sleep(Duration::from_secs(3 + 5 + 4));
@@ -1822,6 +1842,34 @@ mod h4 {
         assert_eq!(mem.get(&pinned), Some(&name("strip.2")), "the app-level entry is unchanged");
         let learned: Vec<_> = mem.iter().filter(|(k, v)| k.starts_with("Input/Audio:") && **v == name("strip.3")).collect();
         assert!(learned.is_empty(), "nothing learned from it: {learned:?}");
+        stop(e);
+    }
+
+    /// E-63: an A bus is recorded through its capture source, which follows
+    /// the bus id, not its label (chapter 20 §2.4).
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e63_an_a_bus_can_be_recorded() {
+        begin(V);
+        let (e, _) = boot();
+        send(&e, EngineCommand::SetRoute { strip: 2, bus: BusId::a(1), on: true });
+        snapshot(&e, "strip 2 to A1");
+        let _p = daemon::Player::start(None, "cachyq-e63p", "cachyq-e63p", Some(&name("strip.2")), 0.3);
+        let src = poll("A1's capture source", Duration::from_secs(5), |g| g.node(&name("bus.a1.mon")).cloned());
+        assert_eq!(src.prop("media.class").as_deref(), Some("Audio/Source"));
+        assert_eq!(src.prop("node.description"), Some(format!("{DEVICE_PREFIX}A1")));
+        poll("A1 feeds its sink and its capture source", Duration::from_secs(5), |g| {
+            let to = g.linked_to(&name("bus.a1.out"));
+            (to.contains(&daemon::test_sink()) && to.contains(&name("bus.a1.mon.in"))).then_some(())
+        });
+        let r = daemon::Recorder::start_aimed(None, "cachyq-e63", "cachyq-e63", &name("bus.a1.mon"), false);
+        poll("cachyq-e63 recording A1", Duration::from_secs(5), |g| g.fed_by(&r.node_name).contains(&name("bus.a1.mon")).then_some(()));
+        send(&e, EngineCommand::SetLabel { target: Target::Bus(BusId::a(1)), label: "Renamed".into() });
+        wait_for(&e, "renamed", |s| s.buses.iter().any(|b| b.id == BusId::a(1) && b.label == "Renamed"));
+        thread::sleep(Duration::from_secs(3 + 5 + 4));
+        let g = graph();
+        assert!(g.fed_by(&r.node_name).contains(&name("bus.a1.mon")), "still recording A1: {:?}", g.fed_by(&r.node_name));
+        assert_eq!(g.node(&name("bus.a1.mon")).and_then(|n| n.prop("node.description")), Some(format!("{DEVICE_PREFIX}A1")));
         stop(e);
     }
 

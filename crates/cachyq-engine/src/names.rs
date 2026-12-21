@@ -47,6 +47,24 @@ pub fn bus_nodes(id: BusId) -> BusNodes {
     BusNodes { input: format!("{base}.in"), meter_point, base }
 }
 
+/// An A bus's capture source (chapter 20 §2.4): the source programs record
+/// and the input side the engine feeds from the bus's `.out`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureNodes {
+    /// `<prefix>bus.a1.mon`: the source, and the key of its module.
+    pub source: String,
+    /// `<prefix>bus.a1.mon.in`.
+    pub input: String,
+}
+
+/// The capture source of an A bus; none for a B bus, which is a source itself.
+pub fn bus_capture_nodes(id: BusId) -> Option<CaptureNodes> {
+    id.is_a().then(|| {
+        let source = format!("{}.mon", bus_nodes(id).base);
+        CaptureNodes { input: format!("{source}.in"), source }
+    })
+}
+
 /// The tap on strip `id`.
 pub fn strip_tap(id: u32) -> String {
     format!("{NODE_PREFIX}meter.s{id}")
