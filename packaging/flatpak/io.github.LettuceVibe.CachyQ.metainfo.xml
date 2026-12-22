@@ -42,6 +42,11 @@
   </keywords>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="0.1.1" date="2026-12-22">
+      <description>
+        <p>Other programs can record any strip or bus: A1 and A2 appear as desktop audio, B1 and B2 as microphones. A recording that picked one of the mixer's devices stays on it, also after the mixer restarts. Global keys read the keyboard directly. Without a tray, the window opens normally and the gear menu has Quit.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-11-12">
       <description>
         <p>First release.</p>

@@ -483,7 +483,7 @@ dependencies = [
 
 [[package]]
 name = "cachyq-audio-mixer"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cachyq-engine",
  "cachyq-protocol",
@@ -504,14 +504,14 @@ dependencies = [
 
 [[package]]
 name = "cachyq-drvsetup"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "cachyq-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "audioadapter-buffers",
  "cachyq-protocol",
@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "cachyq-policy-helper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "com-policy-config",
  "windows 0.61.3",
@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "cachyq-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -545,11 +545,11 @@ dependencies = [
 
 [[package]]
 name = "cachyq-vad-contract"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "cachyq-vadctl"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cachyq-vad-contract",
  "windows 0.62.2",

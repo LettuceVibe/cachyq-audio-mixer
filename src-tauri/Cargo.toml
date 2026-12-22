@@ -1,6 +1,6 @@
 [package]
 name = "cachyq-audio-mixer"
-version = "0.1.0"
+version = "0.1.1"
 description = "CachyQ Virtual Audio Mixer: the desktop shell around the engine"
 edition.workspace = true
 rust-version.workspace = true
