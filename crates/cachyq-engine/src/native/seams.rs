@@ -95,6 +95,12 @@ pub trait DriverPort: Send {
     fn status(&mut self, endpoint: u32) -> Result<StatusOut, DriverError>;
     /// Closes the handle. The driver removes whatever is left.
     fn close(&mut self);
+    /// Cable mode only (`super::cable`): the id of the endpoint the engine
+    /// opens for endpoint number `endpoint`, the other end of its cable.
+    /// `None` from the mixer's own driver, whose endpoints are mapped.
+    fn cable(&mut self, _endpoint: u32) -> Option<String> {
+        None
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -295,7 +301,12 @@ pub enum AudioChange {
     Mixer { strips: Vec<StripState>, buses: Vec<BusState> },
     /// An endpoint of the driver, mapped and ready.
     EndpointUp { key: String, kind: EndpointKind, mapping: Mapping },
-    /// Stop touching this endpoint's memory now; its removal follows.
+    /// Cable mode: the endpoint with this key is a virtual cable, whose
+    /// other end is the endpoint `device`. A strip's (`Render`) is recorded
+    /// from, a B bus's (`Capture`) is played into, as hardware is.
+    CableUp { key: String, kind: EndpointKind, device: String },
+    /// Stop touching this endpoint's memory now; its removal follows. A
+    /// cable's stream is closed.
     EndpointDown { key: String },
     /// Stop: the engine is shutting down.
     Stop,

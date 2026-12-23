@@ -2,6 +2,7 @@
 //! the scheduler registration and the hardware streams (W3), and the
 //! driver port, the endpoint list, the sessions and the policy call (W4).
 
+pub mod cables;
 pub mod clock;
 mod com;
 pub mod devices;

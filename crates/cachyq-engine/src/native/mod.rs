@@ -17,6 +17,7 @@ pub mod graph;
 pub mod helper_policy;
 pub mod policy;
 mod priority;
+pub mod cable;
 pub mod resample;
 pub mod rt;
 pub mod seams;
@@ -54,10 +55,14 @@ pub(crate) fn spawn_platform() -> crate::engine::EngineHandle {
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("clap").join(clap::BUNDLE_FILE)));
     let graph = graph::Engine::new(Box::new(QpcClock::new()), Some(Arc::new(win::wasapi::WasapiOpener)));
+    // The mixer's own driver where it is installed; virtual cables where it
+    // is not, or where CACHYQ_CABLES=1 asks for them.
+    let (cables, in_use) = cable::CableDriver::new(Box::new(win::cables::WinCables), &config_dir);
+    let cables_only = std::env::var(cable::CABLES_VAR).as_deref() == Ok("1");
     let seams = seams::Seams {
-        driver: Box::new(win::driver::WinDriver::new()),
+        driver: Box::new(cable::EitherDriver::new(Box::new(win::driver::WinDriver::new()), cables, cables_only)),
         clock: Box::new(QpcClock::new()),
-        hardware: Box::new(win::devices::WinDevices::new()),
+        hardware: Box::new(cable::CableListing::new(Box::new(win::devices::WinDevices::new()), in_use)),
         sessions: Box::new(win::sessions::WinSessions::new()),
         policy: Box::new(helper_policy::HelperPolicy::new(
             std::env::current_exe().map(|e| helper_policy::helper_beside(&e)).unwrap_or_default(),

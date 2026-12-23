@@ -42,7 +42,7 @@ fn flow_of(f: EDataFlow) -> Option<Flow> {
     }
 }
 
-fn data_flow(f: Flow) -> EDataFlow {
+pub(super) fn data_flow(f: Flow) -> EDataFlow {
     match f {
         Flow::Render => eRender,
         Flow::Capture => eCapture,
@@ -125,6 +125,42 @@ fn driver_key_of(device: &IMMDevice) -> Option<String> {
             return None;
         }
         key_from_instance(&instance, &hardware_ids_of(parent)?)
+    }
+}
+
+/// The device node behind an endpoint: its instance id and hardware ids.
+/// For telling which endpoints are the two ends of one virtual cable
+/// (`native::cable`).
+pub(super) fn node_behind(device: &IMMDevice) -> Option<(String, Vec<String>)> {
+    // SAFETY: as in `driver_key_of`.
+    unsafe {
+        let topology: IDeviceTopology = device.Activate(CLSCTX_ALL, None).ok()?;
+        let connector = topology.GetConnector(0).ok()?;
+        let connected = take_string(connector.GetDeviceIdConnectedTo().ok()?);
+        let interface = connected.find("\\\\?\\").map(|i| &connected[i..]).unwrap_or(&connected);
+        let interface_w = wide(interface);
+        let mut kind = DEVPROPTYPE::default();
+        let mut buffer = vec![0u16; 400];
+        let mut size = (buffer.len() * 2) as u32;
+        let r = CM_Get_Device_Interface_PropertyW(
+            PCWSTR(interface_w.as_ptr()),
+            &DEVPKEY_Device_InstanceId,
+            &mut kind,
+            Some(buffer.as_mut_ptr().cast()),
+            &mut size,
+            0,
+        );
+        if r != CR_SUCCESS {
+            return None;
+        }
+        let instance = String::from_utf16_lossy(&buffer[..(size as usize / 2)]).trim_end_matches('\0').to_owned();
+        let instance_w = wide(&instance);
+        let mut node = 0u32;
+        if CM_Locate_DevNodeW(&mut node, PCWSTR(instance_w.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS {
+            return None;
+        }
+        let ids = hardware_ids_of(node).unwrap_or_default();
+        Some((instance, ids))
     }
 }
 
@@ -239,7 +275,7 @@ impl Drop for RootWatch {
     }
 }
 
-fn friendly_name(device: &IMMDevice) -> String {
+pub(super) fn friendly_name(device: &IMMDevice) -> String {
     // SAFETY: the property store is read and released here.
     unsafe {
         device

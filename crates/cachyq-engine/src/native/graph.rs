@@ -1391,6 +1391,9 @@ pub struct Engine {
     quick_deaths: u32,
     format: SampleFormat,
     endpoints: BTreeMap<String, LiveEndpoint>,
+    /// Cable mode: by endpoint key, the cable's kind and the endpoint the
+    /// engine opens (`super::cable`).
+    cables: BTreeMap<String, (EndpointKind, String)>,
     strips: Vec<StripState>,
     buses: Vec<BusState>,
     strip_channels: BTreeMap<u32, Arc<Channel>>,
@@ -1441,6 +1444,7 @@ impl Engine {
             quick_deaths: 0,
             format: SampleFormat::Float32,
             endpoints: BTreeMap::new(),
+            cables: BTreeMap::new(),
             strips: Vec::new(),
             buses: Vec::new(),
             strip_channels: BTreeMap::new(),
@@ -1710,11 +1714,17 @@ impl Engine {
     /// device that is slow to open, or never answers, must not hold the
     /// control thread. Its stream is taken in by a later call.
     fn sync_streams(&mut self, retry: bool) -> bool {
+        let cable = |key: String, kind: EndpointKind| self.cables.get(&key).filter(|c| c.0 == kind).map(|c| c.1.clone());
         let wanted: BTreeMap<u32, String> = self
             .strips
             .iter()
-            .filter(|s| s.kind == StripKind::Hardware && s.online)
-            .filter_map(|s| Some((s.id, s.hw_key.clone()?)))
+            .filter_map(|s| match s.kind {
+                StripKind::Hardware if s.online => Some((s.id, s.hw_key.clone()?)),
+                StripKind::Hardware => None,
+                // A virtual strip on a cable: what programs play into it is
+                // recorded from the cable's other end.
+                StripKind::Virtual => Some((s.id, cable(strip_nodes(s.id, s.kind).base, EndpointKind::Render)?)),
+            })
             .collect();
         let mut changed = sync_side(
             &mut self.captures,
@@ -1734,11 +1744,18 @@ impl Engine {
             },
         );
 
+        let cable = |key: String, kind: EndpointKind| self.cables.get(&key).filter(|c| c.0 == kind).map(|c| c.1.clone());
         let wanted: BTreeMap<BusId, String> = self
             .buses
             .iter()
-            .filter(|b| b.id.is_a() && b.online)
-            .filter_map(|b| Some((b.id, b.target_hw_key.clone()?)))
+            .filter_map(|b| {
+                if b.id.is_a() {
+                    b.online.then(|| b.target_hw_key.clone()).flatten().map(|d| (b.id, d))
+                } else {
+                    // A B bus on a cable is played into the cable's other end.
+                    Some((b.id, cable(bus_nodes(b.id).base, EndpointKind::Capture)?))
+                }
+            })
             .collect();
         changed |= sync_side(
             &mut self.renders,
@@ -1808,7 +1825,10 @@ impl Engine {
                     .endpoints
                     .get(&strip_nodes(s.id, s.kind).base)
                     .filter(|e| e.port.kind == EndpointKind::Render)
-                    .map_or(Source::Silence, |e| Source::Endpoint(e.port.clone())),
+                    .map(|e| Source::Endpoint(e.port.clone()))
+                    // Cable mode: the strip's cable is an open capture stream.
+                    .or_else(|| self.captures.get(&s.id).and_then(|hw| hw.port.clone()).map(Source::Capture))
+                    .unwrap_or(Source::Silence),
                 StripKind::Hardware => self
                     .captures
                     .get(&s.id)
@@ -1840,7 +1860,10 @@ impl Engine {
                 self.endpoints
                     .get(&bus_nodes(b.id).base)
                     .filter(|e| e.port.kind == EndpointKind::Capture)
-                    .map_or(Sink::Nowhere, |e| Sink::Endpoint(e.port.clone()))
+                    .map(|e| Sink::Endpoint(e.port.clone()))
+                    // Cable mode: the bus's cable is an open render stream.
+                    .or_else(|| self.renders.get(&b.id).and_then(|hw| hw.port.clone()).map(Sink::Render))
+                    .unwrap_or(Sink::Nowhere)
             };
             plan.buses.push(BusPlan { channel, sink, gain, left: rt::silence(BLOCK), right: rt::silence(BLOCK) });
         }
@@ -2019,7 +2042,16 @@ impl AudioLink for Engine {
                 }
                 self.rebuild();
             }
+            AudioChange::CableUp { key, kind, device } => {
+                self.cables.insert(key, (kind, device));
+                self.sync_streams(false);
+                self.rebuild();
+            }
             AudioChange::EndpointDown { key } => {
+                if self.cables.remove(&key).is_some() {
+                    self.sync_streams(false);
+                    self.rebuild();
+                }
                 if let Some(old) = self.endpoints.remove(&key) {
                     old.port.revoked.store(true, Ordering::SeqCst);
                     self.wait_out_of_block();

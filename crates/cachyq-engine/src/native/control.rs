@@ -1143,6 +1143,15 @@ impl Control {
         };
         // A number given again: its earlier endpoint's removal is complete.
         self.removing.retain(|n| *n != number);
+        if let Some(device) = self.driver.cable(number) {
+            // Cable mode: nothing to map; the audio side opens the cable's
+            // other end as a stream.
+            log::info!("endpoint {key} is on a virtual cable as {name:?} (number {number})");
+            self.refused.remove(key);
+            self.endpoints.insert(key.to_owned(), Live { number, kind, name: name.to_owned() });
+            self.audio.send(AudioChange::CableUp { key: key.to_owned(), kind, device });
+            return Ok(());
+        }
         let mapping: Mapping = match self.driver.map(number) {
             Ok(m) => m,
             Err(e) => {
