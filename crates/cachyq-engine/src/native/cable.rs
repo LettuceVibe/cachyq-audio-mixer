@@ -179,7 +179,9 @@ impl CableDriver {
 
     fn save_remembered(&self) {
         let text: String = self.remembered.iter().map(|(k, n)| format!("{k}\t{n}\n")).collect();
-        if let Err(e) = std::fs::write(self.config_dir.join(REMEMBERED_FILE), text) {
+        // The first start writes this before any profile made the directory.
+        let written = std::fs::create_dir_all(&self.config_dir).and_then(|()| std::fs::write(self.config_dir.join(REMEMBERED_FILE), text));
+        if let Err(e) = written {
             log::warn!("cables: the cable choices could not be saved: {e}");
         }
     }
