@@ -1,7 +1,7 @@
 # Developer entry points. Everything runs in order, never in parallel: the
 # private-daemon runs must not overlap.
 .NOTPARALLEL:
-.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap test-driver-step test-driver-version lsp-clap-windows driver installer handover-windows test-ui test-audio test-guard test-windows \
+.PHONY: all build ui check test test-rust test-native test-clap test-lsp-clap test-driver-step test-driver-version lsp-clap-windows driver installer installer-cables handover-windows test-ui test-audio test-guard test-windows \
         release notices check-licences notices-windows check-licences-windows check-imports-windows flatpak flatpak-install flatpak-bundle clean
 
 HARNESS := scripts/pw-test-daemon.sh
@@ -88,6 +88,14 @@ installer: driver lsp-clap-windows
 	@test -f dist/index.html || { echo "dist/ is missing: run pnpm build first"; exit 2; }
 	cargo build --release -p cachyq-policy-helper -p cachyq-drvsetup
 	cargo tauri build --bundles nsis --config src-tauri/tauri.installer.conf.json
+
+# The cable-mode installer (chapter 70 §2.10): no driver inside; the mixer
+# runs on virtual cables the user installed. Windows only, like installer.
+installer-cables: lsp-clap-windows
+	@test "$$OS" = Windows_NT || { echo "make installer-cables runs on Windows (the test VM) only"; exit 2; }
+	@test -f dist/index.html || { echo "dist/ is missing: run pnpm build first"; exit 2; }
+	cargo build --release -p cachyq-policy-helper
+	cargo tauri build --bundles nsis --config src-tauri/tauri.installer.cables.conf.json
 
 # What the owner takes to the real PC (docs/windows-manual-checklist.md, 1.3):
 # the installer, the test certificate and a release cachyq-vadctl.exe, with a

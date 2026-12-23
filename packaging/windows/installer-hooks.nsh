@@ -16,7 +16,11 @@
 !define CQ_SHORTCUT "CachyQ"
 !define CQ_SETUP_EXE "$INSTDIR\cachyq-drvsetup.exe"
 
+; The cable-mode installer (installer-hooks-cables.nsh, chapter 70 §2.10)
+; defines CQ_NO_DRIVER: it carries no driver and runs no driver step.
+!ifndef CQ_NO_DRIVER
 !include "${__FILEDIR__}\installer-driver-step.nsh"
+!endif
 
 ; Windows 11 is build 22000. The registry's build number is not subject to
 ; the compatibility shims a version call can be under.
@@ -66,8 +70,10 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+!ifndef CQ_NO_DRIVER
   ; The driver package and the root node (installer-driver-step.nsh).
   !insertmacro CQ_DriverInstall "${CQ_SETUP_EXE}" "$INSTDIR\driver\cachyqvad.inf" "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$DESKTOP\${PRODUCTNAME}.lnk"
+!endif
 
   ; The shortcut is named CachyQ. Renaming the template's keeps what it
   ; carries (the app's identity for notifications).
@@ -87,6 +93,7 @@
   ; An upgrade runs this uninstaller too; the new install updates the driver
   ; itself, so only a real uninstall removes it here.
   ${If} $UpdateMode <> 1
+!ifndef CQ_NO_DRIVER
     DetailPrint "Removing the audio driver"
     nsExec::ExecToLog '"${CQ_SETUP_EXE}" uninstall'
     Pop $0
@@ -95,6 +102,7 @@
     ${ElseIf} $0 <> 0
       MessageBox MB_OK|MB_ICONEXCLAMATION "Some parts of the audio driver could not be removed (code $0). The rest is removed." /SD IDOK
     ${EndIf}
+!endif
     Delete "$SMPROGRAMS\${CQ_SHORTCUT}.lnk"
   ${EndIf}
 !macroend
