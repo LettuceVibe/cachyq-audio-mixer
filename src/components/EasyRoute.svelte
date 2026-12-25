@@ -14,7 +14,7 @@
   import Panel from "./Panel.svelte";
   import { byBusOrder, kindOf } from "../lib/utils/buses";
   import { keyLabel, keyName, portOf, STOCK_KEYS, type Port } from "../lib/utils/easyRoute";
-  import { columnKey } from "../lib/utils/looks";
+  import { columnKey, stripDimmed } from "../lib/utils/looks";
   import type { BusId, BusState, StripState } from "../lib/types";
 
 
@@ -407,7 +407,7 @@
 
     <div class="strips">
       {#each strips as s (s.id)}
-        <div class="strip" class:off={!s.online}>
+        <div class="strip" class:off={stripDimmed(s)}>
           <div class="ports">
             {#each [["out", "SOUND OUT", "A"], ["mic", "MIC IN", "B"]] as [port, label, letter] (port)}
               {@const end = { strip: s.id, port: port as Port }}

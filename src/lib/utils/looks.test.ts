@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { solidPalette } from "./led";
 import {
   BUTTON_FIELDS,
+  stripDimmed,
   KNOB_FIELDS,
   cleared,
   columnKey,
@@ -124,5 +125,14 @@ describe("normalizeTheme", () => {
     expect(normalizeTheme(undefined)).toEqual(stockTheme());
     const c = normalizeTheme({ columns: { "in:Mic": { knobColor: "#00FF00" } } } as never);
     expect(c.columns["in:Mic"]).toEqual({ ...emptyLook(), knobColor: "#00FF00" });
+  });
+});
+
+describe("stripDimmed", () => {
+  it("dims a strip only when its chosen device is missing", () => {
+    expect(stripDimmed({ online: false, kind: "hardware", hwKey: "alsa_input.usb" })).toBe(true);
+    expect(stripDimmed({ online: false, kind: "hardware", hwKey: null })).toBe(false);
+    expect(stripDimmed({ online: true, kind: "hardware", hwKey: "alsa_input.usb" })).toBe(false);
+    expect(stripDimmed({ online: true, kind: "virtual", hwKey: null })).toBe(false);
   });
 });

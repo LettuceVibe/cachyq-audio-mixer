@@ -7,7 +7,7 @@
  *  column is recognised by across profiles. Renaming a column moves its
  *  colours (`renameColumnLook`).
  */
-import type { Look, Theme } from "../types";
+import type { Look, StripState, Theme } from "../types";
 import { normalizeHex } from "./led";
 
 /** The single-colour fields of a look (the palette is `ledColors`). */
@@ -182,4 +182,11 @@ export const LOOK_VARS = [
 export function columnVars(theme: Theme, key: string): Record<string, string> {
   const own = theme.columns[key];
   return own ? lookVars(own) : {};
+}
+
+/** Whether a strip is drawn dimmed (chapter 10 §5.10): only when its chosen
+ *  device is missing. A strip with no device chosen looks like the others
+ *  (owner request, 2026-12-25). */
+export function stripDimmed(s: Pick<StripState, "online" | "kind" | "hwKey">): boolean {
+  return !s.online && !(s.kind === "hardware" && s.hwKey === null);
 }

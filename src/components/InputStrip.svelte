@@ -9,7 +9,7 @@
   import { busRows, kindOf, pairOf, byBusOrder } from "../lib/utils/buses";
   import { cssVars } from "../lib/utils/cssVars";
   import { formatGain } from "../lib/utils/fader";
-  import { columnKey, columnVars } from "../lib/utils/looks";
+  import { columnKey, columnVars, stripDimmed } from "../lib/utils/looks";
   import { REMOVE_CONFIRM, joinGroups } from "../lib/utils/menus";
   import type { BusId, StripState } from "../lib/types";
   import ColumnHeader from "./ColumnHeader.svelte";
@@ -23,6 +23,8 @@
   let { strip }: { strip: StripState } = $props();
 
   const target = $derived({ strip: strip.id });
+  /** Dimmed only when its chosen device is missing (chapter 10 §5.10). */
+  const dim = $derived(stripDimmed(strip));
   const folded = $derived(mixer.isFolded({ strip: strip.id }));
   const vars = $derived(columnVars(prefs.theme, columnKey("strip", strip.label)));
   const meterKey = $derived(`s:${strip.id}`);
@@ -74,9 +76,9 @@
 {/snippet}
 
 {#if folded}
-  <FoldedColumn label={strip.label} offline={!strip.online} onrestore={() => mixer.setFolded({ strip: strip.id }, false)} />
+  <FoldedColumn label={strip.label} offline={dim} onrestore={() => mixer.setFolded({ strip: strip.id }, false)} />
 {:else if mixer.miniMode}
-  <div class="strip row input" class:offline={!strip.online} use:cssVars={vars}>
+  <div class="strip row input" class:offline={dim} use:cssVars={vars}>
     <ColumnHeader {target} label={strip.label} part="tab" onreset={() => void mixer.resetStrip(strip.id)} more={nameMenu} />
     <div class="rowbody" data-faders>
       <div class="fadercol">
@@ -104,7 +106,7 @@
     </div>
   </div>
 {:else}
-  <div class="strip card input" class:offline={!strip.online} use:cssVars={vars}>
+  <div class="strip card input" class:offline={dim} use:cssVars={vars}>
     <ColumnHeader {target} label={strip.label} onreset={() => void mixer.resetStrip(strip.id)} more={nameMenu} />
     {#if strip.mini}
       <div class="ministack"><FaderStack {target} title="MAIN" gainDb={strip.gainDb} {meterKey} apps /></div>
