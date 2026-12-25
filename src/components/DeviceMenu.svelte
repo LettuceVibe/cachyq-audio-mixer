@@ -45,7 +45,8 @@
     }
     const kind: StreamKind = strip ? "playback" : "record";
     const node = strip ? stripNode(strip.id) : bus ? busNode(bus.id) : "";
-    const menu = appMenu(mixer.apps, kind, node, mixer.quietApps);
+    // A mini strip keeps its quiet ticked apps listed (chapter 10 §5.4).
+    const menu = appMenu(mixer.apps, kind, node, mixer.quietApps, strip?.mini ?? false);
     const here = new Set(menu.selected);
     const options: Option[] = [
       {
