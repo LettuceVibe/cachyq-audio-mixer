@@ -1,6 +1,6 @@
 [package]
 name = "cachyq-engine"
-version = "0.1.1"
+version = "0.1.2"
 description = "The mixer's audio engine: owns every PipeWire object, holds the mixer state and saves profiles"
 edition.workspace = true
 rust-version.workspace = true

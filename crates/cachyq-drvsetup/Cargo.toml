@@ -1,6 +1,6 @@
 [package]
 name = "cachyq-drvsetup"
-version = "0.1.1"
+version = "0.1.2"
 description = "Installs and removes the virtual audio driver's package and its one root device node (SetupAPI). Shipped with the installer; Windows only."
 edition.workspace = true
 rust-version.workspace = true

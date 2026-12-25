@@ -1,6 +1,6 @@
 [package]
 name = "cachyq-policy-helper"
-version = "0.1.1"
+version = "0.1.2"
 description = "The takeover's helper process (chapter 70 §2.7): makes the one undocumented default-endpoint call, so a fault in it ends only this process."
 edition.workspace = true
 rust-version.workspace = true
