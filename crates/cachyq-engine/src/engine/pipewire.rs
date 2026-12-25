@@ -1944,6 +1944,9 @@ impl Engine {
                     self.heard.note(&t.app, now);
                 }
             }
+            // And the lists with the quiet list, so they are right when the
+            // window opens (§12.2).
+            self.refresh_lists();
         }
         if self.dirty {
             self.save_now();

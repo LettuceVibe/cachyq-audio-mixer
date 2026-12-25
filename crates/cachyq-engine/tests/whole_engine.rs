@@ -923,7 +923,8 @@ mod h0 {
         thread::sleep(Duration::from_millis(500));
         drop(player);
         thread::sleep(ONE_S.saturating_sub(started.elapsed()));
-        assert!(frames(&e, Duration::ZERO).is_empty() && e.evt_rx.try_recv().is_err(), "no frames while disabled");
+        // Snapshots may come on the 5 s timer (chapter 20 §12.2); frames not.
+        assert!(frames(&e, Duration::ZERO).is_empty(), "no frames while disabled");
         send(&e, EngineCommand::SetMetersEnabled { on: true });
         let f = next_frame(&e);
         assert!(f.strips[strip_index(&s, 1)][0] <= -89.9, "nothing stale: {:?}", f.strips);
@@ -1902,6 +1903,34 @@ mod h4 {
         thread::sleep(Duration::from_secs(5));
         let fed = graph().fed_by(&r.node_name);
         assert_eq!(fed, vec![name("strip.3")], "still only strip 3");
+        stop(e);
+    }
+
+    /// E-66: with meters off from the start (a mixer started hidden), a
+    /// silent program on a strip turns up in the quiet list within 75 s
+    /// without the meters ever being enabled (chapter 20 §12.2, §12.9).
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e66_the_quiet_list_is_kept_while_meters_are_off() {
+        begin(V);
+        let (e, _) = boot();
+        send(&e, EngineCommand::SetMetersEnabled { on: false });
+        let dir = fixtures::scratch("e66");
+        let bin = daemon::player_copy(&dir, "cqtestplayer66");
+        let p = daemon::Player::start(Some(&bin), "cachyq-e66", "cachyq-e66", Some(&name("strip.2")), 0.0);
+        wait_on(&p.node_name, &name("strip.2"), Duration::from_secs(5));
+        let until = Instant::now() + Duration::from_secs(75);
+        let mut listed = false;
+        let mut quiet = false;
+        while let Some(s) = next_snapshot(&e, until.saturating_duration_since(Instant::now())) {
+            listed |= s.apps.iter().any(|a| a.id.contains("cqtestplayer66"));
+            if s.quiet_apps.iter().any(|a| a.contains("cqtestplayer66")) {
+                quiet = true;
+                break;
+            }
+        }
+        assert!(listed, "the program is in the app list");
+        assert!(quiet, "the program is in the quiet list within 75 s, meters off");
         stop(e);
     }
 
