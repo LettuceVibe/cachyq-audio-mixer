@@ -14,20 +14,18 @@ export function appMenu(
   const active = (a: AvailableApp) => (kind === "playback" ? a.playing : a.recording);
   const target = (a: AvailableApp) => (kind === "playback" ? a.playbackTarget : a.recordTarget);
   // Apps not heard for 60 s are left out of the playback list, ticked or
-  // not; a mini strip keeps its own ticked ones so they can be unticked, but
-  // still leaves them out of the closed button's names (chapter 10 §5.4).
-  // The recording list keeps them all.
+  // not; a mini strip lists and names its own ticked ones as before, so they
+  // can be unticked (chapter 10 §5.4). The recording list keeps them all.
   const hide = new Set(kind === "playback" ? quiet : []);
   apps = apps.filter((a) => !hide.has(a.id) || (keepTicked && target(a) === node));
   const here = apps.filter((a) => target(a) === node);
-  const named = here.filter((a) => !hide.has(a.id));
   return {
     options: apps.map((a) => ({
       value: a.id,
       label: a.label,
-      note: active(a) ? (kind === "playback" ? "playing" : "recording") : hide.has(a.id) ? "quiet" : undefined,
+      note: active(a) ? (kind === "playback" ? "playing" : "recording") : undefined,
     })),
     selected: here.map((a) => a.id),
-    display: named.length ? named.map((a) => a.label).join(", ") : "no apps",
+    display: here.length ? here.map((a) => a.label).join(", ") : "no apps",
   };
 }

@@ -46,12 +46,12 @@ describe("appMenu", () => {
     expect(appMenu(apps, "record", "cachyq.bus.b1", quiet).options).toHaveLength(3);
   });
 
-  it("on a mini strip keeps quiet ticked apps listed and ticked, but not named", () => {
+  it("on a mini strip keeps quiet ticked apps listed, ticked and named, with no note", () => {
     const quiet = ["brave", "steam"];
     const menu = appMenu(apps, "playback", "cachyq.strip.2", quiet, true);
     expect(menu.options.map((o) => o.label)).toEqual(["Brave", "Discord"]);
-    expect(menu.options.map((o) => o.note)).toEqual(["quiet", "playing"]);
-    expect(menu).toMatchObject({ selected: ["brave"], display: "no apps" });
+    expect(menu.options.map((o) => o.note)).toEqual([undefined, "playing"]);
+    expect(menu).toMatchObject({ selected: ["brave"], display: "Brave" });
     expect(appMenu(apps, "playback", "cachyq.strip.3", quiet, true)).toMatchObject({ selected: ["discord"], display: "Discord" });
   });
 });
