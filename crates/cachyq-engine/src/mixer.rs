@@ -156,7 +156,7 @@ pub fn starter_layout(shape: Shape, devices: &Devices) -> (Vec<StripState>, Vec<
     }
     let buses = match shape {
         Shape::Full => {
-            for (label, to) in [("System", &[a1][..]), ("Music", &[a1][..]), ("Chat", &[a1, b1][..])] {
+            for (label, to) in [("System", &[a1][..]), ("Music", &[a1][..]), ("Chat", &[a1][..])] {
                 let s = routed(new_strip(next(&strips), StripKind::Virtual, label), to);
                 strips.push(s);
             }

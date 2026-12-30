@@ -35,6 +35,20 @@ const TOL: f64 = 1.5;
 fn begin(variant: &str) {
     require_variant(variant);
     fresh_config();
+    if variant == "H4" {
+        // The test before may have ended with the System strip as the default
+        // output (a first launch's takeover, chapter 20 §4). WirePlumber goes
+        // back to the hardware by itself once the strip is gone; the
+        // configured name is then cleared, so this test's strip of the same
+        // name is not made the default before the engine asks.
+        let hardware = |g: &Graph| {
+            let d = g.default_key("default.audio.sink").and_then(|m| daemon::json_name(&m.value));
+            (d == Some(daemon::test_sink())).then_some(())
+        };
+        poll("the hardware default is back", Duration::from_secs(5), hardware);
+        daemon::clear_default("default.configured.audio.sink");
+        poll("the hardware default stays", Duration::from_secs(5), hardware);
+    }
 }
 
 /// Spawns an engine and waits for its first snapshot.
@@ -206,6 +220,27 @@ fn starter_check(s: &AppState) {
     assert_eq!(s.profiles, ["Default"]);
 }
 
+/// E-69: Chat is routed to A1 only (chapter 20 §4).
+fn chat_on_a1_only(s: &AppState) {
+    let chat = s.strips.iter().find(|x| x.label == "Chat").expect("Chat");
+    let on: Vec<BusId> = chat.routes.iter().filter(|(_, on)| **on).map(|(b, _)| *b).collect();
+    assert_eq!(on, [BusId::a(1)], "Chat's routes");
+}
+
+/// E-69: the first launch made the System strip the default output, and A1
+/// still plays on the hardware default.
+fn first_launch_took_over(s: &AppState) {
+    chat_on_a1_only(s);
+    assert!(s.take_default_output, "the takeover is on");
+    let system = s.strips.iter().find(|x| x.label == "System").expect("System").id;
+    let want = name(&format!("strip.{system}"));
+    poll("the configured default", Duration::from_secs(3), |g| {
+        g.default_key("default.configured.audio.sink").is_some_and(|m| m.value.to_string().contains(&want)).then_some(())
+    });
+    let a1 = s.buses.iter().find(|b| b.id == BusId::a(1)).unwrap();
+    assert_eq!(a1.target_hw_key, Some(daemon::test_sink()), "A1 plays on the hardware default");
+}
+
 /// E-58: the start-step record, read from another thread every 10 ms from
 /// spawn to shutdown (chapter 20 §1, owner decision 2026-11-10).
 fn start_steps_in_order() {
@@ -261,6 +296,16 @@ mod h0 {
     use super::*;
 
     const V: &str = "H0";
+
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e69_no_default_no_takeover() {
+        begin(V);
+        let (e, s) = boot();
+        chat_on_a1_only(&s);
+        assert!(!s.take_default_output, "no hardware default is known");
+        stop(e);
+    }
 
     #[test]
     #[ignore = "needs the private PipeWire daemon: make test-audio"]
@@ -1408,6 +1453,17 @@ mod h2 {
 
     #[test]
     #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e69_a_first_launch_takes_the_defaults() {
+        begin_h2(true);
+        let (e, s) = boot();
+        first_launch_took_over(&s);
+        let mic = s.strips.iter().find(|x| x.label == "Mic").expect("Mic");
+        assert_eq!((mic.hw_key.clone(), mic.online), (Some(daemon::test_source()), true), "Mic is on the default source");
+        stop(e);
+    }
+
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
     fn e02_mini_layout_nodes_and_links() {
         begin_h2(true);
         let (e, _) = boot();
@@ -1643,8 +1699,13 @@ mod h4 {
         for out in ["bus.a1.out", "bus.a2.out"] {
             wait_on(&name(out), &sink, Duration::from_secs(5));
         }
-        let entry = graph().default_key("default.audio.sink").cloned().expect("default.audio.sink");
-        assert_eq!(daemon::json_name(&entry.value), Some(sink), "no engine device became the default");
+        // The first launch took the default output over (E-69). Without the
+        // takeover no engine device is the default.
+        send(&e, EngineCommand::SetDefaultOutput { on: false });
+        poll("no engine device is the default", Duration::from_secs(5), |g| {
+            let d = g.default_key("default.audio.sink").and_then(|m| daemon::json_name(&m.value));
+            (d.as_ref() == Some(&sink)).then_some(())
+        });
         stop(e);
     }
 
@@ -1937,6 +1998,15 @@ mod h4 {
         stop(e);
     }
 
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e69_a_first_launch_takes_the_default() {
+        begin(V);
+        let (e, s) = boot();
+        first_launch_took_over(&s);
+        stop(e);
+    }
+
     /// E-67: a program listening straight to a playback stream, as
     /// pavucontrol's level meters do, is not taken for where the stream
     /// plays, even when its name sorts first (chapter 20 §12.2).
@@ -1973,6 +2043,90 @@ mod h4 {
         assert!(g.fed_by(&r.node_name).contains(&p.node_name), "still listened to");
         assert!(g.linked_to(&p.node_name).contains(&name("strip.2")), "still on strip 2");
         stop(e);
+    }
+
+    /// E-68: a program quiet for over a minute is out of the quiet list, and
+    /// still on its strip, within seconds of sounding again (chapter 20
+    /// §12.9): on the same stream or, `anew`, on a new one after its old
+    /// stream closed; with a meter `listening` straight to it or not; with
+    /// the window open (`meters`) or hidden.
+    fn a_quiet_program_returns(tag: &str, anew: bool, listening: bool, meters: bool) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        begin(V);
+        let (e, _) = boot();
+        send(&e, EngineCommand::SetMetersEnabled { on: meters });
+        let dir = fixtures::scratch(tag);
+        let file = format!("cqtest{tag}");
+        let bin = daemon::player_copy(&dir, &file);
+        let loud = std::sync::Arc::new(AtomicBool::new(false));
+        let l = loud.clone();
+        let level = move || if l.load(Ordering::Relaxed) { 0.3 } else { 0.0 };
+        let mut p = daemon::Player::start_with(Some(&bin), tag, tag, Some(&name("strip.2")), level);
+        wait_on(tag, &name("strip.2"), Duration::from_secs(5));
+        let quiet = |s: &AppState| s.quiet_apps.iter().any(|a| a.contains(&file));
+        let until = Instant::now() + Duration::from_secs(75);
+        while !quiet(&next_snapshot(&e, until.saturating_duration_since(Instant::now())).expect("it goes quiet")) {}
+        if anew {
+            drop(p);
+            thread::sleep(Duration::from_secs(1));
+            p = daemon::Player::start(Some(&bin), tag, tag, Some(&name("strip.2")), 0.3);
+            wait_on(tag, &name("strip.2"), Duration::from_secs(5));
+        }
+        let r = listening.then(|| {
+            let r = daemon::Recorder::start("AAA listener", "AAA listener");
+            poll("the listener", Duration::from_secs(5), |g| (!g.ports_of("AAA listener").is_empty()).then_some(()));
+            daemon::link_nodes(tag, "AAA listener");
+            r
+        });
+        loud.store(true, Ordering::Relaxed);
+        // Everything sent until the list has settled; the last one counts.
+        let until = Instant::now() + Duration::from_secs(12);
+        let mut last = None;
+        while let Some(s) = next_snapshot(&e, until.saturating_duration_since(Instant::now())) {
+            last = Some(s);
+        }
+        let s = last.expect("a snapshot after it sounds again");
+        let a = s.apps.iter().find(|a| a.id.contains(&file)).expect("listed");
+        assert!(!quiet(&s), "no longer quiet; {a:?}");
+        assert_eq!(a.playback_target, Some(name("strip.2")), "ticked on its strip");
+        drop((p, r));
+        stop(e);
+    }
+
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e68a_the_same_stream_sounds_again() {
+        a_quiet_program_returns("e68a", false, false, true);
+    }
+
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e68b_a_new_stream_sounds() {
+        a_quiet_program_returns("e68b", true, false, true);
+    }
+
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e68c_the_same_stream_with_a_listener() {
+        a_quiet_program_returns("e68c", false, true, true);
+    }
+
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e68d_a_new_stream_with_a_listener() {
+        a_quiet_program_returns("e68d", true, true, true);
+    }
+
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e68e_the_same_stream_while_hidden() {
+        a_quiet_program_returns("e68e", false, false, false);
+    }
+
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e68f_a_new_stream_while_hidden() {
+        a_quiet_program_returns("e68f", true, false, false);
     }
 
     #[test]

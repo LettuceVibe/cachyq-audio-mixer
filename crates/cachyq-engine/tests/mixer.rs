@@ -194,7 +194,7 @@ fn b08_starter_layouts() {
             row(1, Hardware, "Mic", Some(SOURCE), &["B1"], false),
             row(2, Virtual, "System", None, &["A1"], false),
             row(3, Virtual, "Music", None, &["A1"], false),
-            row(4, Virtual, "Chat", None, &["A1", "B1"], false),
+            row(4, Virtual, "Chat", None, &["A1"], false),
         ]
     );
     let buses: Vec<(String, String, Option<String>)> =

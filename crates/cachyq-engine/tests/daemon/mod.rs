@@ -353,6 +353,18 @@ impl Player {
     /// `pw-cat --playback` (or `binary`, a copy of it) with a fixed
     /// `application.name`, aimed at `target` (or at nothing).
     pub fn start(binary: Option<&Path>, app_name: &str, node_name: &str, target: Option<&str>, amplitude: f32) -> Player {
+        Player::start_with(binary, app_name, node_name, target, move || amplitude)
+    }
+
+    /// The same, with the amplitude asked for anew at every millisecond, so
+    /// a test can let one stream fall silent and sound again (E-68).
+    pub fn start_with(
+        binary: Option<&Path>,
+        app_name: &str,
+        node_name: &str,
+        target: Option<&str>,
+        amplitude: impl Fn() -> f32 + Send + 'static,
+    ) -> Player {
         let mut cmd = Command::new(binary.map(Path::as_os_str).unwrap_or("pw-cat".as_ref()));
         cmd.args(["--playback", "--raw", "--format", "f32", "--rate", "48000", "--channels", "2"]);
         if let Some(t) = target {
@@ -364,13 +376,19 @@ impl Player {
         let mut stdin = child.stdin.take().expect("player stdin");
         thread::spawn(move || {
             let mut block = Vec::with_capacity(48 * 2 * 4);
-            for i in 0..48 {
-                let s = amplitude * (2.0 * std::f32::consts::PI * i as f32 / 48.0).sin();
-                block.extend_from_slice(&s.to_ne_bytes());
-                block.extend_from_slice(&s.to_ne_bytes());
-            }
             // Ends when the player exits and the pipe breaks.
-            while stdin.write_all(&block).is_ok() {}
+            loop {
+                let amplitude = amplitude();
+                block.clear();
+                for i in 0..48 {
+                    let s = amplitude * (2.0 * std::f32::consts::PI * i as f32 / 48.0).sin();
+                    block.extend_from_slice(&s.to_ne_bytes());
+                    block.extend_from_slice(&s.to_ne_bytes());
+                }
+                if stdin.write_all(&block).is_err() {
+                    break;
+                }
+            }
         });
         Player { child, node_name: node_name.to_owned() }
     }

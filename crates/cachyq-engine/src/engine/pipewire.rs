@@ -1205,7 +1205,12 @@ impl Engine {
             ),
             None => {
                 let (strips, buses) = starter_layout(Shape::Full, &devices);
-                (Layout { strips, buses, order: RackOrder::default(), take_default_output: false }, AppRoutes::new(), false)
+                // The first launch of all makes the System strip the default
+                // output, but only when a hardware default is known: once
+                // the default is ours, none could be learned (§4).
+                let first_launch = self.store.list_profiles().is_empty();
+                let take_default_output = first_launch && devices.default_sink.is_some();
+                (Layout { strips, buses, order: RackOrder::default(), take_default_output }, AppRoutes::new(), false)
             }
         };
         self.profile_name = start.name;
