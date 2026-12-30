@@ -1327,7 +1327,9 @@ impl Engine {
     }
 
     /// The node names a program stream is linked to (playback: what it feeds;
-    /// record: what feeds it).
+    /// record: what feeds it). A program listening straight to a playback
+    /// stream, such as pavucontrol's level meter, is not a place it plays to
+    /// and is left out (§12.2).
     fn peers(&self, stream: u32) -> Vec<String> {
         let Some(rec) = self.conn.node(stream) else { return Vec::new() };
         let kind = stream_kind(&rec);
@@ -1337,7 +1339,9 @@ impl Engine {
             .links
             .iter()
             .filter_map(|l| match kind {
-                StreamKind::Playback if l.out_node == stream => nodes.get(&l.in_node).map(|n| n.name.clone()),
+                StreamKind::Playback if l.out_node == stream => {
+                    nodes.get(&l.in_node).filter(|n| !n.class().starts_with("Stream/Input/")).map(|n| n.name.clone())
+                }
                 StreamKind::Record if l.in_node == stream => nodes.get(&l.out_node).map(|n| n.name.clone()),
                 _ => None,
             })

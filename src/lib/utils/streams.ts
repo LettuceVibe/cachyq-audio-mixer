@@ -14,10 +14,11 @@ export function appMenu(
   const active = (a: AvailableApp) => (kind === "playback" ? a.playing : a.recording);
   const target = (a: AvailableApp) => (kind === "playback" ? a.playbackTarget : a.recordTarget);
   // Apps not heard for 60 s are left out of the playback list, ticked or
-  // not; a mini strip lists and names its own ticked ones as before, so they
-  // can be unticked (chapter 10 §5.4). The recording list keeps them all.
+  // not, except this strip's own ticked ones that have a playback stream open
+  // (Discord in a silent call). A mini strip keeps all its own ticked ones, so
+  // they can be unticked (chapter 10 §5.4). The recording list keeps them all.
   const hide = new Set(kind === "playback" ? quiet : []);
-  apps = apps.filter((a) => !hide.has(a.id) || (keepTicked && target(a) === node));
+  apps = apps.filter((a) => !hide.has(a.id) || (target(a) === node && (keepTicked || active(a))));
   const here = apps.filter((a) => target(a) === node);
   return {
     options: apps.map((a) => ({

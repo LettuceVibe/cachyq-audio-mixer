@@ -945,7 +945,9 @@ mod h0 {
         assert_eq!(ours[0].kind, cachyq_protocol::StreamKind::Playback);
         assert!(!ours[0].app.is_empty());
         let id = ours[0].id;
-        for l in graph().links_from("cachyq-e42-tone") {
+        // Only the strip's links: the engine drops its own per-app tap (and
+        // so the tap's links) as soon as the stream leaves the strip.
+        for l in graph().links_between("cachyq-e42-tone", &name("strip.2")) {
             daemon::unlink(l.id);
         }
         wait_for(&e, "the stream unlinked", |s| s.streams.iter().any(|x| x.id == id && x.target.is_none()));
@@ -982,7 +984,8 @@ mod h0 {
         assert!((before - after - 12.0).abs() <= TOL, "strip meter drops 12 dB: {before} → {after}");
         let v = graph().channel_volumes(&player.node_name).expect("the stream's channelVolumes");
         assert!(v.len() == 2 && v.iter().all(|x| (x - 0.251189).abs() < 1e-4), "{v:?}");
-        for l in graph().links_from(&player.node_name) {
+        // Only the strip's links, as in E-42.
+        for l in graph().links_between(&player.node_name, &sink) {
             daemon::unlink(l.id);
         }
         poll("the volume back to 1.0", Duration::from_secs(5), |g| {
@@ -1931,6 +1934,44 @@ mod h4 {
         }
         assert!(listed, "the program is in the app list");
         assert!(quiet, "the program is in the quiet list within 75 s, meters off");
+        stop(e);
+    }
+
+    /// E-67: a program listening straight to a playback stream, as
+    /// pavucontrol's level meters do, is not taken for where the stream
+    /// plays, even when its name sorts first (chapter 20 §12.2).
+    #[test]
+    #[ignore = "needs the private PipeWire daemon: make test-audio"]
+    fn e67_a_listener_is_not_a_target() {
+        begin(V);
+        let (e, _) = boot();
+        let dir = fixtures::scratch("e67");
+        let bin = daemon::player_copy(&dir, "cqtestplayer67");
+        let p = daemon::Player::start(Some(&bin), "cachyq-e67", "cachyq-e67", Some(&name("strip.2")), 0.3);
+        wait_on(&p.node_name, &name("strip.2"), Duration::from_secs(5));
+        let r = daemon::Recorder::start("AAA listener", "AAA listener");
+        poll("the listener", Duration::from_secs(5), |g| (!g.ports_of(&r.node_name).is_empty()).then_some(()));
+        daemon::link_nodes(&p.node_name, &r.node_name);
+        poll("the direct link", Duration::from_secs(5), |g| g.fed_by(&r.node_name).contains(&p.node_name).then_some(()));
+        // The lists follow within a meter tick; what is queued is older.
+        thread::sleep(Duration::from_secs(1));
+        drain(&e);
+        // Another program arriving makes a snapshot come.
+        let other = daemon::player_copy(&dir, "cqtestother67");
+        let _o = daemon::Player::start(Some(&other), "cachyq-e67b", "cachyq-e67b", Some(&name("strip.3")), 0.3);
+        let until = Instant::now() + Duration::from_secs(12);
+        let mut seen = 0;
+        while let Some(s) = next_snapshot(&e, until.saturating_duration_since(Instant::now())) {
+            let a = s.apps.iter().find(|a| a.id.contains("cqtestplayer67")).expect("the app is listed");
+            assert_eq!(a.playback_target, Some(name("strip.2")), "the app's strip");
+            let st = s.streams.iter().find(|x| x.app.contains("e67") && !x.app.contains("e67b")).expect("the stream is listed");
+            assert_eq!(st.target, Some(name("strip.2")), "the stream's target");
+            seen += 1;
+        }
+        assert!(seen > 0, "snapshots came");
+        let g = graph();
+        assert!(g.fed_by(&r.node_name).contains(&p.node_name), "still listened to");
+        assert!(g.linked_to(&p.node_name).contains(&name("strip.2")), "still on strip 2");
         stop(e);
     }
 

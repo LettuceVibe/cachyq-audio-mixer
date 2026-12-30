@@ -46,6 +46,16 @@ describe("appMenu", () => {
     expect(appMenu(apps, "record", "cachyq.bus.b1", quiet).options).toHaveLength(3);
   });
 
+  it("keeps a quiet ticked app while it has a stream open, on its own strip only", () => {
+    const quiet = ["brave", "discord", "steam"];
+    expect(appMenu(apps, "playback", "cachyq.strip.3", quiet)).toMatchObject({
+      options: [{ value: "discord", note: "playing" }],
+      selected: ["discord"],
+      display: "Discord",
+    });
+    expect(appMenu(apps, "playback", "cachyq.strip.2", quiet)).toMatchObject({ options: [], selected: [], display: "no apps" });
+  });
+
   it("on a mini strip keeps quiet ticked apps listed, ticked and named, with no note", () => {
     const quiet = ["brave", "steam"];
     const menu = appMenu(apps, "playback", "cachyq.strip.2", quiet, true);
